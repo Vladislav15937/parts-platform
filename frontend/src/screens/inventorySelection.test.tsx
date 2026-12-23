@@ -25,6 +25,7 @@ beforeEach(async () => {
       const body = JSON.parse(String(init?.body)) as { warehouseId: number | null };
       return json({ id: 17, warehouseId: body.warehouseId, status: 'OPEN', lines: lines.length, counted: 0 });
     }
+    if (url.startsWith('/api/inventory/sessions/open')) return json({ id: 17, warehouseId: 2, status: 'OPEN', lines: lines.length, counted: 0 });
     if (url.endsWith('/lines')) return json(lines);
     return json([]);
   }));
@@ -119,3 +120,39 @@ it('три способа выбора: показанное число и до�
 function json(body: unknown): Response {
   return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
 }
+
+
+it.each(['Показать товары', 'Продолжить начатую'])('%s: после удаления локального листа окно выбора не возвращается само', async (action) => {
+  render(<InventoryScreen reference={reference} onCount={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Шины и диски' }));
+  fireEvent.change(screen.getByLabelText('Склад'), { target: { value: '2' } });
+  fireEvent.change(screen.getByLabelText('Тип колеса'), { target: { value: 'TYRE' } });
+  await screen.findByText('Найдено товаров: 1');
+  fireEvent.click(screen.getByRole('button', { name: action }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Убрать лист с телефона' }));
+  await screen.findByRole('button', { name: 'Новая инвентаризация' });
+  expect(screen.queryByRole('heading', { name: 'Выберите тип инвентаризации' })).toBeNull();
+  expect(requests.filter((request) => request.url === '/api/inventory/sessions')).toHaveLength(action === 'Показать товары' ? 1 : 0);
+  fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
+  expect(screen.getByRole('heading', { name: 'Выберите тип инвентаризации' })).toBeTruthy();
+});
+
+
+it.each(['нет документа', 'ошибка сервера'])('%s: окно выбора остаётся открытым', async (reason) => {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.startsWith('/api/inventory/count')) return json({ count: 1 });
+    if (url.startsWith('/api/inventory/sessions/open')) {
+      if (reason === 'нет документа') return new Response(null, { status: 204 });
+      return new Response(JSON.stringify({ message: 'Связь с сервером потеряна' }), { status: 500 });
+    }
+    return json([]);
+  }));
+  render(<InventoryScreen reference={reference} onCount={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
+  await screen.findByText('Найдено товаров: 1');
+  fireEvent.click(screen.getByRole('button', { name: 'Продолжить начатую' }));
+  await screen.findByText(reason === 'нет документа' ? 'На этом складе инвентаризация не открыта' : 'Связь с сервером потеряна');
+  expect(screen.getByRole('heading', { name: 'Выберите тип инвентаризации' })).toBeTruthy();
+});

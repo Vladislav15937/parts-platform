@@ -356,6 +356,8 @@ export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: 
         }
         return;
       }
+      // Убранный позже лист должен вернуть стартовый экран, а не старое окно поверх него.
+      setChoiceOpen(false);
       await reload();
     } catch (error) {
       if (mounted.current) {
