@@ -1,5 +1,5 @@
 import { request } from '../api/client';
-import { get, put, STORE_INVENTORY } from '../storage/db';
+import { get, put, update, STORE_INVENTORY } from '../storage/db';
 import { normalizeCode } from '../scan/codes';
 import { titleWithCondition } from './catalog';
 
@@ -18,7 +18,27 @@ import { titleWithCondition } from './catalog';
  * означает одну повторяемую операцию вместо тридцати.
  */
 
+export interface InventorySelection {
+  mode: 'LOCATION' | 'PARTS' | 'WHEELS';
+  zone?: number;
+  row?: number;
+  section?: number;
+  shelf?: number;
+  partNameId?: number;
+  sideFr?: string;
+  sideLr?: string;
+  wheelKind?: string;
+  description?: string;
+}
+
+/** Старый одиночный лист и его очередь сохраняют прежний ключ без склада. */
+export function lineKey(line: { partId: number; warehouseId?: number | null | undefined }): string {
+  return line.warehouseId == null ? String(line.partId) : `${line.partId}:${line.warehouseId}`;
+}
+
 export interface InventoryLine {
+  warehouseId?: number | null;
+  warehouseName?: string | null;
   partId: number;
   /** Порядковый номер позиции — им кладовщик называет деталь вслух. */
   number: number;
@@ -50,7 +70,7 @@ export interface InventoryLine {
  * снимают (0315, 0316).
  */
 export function countLabel(line: InventoryLine, qty: string): string {
-  return `${titleWithCondition(line.title, line.condition)} · ${qty} шт`;
+  return `${titleWithCondition(line.title, line.condition)}${line.warehouseName == null ? '' : ` · ${line.warehouseName}`} · ${qty} шт`;
 }
 
 /**
@@ -69,7 +89,7 @@ export type SessionStatus = 'OPEN' | 'COUNTED' | 'APPLIED' | 'CANCELLED';
 
 export interface InventorySession {
   id: number;
-  warehouseId: number;
+  warehouseId: number | null;
   status: SessionStatus;
   startedAt: string;
   lines: number;
@@ -98,7 +118,7 @@ export interface InventorySession {
  */
 export interface SessionSummary {
   id: number;
-  warehouseId: number;
+  warehouseId: number | null;
   warehouseName: string;
   /** Склад и ячейка словами: «Основной · A-01-03» или «Основной · весь склад». */
   selection: string;
@@ -224,6 +244,8 @@ export const NO_CELL_ID = 0;
  * в другой ячейке» от «код не найден на этом складе».
  */
 export interface WarehouseCode {
+  warehouseId?: number | null;
+  warehouseName?: string | null;
   partId: number;
   /**
    * Порядковый номер позиции (задача 0168): отсканированная деталь, которой
@@ -287,12 +309,13 @@ export interface LocalNote {
  *               {@link NO_CELL_ID} — «Без адреса»; иначе — конкретная ячейка
  */
 export async function openSession(
-  warehouseId: number,
+  warehouseId: number | null,
   cellId?: number,
+  selection?: InventorySelection,
 ): Promise<InventorySession> {
   const session = await request<InventorySession>('/api/inventory/sessions', {
     method: 'POST',
-    body: { warehouseId, cellId },
+    body: { warehouseId, cellId, selection },
   });
   await adopt(session);
   return session;
@@ -300,12 +323,13 @@ export async function openSession(
 
 /** Подхватывает уже открытую сессию с той же выборкой: обход мог начать другой кладовщик. */
 export async function findOpenSession(
-  warehouseId: number,
+  warehouseId: number | null,
   cellId?: number,
+  selection?: InventorySelection,
 ): Promise<InventorySession | null> {
-  const query = cellId === undefined ? '' : `&cellId=${cellId}`;
+  const query = selectionQuery(warehouseId, cellId, selection);
   const session = await request<InventorySession | undefined>(
-    `/api/inventory/sessions/open?warehouseId=${warehouseId}${query}`,
+    `/api/inventory/sessions/open?${query}`,
   );
   if (session === undefined) {
     return null;
@@ -315,12 +339,29 @@ export async function findOpenSession(
 }
 
 /** Сколько позиций попадёт в лист обхода при этой выборке — счётчик формы открытия. */
-export async function countPositions(warehouseId: number, cellId?: number): Promise<number> {
-  const query = cellId === undefined ? '' : `&cellId=${cellId}`;
+export async function countPositions(
+  warehouseId: number | null, cellId?: number, selection?: InventorySelection,
+): Promise<number> {
   const result = await request<{ count: number }>(
-    `/api/inventory/count?warehouseId=${warehouseId}${query}`,
+    `/api/inventory/count?${selectionQuery(warehouseId, cellId, selection)}`,
   );
+  if (typeof result.count !== 'number' || !Number.isFinite(result.count) || result.count < 0) {
+    throw new Error('Не удалось получить число товаров');
+  }
   return result.count;
+}
+
+/** Один набор параметров на предпросмотр и точное продолжение. */
+function selectionQuery(warehouseId: number | null, cellId?: number, selection?: InventorySelection): string {
+  const query = new URLSearchParams();
+  if (warehouseId !== null) query.set('warehouseId', String(warehouseId));
+  if (cellId !== undefined) query.set('cellId', String(cellId));
+  if (selection !== undefined) {
+    for (const [key, value] of Object.entries(selection)) {
+      if (value !== undefined && key !== 'description') query.set(key, String(value));
+    }
+  }
+  return query.toString();
 }
 
 /**
@@ -381,11 +422,11 @@ export async function rememberNote(sessionId: number, text: string): Promise<Loc
 }
 
 /** Запоминает подсчёт локально: экран обязан показывать пройденное сразу. */
-export async function rememberCount(partId: number, qty: string): Promise<LocalCount> {
-  const counts = (await get<Record<string, LocalCount>>(STORE_INVENTORY, KEY_COUNTS)) ?? {};
+export async function rememberCount(partId: number, qty: string, warehouseId?: number | null): Promise<LocalCount> {
   const count: LocalCount = { qty, countedAt: Date.now() };
-  counts[String(partId)] = count;
-  await put(STORE_INVENTORY, counts, KEY_COUNTS);
+  await update<Record<string, LocalCount>>(STORE_INVENTORY, KEY_COUNTS, (counts) => ({
+    ...counts, [lineKey({ partId, warehouseId })]: count,
+  }));
   return count;
 }
 
@@ -398,11 +439,10 @@ export async function rememberCount(partId: number, qty: string): Promise<LocalC
  * строку, а с ней и то, что кладовщик уже прошёл эту деталь сканером.
  */
 export async function rememberUnlistedLine(line: InventoryLine): Promise<void> {
-  const lines = (await get<InventoryLine[]>(STORE_INVENTORY, KEY_LINES)) ?? [];
-  if (lines.some((l) => l.partId === line.partId)) {
-    return;
-  }
-  await put(STORE_INVENTORY, [...lines, line], KEY_LINES);
+  await update<InventoryLine[]>(STORE_INVENTORY, KEY_LINES, (stored) => {
+    const lines = stored ?? [];
+    return lines.some((l) => lineKey(l) === lineKey(line)) ? lines : [...lines, line];
+  });
 }
 
 /** Забывает локальную сессию: обход завершён или отменён. */
@@ -452,7 +492,7 @@ export function statusOf(line: InventoryLine, counts: Record<string, LocalCount>
   if (Number(line.qtyExpected) === 0) {
     return 'problem';
   }
-  return counts[String(line.partId)] === undefined ? 'unscanned' : 'scanned';
+  return counts[lineKey(line)] === undefined ? 'unscanned' : 'scanned';
 }
 
 /**
@@ -465,7 +505,8 @@ export function statusOf(line: InventoryLine, counts: Record<string, LocalCount>
  * она лежит на этом же складе, просто в другом месте.
  */
 export type PartScanMatch =
-  | { kind: 'listed'; partId: number }
+  | { kind: 'listed'; partId: number; warehouseId?: number | null }
+  | { kind: 'choose-warehouse' }
   | { kind: 'unlisted'; code: WarehouseCode }
   | { kind: 'not-found' };
 
@@ -473,6 +514,7 @@ export function resolvePartScan(
   codes: WarehouseCode[],
   lines: InventoryLine[],
   text: string,
+  warehouseId?: number,
 ): PartScanMatch {
   const scanned = normalizeCode(text);
   if (scanned === '') {
@@ -482,9 +524,15 @@ export function resolvePartScan(
   // публичный код; на складе висят обе, и сканер находит по любой.
   // Номер спрашивается первым: его печатаем теперь мы, а штрихкод владельца
   // из цифр, совпавший с чужим номером, — случай его ввода, а не этикетки.
+  const inWarehouse = warehouseId === undefined ? codes : codes.filter((c) => c.warehouseId === warehouseId);
+  const byNumber = inWarehouse.filter((c) => String(c.number) === scanned);
+  const candidates = byNumber.length > 0 ? byNumber : inWarehouse.filter((c) =>
+    (c.publicCode !== null && normalizeCode(c.publicCode) === scanned)
+    || (c.barcode !== null && normalizeCode(c.barcode) === scanned));
+  if (new Set(candidates.map((c) => c.warehouseId)).size > 1) return { kind: 'choose-warehouse' };
   const found =
-    codes.find((c) => String(c.number) === scanned)
-    ?? codes.find(
+    inWarehouse.find((c) => String(c.number) === scanned)
+    ?? inWarehouse.find(
       (c) =>
         (c.publicCode !== null && normalizeCode(c.publicCode) === scanned) ||
         (c.barcode !== null && normalizeCode(c.barcode) === scanned),
@@ -492,8 +540,8 @@ export function resolvePartScan(
   if (found === undefined) {
     return { kind: 'not-found' };
   }
-  return lines.some((line) => line.partId === found.partId)
-    ? { kind: 'listed', partId: found.partId }
+  return lines.some((line) => lineKey(line) === lineKey(found))
+    ? { kind: 'listed', partId: found.partId, ...(found.warehouseId == null ? {} : { warehouseId: found.warehouseId }) }
     : { kind: 'unlisted', code: found };
 }
 
@@ -506,6 +554,8 @@ export function resolvePartScan(
  * с разработчиком.
  */
 export interface Discrepancy {
+  warehouseId?: number | null;
+  warehouseName?: string | null;
   partId: number;
   /** Порядковый номер позиции: публичного кода в расхождениях нет вовсе. */
   number: number | null;

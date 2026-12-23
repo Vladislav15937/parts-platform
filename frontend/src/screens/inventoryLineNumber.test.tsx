@@ -50,11 +50,12 @@ describe('лист обхода называет позицию номером',
 
   it('строка листа обхода несёт номер позиции', async () => {
     render(<InventoryScreen reference={reference()} onCount={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
 
     const warehouse = await waitFor(
       () => document.querySelector('select') as HTMLSelectElement);
     fireEvent.change(warehouse, { target: { value: '2' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'Открыть новую' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Показать товары' }));
 
     const row = (await screen.findByText('Фара левая')).closest('li')!;
     const line = plain(row.textContent);

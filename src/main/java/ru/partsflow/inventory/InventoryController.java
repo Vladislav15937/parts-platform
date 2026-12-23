@@ -7,6 +7,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -89,8 +90,8 @@ public class InventoryController {
     @PreAuthorize(COUNTS)
     @PostMapping("/sessions")
     public ResponseEntity<SessionView> open(@Valid @RequestBody OpenRequest request) {
-        InventorySession session = inventory.open(
-                request.warehouseId(), request.cellId(), CurrentUser.memberId());
+        InventorySession session = inventory.openSelected(
+                request.warehouseId(), request.selected(), CurrentUser.memberId());
         return ResponseEntity.status(HttpStatus.CREATED).body(SessionView.of(session));
     }
 
@@ -103,18 +104,17 @@ public class InventoryController {
      */
     @PreAuthorize(COUNTS)
     @GetMapping("/count")
-    public PositionCount count(@RequestParam Long warehouseId,
-                               @RequestParam(required = false) Long cellId) {
-        return new PositionCount(inventory.countPositions(warehouseId, cellId));
+    public PositionCount count(@ModelAttribute SelectionQuery request) {
+        return new PositionCount(inventory.countSelectedPositions(request.warehouseId(), request.selected()));
     }
 
     /** Фактическое количество по позиции. Ноль — это недостача, а не пропуск. */
     @PreAuthorize(COUNTS)
     @PostMapping("/sessions/{id}/counts")
     public SessionView count(@PathVariable Long id, @Valid @RequestBody CountRequest request) {
-        return SessionView.of(inventory.count(
+        return SessionView.of(inventory.countForWarehouse(
                 id, request.partId(), request.qty(), CurrentUser.memberId(),
-                request.countedAgoMs() == null ? null : Duration.ofMillis(request.countedAgoMs())));
+                request.countedAgoMs() == null ? null : Duration.ofMillis(request.countedAgoMs()), request.warehouseId()));
     }
 
     @PreAuthorize(RECONCILES)
@@ -217,24 +217,14 @@ public class InventoryController {
         }
     }
 
-    /**
-     * Открытая инвентаризация склада с той же выборкой: телефон подхватывает
-     * начатый обход.
-     *
-     * <p>«С той же выборкой» проверяется по фактическому адресу строк сессии
-     * ({@link InventoryService#openSessionOf}), а не по отдельному полю: своя
-     * колонка под выбор потребовала бы миграции ради значения, которое и так
-     * лежит в строках. На складе может быть открыта только одна сессия сразу
-     * (см. {@link InventoryService#open}), так что несовпадение выборки просто
-     * не отдаёт её — кладовщик увидит «инвентаризация не открыта» и откроет
-     * новую своей ячейкой, где и разберётся с чужой.
-     */
+    /** Открытый документ с теми же сохранёнными условиями, включая пустую выборку. */
     @PreAuthorize(COUNTS)
     @GetMapping("/sessions/open")
-    public ResponseEntity<SessionView> openSession(@RequestParam Long warehouseId,
-                                                    @RequestParam(required = false) Long cellId) {
-        return inventory.openSessionOf(warehouseId, cellId)
-                .map(session -> ResponseEntity.ok(SessionView.of(session)))
+    public ResponseEntity<SessionView> openSession(@ModelAttribute SelectionQuery request) {
+        var opened = request.isLegacy() && request.warehouseId() != null
+                ? inventory.openSessionOf(request.warehouseId(), request.cellId())
+                : inventory.openSelectedSession(request.warehouseId(), request.selected());
+        return opened.map(session -> ResponseEntity.ok(SessionView.of(session)))
                 .orElseGet(() -> ResponseEntity.noContent().build());
     }
 
@@ -283,7 +273,25 @@ public class InventoryController {
      *               раньше. {@link InventoryService#NO_CELL} — «без адреса»
      *               (позиции без ячейки). Иначе — конкретная ячейка
      */
-    public record OpenRequest(@NotNull Long warehouseId, Long cellId) {
+    public record OpenRequest(Long warehouseId, Long cellId, InventorySelection selection) {
+        InventorySelection selected() {
+            return selection == null ? InventorySelection.location(cellId) : selection.withCell(cellId);
+        }
+    }
+
+    /** Одни параметры count/resume: пустой склад допустим только у «Части склада». */
+    public record SelectionQuery(Long warehouseId, Long cellId, InventorySelection.Mode mode,
+                                 Integer zone, Integer row, Integer section, Integer shelf,
+                                 Long partNameId, String sideFr, String sideLr, String wheelKind) {
+        boolean isLegacy() {
+            return mode == null && zone == null && row == null && section == null && shelf == null
+                    && partNameId == null && sideFr == null && sideLr == null && wheelKind == null;
+        }
+
+        InventorySelection selected() {
+            return new InventorySelection(1, mode, cellId, zone, row, section, shelf,
+                    partNameId, sideFr, sideLr, wheelKind, null);
+        }
     }
 
     /** Счётчик формы открытия: сколько позиций попадёт в лист при этой выборке. */
@@ -300,7 +308,7 @@ public class InventoryController {
      */
     public record CountRequest(@NotNull Long partId,
                                @NotNull @PositiveOrZero BigDecimal qty,
-                               @PositiveOrZero Long countedAgoMs) {
+                               @PositiveOrZero Long countedAgoMs, Long warehouseId) {
     }
 
     /**
@@ -325,13 +333,13 @@ public class InventoryController {
 
     public record SessionView(Long id, Long warehouseId, InventorySession.SessionStatus status,
                               Instant startedAt, Instant appliedAt,
-                              int lines, long counted, String note, String counterNote) {
+                              int lines, long counted, String note, String counterNote, InventorySelection selection) {
 
         static SessionView of(InventorySession session) {
             return new SessionView(session.getId(), session.getWarehouseId(), session.getStatus(),
                     session.getStartedAt(), session.getAppliedAt(),
                     session.getLines().size(), session.countedLines().size(), session.getNote(),
-                    session.getCounterNote());
+                    session.getCounterNote(), session.getSelection());
         }
     }
 

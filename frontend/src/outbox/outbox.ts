@@ -337,12 +337,13 @@ async function sendRecord(record: OutboxRecord): Promise<OutboxRecord[] | void> 
  * их смещение сокращается, а на сервер уходит только разность.
  */
 async function sendCount(record: OutboxRecord): Promise<void> {
-  const payload = record.payload as { sessionId: number; partId: number; qty: string; countedAt: number };
+  const payload = record.payload as { sessionId: number; partId: number; warehouseId?: number; qty: string; countedAt: number };
 
   await request(`/api/inventory/sessions/${payload.sessionId}/counts`, {
     method: 'POST',
     body: {
       partId: payload.partId,
+      ...(payload.warehouseId == null ? {} : { warehouseId: payload.warehouseId }),
       qty: payload.qty,
       countedAgoMs: Math.max(0, Date.now() - payload.countedAt),
     },

@@ -50,9 +50,10 @@ describe('комментарий ходившего на экране обход
   async function openSession(props: Partial<Parameters<typeof InventoryScreen>[0]> = {}) {
     const onNote = vi.fn();
     render(<InventoryScreen reference={reference()} onCount={vi.fn()} onNote={onNote} {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
     const warehouse = await waitFor(() => document.querySelector('select') as HTMLSelectElement);
     fireEvent.change(warehouse, { target: { value: '2' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'Открыть новую' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Показать товары' }));
     await screen.findByText('Фара левая');
     return onNote;
   }

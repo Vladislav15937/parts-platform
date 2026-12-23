@@ -372,7 +372,7 @@ export function HomeScreen() {
             onCount={(sessionId, line, qty, countedAt) =>
               void outbox.add(
                 'count',
-                { sessionId, partId: line.partId, qty, countedAt },
+                { sessionId, partId: line.partId, ...(line.warehouseId == null ? {} : { warehouseId: line.warehouseId }), qty, countedAt },
                 countLabel(line, qty),
               )
             }

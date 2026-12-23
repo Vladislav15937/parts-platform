@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { InventoryScreen } from './InventoryScreen';
 
@@ -28,16 +28,18 @@ describe('склад пересчёта', () => {
     vi.unstubAllGlobals();
   });
 
-  it('кнопки погашены, пока склад не выбран', async () => {
+  it('у автозапчастей кнопки погашены, пока склад не выбран', async () => {
     render(<InventoryScreen reference={reference()} onCount={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Автозапчасти' }));
     await waitFor(() => expect(document.querySelector('select')).toBeTruthy());
 
     const select = document.querySelector('select') as HTMLSelectElement;
     expect(select.value, 'склад подставился сам').toBe('');
 
     const buttons = [...document.querySelectorAll('button')]
-      .filter((b) => /Продолжить начатую|Открыть новую/.test(b.textContent ?? ''));
+      .filter((b) => /Продолжить начатую|Показать товары/.test(b.textContent ?? ''));
     expect(buttons).toHaveLength(2);
     for (const button of buttons) {
       expect(button.hasAttribute('disabled'), `«${button.textContent}» нажимается без склада`)

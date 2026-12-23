@@ -93,81 +93,157 @@ public class InventoryService {
      */
     @Transactional
     public InventorySession open(Long warehouseId, Long cellId, Long authorId) {
-        // Склад проверяется словами: чужой номер доезжал до внешнего ключа
-        // и возвращался как «Операция нарушает целостность данных» — то есть
-        // кладовщик получал сообщение о поломке сервера там, где ошибся
-        // в выборе. Пустой лист обхода при этом не отличить от «на складе
-        // ничего нет».
-        Integer exists = jdbc.queryForObject(
-                "SELECT count(*) FROM warehouse WHERE id = ?", Integer.class, warehouseId);
-        if (exists == null || exists == 0) {
-            throw NotFound.WAREHOUSE.error(warehouseId);
-        }
-        if (cellId != null && cellId != NO_CELL) {
-            Integer cellExists = jdbc.queryForObject(
-                    "SELECT count(*) FROM storage_cell WHERE id = ? AND warehouse_id = ?",
-                    Integer.class, cellId, warehouseId);
-            if (cellExists == null || cellExists == 0) {
-                throw NotFound.CELL.error("cellId=%d warehouseId=%d".formatted(cellId, warehouseId));
-            }
-        }
+        return openSelected(warehouseId, InventorySelection.location(cellId), authorId);
+    }
 
-        List<InventorySession> alreadyOpen = sessions.findByWarehouseIdAndStatus(
-                warehouseId, InventorySession.SessionStatus.OPEN);
-        if (!alreadyOpen.isEmpty()) {
-            log.warn("Вторая инвентаризация на складе {}: уже идёт сессия {}",
-                    warehouseId, alreadyOpen.get(0).getId());
-            throw new IllegalStateException(
-                    "На этом складе уже идёт пересчёт: две сессии дадут двойную"
-                            + " корректировку. Закройте или отмените начатый");
+    @Transactional
+    public InventorySession openSelected(Long warehouseId, InventorySelection selection, Long authorId) {
+        validateSelection(warehouseId, selection);
+        // В пределах компании открытия сериализуются: общий OPEN пересекает любой склад,
+        // но два разных одиночных склада по-прежнему разрешены. Замок живёт до конца транзакции.
+        jdbc.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || '.inventory-open'))", rs -> null);
+        Long overlapping = jdbc.queryForObject("""
+                SELECT count(*) FROM inventory_session
+                 WHERE status = 'OPEN'
+                   AND (?::bigint IS NULL OR warehouse_id IS NULL OR warehouse_id = ?)""",
+                Long.class, warehouseId, warehouseId);
+        if (overlapping != null && overlapping > 0) {
+            throw new IllegalStateException("На выбранных складах уже идёт пересчёт: две сессии дадут двойную"
+                    + " корректировку. Закройте или отмените начатый");
         }
-
         InventorySession session = new InventorySession(warehouseId, authorId);
-        queryPositions(warehouseId, cellId, "part_id, qty, cell_id", rs ->
-                session.addLine(rs.getLong("part_id"),
-                        rs.getBigDecimal("qty"),
-                        rs.getObject("cell_id") == null ? null : rs.getLong("cell_id")));
-
+        session.select(selection.described(describeSelection(warehouseId, selection)));
+        SelectedSql selected = selectedSql(warehouseId, selection);
+        jdbc.query("SELECT ps.part_id, ps.qty, ps.cell_id, ps.warehouse_id" + selected.fromWhere()
+                        + " ORDER BY ps.warehouse_id, ps.part_id",
+                rs -> { session.addLine(rs.getLong("part_id"), rs.getBigDecimal("qty"),
+                        rs.getObject("cell_id", Long.class), rs.getLong("warehouse_id")); },
+                selected.arguments().toArray());
         return detachable(sessions.saveAndFlush(session));
     }
 
-    /**
-     * «Найдено товаров: N» на форме открытия — тем же условием, что и {@link
-     * #open}. Разойдись они, счётчик и лист обхода не совпадут, и владелец
-     * решит, что часть позиций потерялась.
-     */
     @Transactional(readOnly = true)
     public long countPositions(Long warehouseId, Long cellId) {
-        if (warehouseId == null) {
-            return 0;
-        }
-        String condition = cellCondition(cellId);
-        String sql = "SELECT count(*) FROM part_stock WHERE warehouse_id = ? AND qty > 0"
-                + condition;
-        Long total = condition.contains("?")
-                ? jdbc.queryForObject(sql, Long.class, warehouseId, cellId)
-                : jdbc.queryForObject(sql, Long.class, warehouseId);
+        return countSelectedPositions(warehouseId, InventorySelection.location(cellId));
+    }
+
+    @Transactional(readOnly = true)
+    public long countSelectedPositions(Long warehouseId, InventorySelection selection) {
+        validateSelection(warehouseId, selection);
+        SelectedSql selected = selectedSql(warehouseId, selection);
+        Long total = jdbc.queryForObject("SELECT count(*)" + selected.fromWhere(),
+                Long.class, selected.arguments().toArray());
         return total == null ? 0 : total;
     }
 
-    /** Условие ячейки для {@code WHERE ... part_stock}, общее для счётчика и открытия. */
-    private String cellCondition(Long cellId) {
-        if (cellId == null) {
-            return "";
+    private void validateSelection(Long warehouseId, InventorySelection selection) {
+        if (warehouseId == null && (selection.mode() != InventorySelection.Mode.LOCATION
+                || selection.cellId() != null || selection.zone() != null)) {
+            throw new IllegalArgumentException("Для этого отбора выберите склад");
         }
-        return cellId == NO_CELL ? " AND cell_id IS NULL" : " AND cell_id = ?";
+        if (warehouseId != null) requireWarehouse(warehouseId);
+        if (selection.cellId() != null && selection.cellId() != NO_CELL) {
+            Integer found = jdbc.queryForObject("SELECT count(*) FROM storage_cell WHERE id = ? AND warehouse_id = ?",
+                    Integer.class, selection.cellId(), warehouseId);
+            if (found == null || found == 0) throw NotFound.CELL.error(selection.cellId());
+        }
+        if (selection.partNameId() != null) {
+            Integer found = jdbc.queryForObject("SELECT count(*) FROM part_name WHERE id = ?",
+                    Integer.class, selection.partNameId());
+            if (found == null || found == 0) throw NotFound.PART_NAME.error(selection.partNameId());
+        }
     }
 
-    private void queryPositions(Long warehouseId, Long cellId, String select,
-                                org.springframework.jdbc.core.RowCallbackHandler handler) {
-        String condition = cellCondition(cellId);
-        String sql = "SELECT " + select + " FROM part_stock WHERE warehouse_id = ? AND qty > 0"
-                + condition + " ORDER BY part_id";
-        if (condition.contains("?")) {
-            jdbc.query(sql, handler, warehouseId, cellId);
-        } else {
-            jdbc.query(sql, handler, warehouseId);
+    private void requireWarehouse(Long warehouseId) {
+        Integer found = jdbc.queryForObject("SELECT count(*) FROM warehouse WHERE id = ?", Integer.class, warehouseId);
+        if (found == null || found == 0) throw NotFound.WAREHOUSE.error(warehouseId);
+    }
+
+    /** Одна запись предиката для числа и снимка. Адрес 0368 относится лишь к реальному складу своей раскладки. */
+    private SelectedSql selectedSql(Long warehouseId, InventorySelection selection) {
+        List<Object> arguments = new ArrayList<>();
+        String from = " FROM part_stock ps JOIN part p ON p.id = ps.part_id"
+                + " LEFT JOIN storage_cell c ON c.id = ps.cell_id";
+        if (selection.zone() != null) {
+            from += " LEFT JOIN LATERAL (SELECT regexp_match(translate("
+                    + "CASE WHEN ps.cell_id IS NULL THEN p.section ELSE c.code END, '–—−', '---'), ?) AS parts) address ON true";
+            arguments.add(StorageAddress.pattern());
         }
+        StringBuilder where = new StringBuilder(" WHERE ps.qty > 0");
+        if (warehouseId != null) {
+            where.append(" AND ps.warehouse_id = ?");
+            arguments.add(warehouseId);
+        }
+        if (selection.cellId() != null) {
+            if (selection.cellId() == NO_CELL) where.append(" AND ps.cell_id IS NULL");
+            else {
+                where.append(" AND ps.cell_id = ?");
+                arguments.add(selection.cellId());
+            }
+        }
+        if (selection.zone() != null) {
+            where.append(" AND (address.parts)[1]::integer = ps.warehouse_id");
+            Integer[] parts = {selection.zone(), selection.row(), selection.section(), selection.shelf()};
+            for (int i = 0; i < parts.length; i++) {
+                if (parts[i] == null) break;
+                where.append(" AND (address.parts)[").append(i + 2).append("]::integer = ?");
+                arguments.add(parts[i]);
+            }
+        }
+        if (selection.mode() == InventorySelection.Mode.PARTS) {
+            where.append(" AND p.product_line = 'PART'");
+            if (selection.partNameId() != null) {
+                where.append(" AND p.part_name_id = ?");
+                arguments.add(selection.partNameId());
+            }
+            if (selection.sideFr() != null) {
+                where.append(" AND p.side_fr IN (?, 'BOTH')");
+                arguments.add(selection.sideFr());
+            }
+            if (selection.sideLr() != null) {
+                where.append(" AND p.side_lr IN (?, 'BOTH')");
+                arguments.add(selection.sideLr());
+            }
+        }
+        if (selection.mode() == InventorySelection.Mode.WHEELS) {
+            where.append(" AND EXISTS (SELECT 1 FROM part_wheel wheel WHERE wheel.part_id = p.id");
+            if (selection.wheelKind() != null) {
+                where.append(" AND wheel.kind = ?");
+                arguments.add(selection.wheelKind());
+            }
+            where.append(")");
+        }
+        return new SelectedSql(from + where, List.copyOf(arguments));
+    }
+
+    private record SelectedSql(String fromWhere, List<Object> arguments) {
+    }
+
+    private String describeSelection(Long warehouseId, InventorySelection selected) {
+        List<String> words = new ArrayList<>();
+        words.add(warehouseId == null ? "Все склады"
+                : jdbc.queryForObject("SELECT name FROM warehouse WHERE id = ?", String.class, warehouseId));
+        if (selected.mode() == InventorySelection.Mode.LOCATION) {
+            if (selected.cellId() != null) {
+                words.add(selected.cellId() == NO_CELL ? "без адреса"
+                        : jdbc.queryForObject("SELECT code FROM storage_cell WHERE id = ?", String.class, selected.cellId()));
+            } else if (selected.zone() == null) words.add(warehouseId == null ? "весь товар" : "весь склад");
+            else {
+                String[] names = {"зона", "ряд", "секция", "полка"};
+                Integer[] parts = {selected.zone(), selected.row(), selected.section(), selected.shelf()};
+                for (int i = 0; i < parts.length && parts[i] != null; i++) words.add(names[i] + " " + parts[i]);
+            }
+        } else if (selected.mode() == InventorySelection.Mode.PARTS) {
+            words.add(selected.partNameId() == null ? "Автозапчасти"
+                    : jdbc.queryForObject("SELECT name FROM part_name WHERE id = ?", String.class, selected.partNameId()));
+            if (selected.sideFr() != null) words.add(ru.partsflow.shared.ValueWords.side(
+                    ru.partsflow.shared.ValueWords.Axis.FRONT_REAR, selected.sideFr(), ", "));
+            if (selected.sideLr() != null) words.add(ru.partsflow.shared.ValueWords.side(
+                    ru.partsflow.shared.ValueWords.Axis.LEFT_RIGHT, selected.sideLr(), ", "));
+        } else {
+            words.add(selected.wheelKind() == null ? "Шины и диски" : WheelService.kindName(selected.wheelKind()));
+        }
+        return String.join(" · ", words);
     }
 
     /**
@@ -194,9 +270,15 @@ public class InventoryService {
      */
     public InventorySession count(Long sessionId, Long partId, BigDecimal qty,
                                   Long authorId, Duration countedAgo) {
+        return countForWarehouse(sessionId, partId, qty, authorId, countedAgo, null);
+    }
+
+    /** Прежняя очередь не передаёт склад; в общем документе он всегда явный. */
+    public InventorySession countForWarehouse(Long sessionId, Long partId, BigDecimal qty,
+                                             Long authorId, Duration countedAgo, Long warehouseId) {
         try {
             return transactions.execute(
-                    status -> applyCount(sessionId, partId, qty, authorId, countedAgo));
+                    status -> applyCount(sessionId, partId, qty, authorId, countedAgo, warehouseId));
         } catch (org.springframework.dao.DataIntegrityViolationException
                  | org.hibernate.exception.ConstraintViolationException e) {
             // Позицию, которой не было в снимке, второй кладовщик завёл
@@ -217,22 +299,32 @@ public class InventoryService {
             log.warn("Строку позиции {} в сессии {} завёл кто-то другой — повторяем подсчёт",
                     partId, sessionId);
             return transactions.execute(
-                    status -> applyCount(sessionId, partId, qty, authorId, countedAgo));
+                    status -> applyCount(sessionId, partId, qty, authorId, countedAgo, warehouseId));
         }
     }
 
     private InventorySession applyCount(Long sessionId, Long partId, BigDecimal qty,
-                                        Long authorId, Duration countedAgo) {
+                                        Long authorId, Duration countedAgo, Long warehouseId) {
         InventorySession session = require(sessionId);
         if (!session.isOpen()) {
             throw new IllegalStateException(
                     "Считать можно в открытой сессии, а эта в состоянии " + session.getStatus());
         }
 
-        InventoryLine line = session.getLines().stream()
-                .filter(l -> l.getPartId().equals(partId))
+        Long effectiveWarehouse = session.getWarehouseId() == null ? warehouseId : session.getWarehouseId();
+        if (effectiveWarehouse == null) {
+            throw new IllegalArgumentException("Выберите склад для подсчёта в общем документе");
+        }
+        if (session.getWarehouseId() != null && warehouseId != null
+                && !session.getWarehouseId().equals(warehouseId)) {
+            throw new IllegalArgumentException("Подсчёт относится к другому складу документа");
+        }
+        if (session.getWarehouseId() == null) requireWarehouse(effectiveWarehouse);
+        InventoryCountLine line = session.getLines().stream()
+                .filter(l -> l.getPartId().equals(partId)
+                        && effectiveWarehouse.equals(session.warehouseOf(l)))
                 .findFirst()
-                .orElseGet(() -> session.addLine(partId, BigDecimal.ZERO, null));
+                .orElseGet(() -> session.addLine(partId, BigDecimal.ZERO, null, effectiveWarehouse));
 
         line.count(qty, authorId, countedAt(session, countedAgo));
         return detachable(sessions.saveAndFlush(session));
@@ -327,56 +419,59 @@ public class InventoryService {
      */
     @Transactional(readOnly = true)
     public List<Line> lines(Long sessionId) {
-        // Основной номер производителя (задача 0329) — тем же выражением, что
-        // у списков продажи и отказов; подзапрос по частичному индексу
-        // part_oem_primary_uk, по одной строке на позицию.
-        return jdbc.query("""
-                SELECT l.part_id, l.qty_expected, l.qty_counted, l.cell_id,
-                       p.number, p.title, p.condition, c.code AS cell_code,
-                """ + "       " + ru.partsflow.inventory.PartNaming.primaryOemSql("p") + "\n" + """
-                  FROM inventory_line l
-                  JOIN part p ON p.id = l.part_id
-                  LEFT JOIN storage_cell c ON c.id = l.cell_id
-                 WHERE l.session_id = ?
-                 ORDER BY c.code NULLS LAST, p.title""",
-                (rs, i) -> new Line(
-                        rs.getLong("part_id"),
-                        rs.getLong("number"),
-                        rs.getString("title"),
-                        rs.getString("condition"),
+        InventorySession session = require(sessionId);
+        boolean global = session.getWarehouseId() == null;
+        String table = global ? "inventory_warehouse_line" : "inventory_line";
+        String warehouse = global ? "l.warehouse_id, w.name AS warehouse_name,"
+                : "NULL::bigint AS warehouse_id, NULL::text AS warehouse_name,";
+        return jdbc.query("SELECT l.part_id, l.qty_expected, l.qty_counted, l.cell_id, " + warehouse
+                        + " p.number, p.title, p.condition, c.code AS cell_code, "
+                        + ru.partsflow.inventory.PartNaming.primaryOemSql("p")
+                        + " FROM " + table + " l JOIN inventory_session s ON s.id = l.session_id"
+                        + " JOIN part p ON p.id = l.part_id LEFT JOIN storage_cell c ON c.id = l.cell_id"
+                        + (global ? " JOIN warehouse w ON w.id = l.warehouse_id" : "")
+                        + " WHERE l.session_id = ? AND s.warehouse_id IS " + (global ? "NULL" : "NOT NULL")
+                        + " ORDER BY " + (global ? "w.name, " : "") + "c.code NULLS LAST, p.title, p.id",
+                (rs, i) -> new Line(rs.getLong("part_id"), rs.getLong("number"),
+                        rs.getString("title"), rs.getString("condition"),
                         rs.getString(ru.partsflow.inventory.PartNaming.OEM_COLUMN),
-                        rs.getObject("cell_id") == null ? null : rs.getLong("cell_id"),
-                        rs.getString("cell_code"),
-                        rs.getBigDecimal("qty_expected"),
-                        rs.getBigDecimal("qty_counted")),
-                sessionId);
+                        rs.getObject("cell_id", Long.class), rs.getString("cell_code"),
+                        rs.getBigDecimal("qty_expected"), rs.getBigDecimal("qty_counted"),
+                        rs.getObject("warehouse_id", Long.class), rs.getString("warehouse_name")), sessionId);
     }
 
     /**
-     * Открытая инвентаризация склада с той же выборкой, если она есть.
-     *
-     * <p>Своей колонки под выбор при открытии нет — она дублировала бы то,
-     * что уже лежит в строках, и потребовала бы миграции ради этого. Вместо
-     * неё сверяем с фактическим адресом строк: сессия, открытая по конкретной
-     * ячейке, не заводит ни одной строки с другим {@code cell_id} (см.
-     * {@link #open}), и наоборот не бывает. «Любая» подходит всегда — она
-     * шире любой уже открытой выборки, а на складе разрешена только одна
-     * открытая сессия, так что более точное совпадение искать не из чего.
+     * Точное продолжение сохранённого отбора. У прежнего документа selection=NULL:
+     * только для него остаётся прежняя приблизительная сверка ячейки по строкам.
      */
     @Transactional(readOnly = true)
     public Optional<InventorySession> openSessionOf(Long warehouseId, Long cellId) {
-        return sessions.findByWarehouseIdAndStatus(
-                warehouseId, InventorySession.SessionStatus.OPEN).stream()
-                .findFirst()
+        // Старый клиент не знает режима и трактует «Любая» как более широкий отбор.
+        // Новые виды ему не подставляем; новый UI пользуется точным openSelectedSession.
+        return sessions.findByWarehouseIdAndStatus(warehouseId, InventorySession.SessionStatus.OPEN).stream()
+                .filter(session -> session.getSelection() == null
+                        || (session.getSelection().mode() == InventorySelection.Mode.LOCATION
+                            && session.getSelection().zone() == null))
                 .filter(session -> matchesSelection(session, cellId))
-                .map(this::detachable);
+                .findFirst().map(this::detachable);
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<InventorySession> openSelectedSession(Long warehouseId, InventorySelection selection) {
+        validateSelection(warehouseId, selection);
+        return sessions.findByWarehouseIdAndStatus(warehouseId, InventorySession.SessionStatus.OPEN).stream()
+                .filter(session -> session.getSelection() == null
+                        ? selection.mode() == InventorySelection.Mode.LOCATION && selection.zone() == null
+                            && matchesSelection(session, selection.cellId())
+                        : session.getSelection().sameConditions(selection))
+                .findFirst().map(this::detachable);
     }
 
     private boolean matchesSelection(InventorySession session, Long cellId) {
         if (cellId == null) {
             return true;
         }
-        List<InventoryLine> lines = session.getLines();
+        List<InventoryCountLine> lines = session.getLines();
         if (lines.isEmpty()) {
             // Выборка без единой позиции (пустая ячейка) не говорит ничего
             // о том, чем она была открыта — пропустить кладовщика дальше
@@ -462,9 +557,8 @@ public class InventoryService {
         // по всем строкам журнала — у клиента, пересчитывающего склад
         // целиком, это 36 тысяч строк на документ.
         //
-        // Выборка (ячейка) берётся тем же проходом: отдельный
-        // «SELECT DISTINCT session_id, cell_id» был вторым чтением тех же
-        // строк ради значения, которое агрегат и так знает.
+        // Адреса нужны лишь прежним документам без selection: новые показывают
+        // подпись-снимок. Оба физических набора читаются только в режиме своего заголовка.
         String sql = """
                 WITH page AS (
                     SELECT s.id
@@ -472,23 +566,34 @@ public class InventoryService {
                     %s
                      ORDER BY s.id DESC
                      LIMIT %d
+                ), selected_lines AS (
+                    SELECT l.session_id, l.part_id, l.qty_counted, l.cell_id
+                      FROM inventory_line l JOIN page ON page.id = l.session_id
+                      JOIN inventory_session owner ON owner.id = l.session_id
+                     WHERE owner.warehouse_id IS NOT NULL
+                    UNION ALL
+                    SELECT l.session_id, l.part_id, l.qty_counted, l.cell_id
+                      FROM inventory_warehouse_line l JOIN page ON page.id = l.session_id
+                      JOIN inventory_session owner ON owner.id = l.session_id
+                     WHERE owner.warehouse_id IS NULL
                 )
-                SELECT s.id, s.warehouse_id, w.name AS warehouse_name, s.status,
+                SELECT s.id, s.warehouse_id, COALESCE(w.name, 'Все склады') AS warehouse_name, s.status,
                        s.started_at, s.applied_at, s.note, s.counter_note,
+                       s.selection->>'description' AS selection_description,
                        count(l.part_id) AS lines_count,
                        count(l.qty_counted) AS counted_count,
                        count(DISTINCT l.cell_id) AS placed_cells,
                        min(l.cell_id) AS one_cell,
                        bool_or(l.part_id IS NOT NULL AND l.cell_id IS NULL) AS has_unplaced
                   FROM inventory_session s
-                  JOIN warehouse w ON w.id = s.warehouse_id
-                  LEFT JOIN inventory_line l ON l.session_id = s.id
+                  LEFT JOIN warehouse w ON w.id = s.warehouse_id
+                  LEFT JOIN selected_lines l ON l.session_id = s.id
                  WHERE s.id IN (SELECT id FROM page)
                  GROUP BY s.id, s.warehouse_id, w.name, s.status, s.started_at, s.applied_at,
                           s.note, s.counter_note
                  ORDER BY s.id DESC""".formatted(where, limit);
         List<SummaryRow> rows = jdbc.query(sql,
-                (rs, i) -> new SummaryRow(rs.getLong("id"), rs.getLong("warehouse_id"),
+                (rs, i) -> new SummaryRow(rs.getLong("id"), rs.getObject("warehouse_id", Long.class),
                         rs.getString("warehouse_name"),
                         InventorySession.SessionStatus.valueOf(rs.getString("status")),
                         rs.getTimestamp("started_at").toInstant(),
@@ -499,13 +604,13 @@ public class InventoryService {
                         rs.getString("counter_note"),
                         rs.getInt("placed_cells"),
                         rs.getObject("one_cell") == null ? null : rs.getLong("one_cell"),
-                        rs.getBoolean("has_unplaced")),
+                        rs.getBoolean("has_unplaced"), rs.getString("selection_description")),
                 params);
 
         Map<Long, String> codes = cellCodesOf(rows);
         return rows.stream()
                 .map(r -> new SessionSummary(r.id(), r.warehouseId(), r.warehouseName(),
-                        r.warehouseName() + " · " + selectionOf(r, codes),
+                        r.selectionDescription() == null ? r.warehouseName() + " · " + selectionOf(r, codes) : r.selectionDescription(),
                         r.status(), r.startedAt(), r.appliedAt(), r.lines(), r.counted(), r.note(),
                         r.counterNote()))
                 .toList();
@@ -572,20 +677,8 @@ public class InventoryService {
     }
 
     /**
-     * Выборка сессии из фактического адреса её строк — своей колонки под это
-     * нет (см. {@link #matchesSelection}), а заводить её ради одной колонки
-     * списка не стоит: значение и так лежит в строках.
-     *
-     * <p>Сессия, открытая одной ячейкой, заводит строки только с её
-     * {@code cell_id} ({@link #open}), поэтому единственное встреченное
-     * значение и есть выборка; несколько разных значений бывают только
-     * у пересчёта всего склада. Та же неоднозначность, что у «Продолжить
-     * начатую»: склад без ячеек вовсе или с одним, целиком без адресов,
-     * не отличить от намеренного «Без адреса» — точное различение потребовало
-     * бы миграции ради поля, дублирующего строки.
-     *
-     * <p>Сессия без единой строки (пустая ячейка бывает) читается как «весь
-     * склад»: адреса, по которому её назвать, у неё нет вовсе.
+     * Подпись только прежнего документа с selection=NULL. Его исходные условия неизвестны,
+     * поэтому не дозаполняем историю догадкой из сегодняшнего справочника.
      */
     private String selectionOf(SummaryRow row, Map<Long, String> codes) {
         int distinct = row.placedCells() + (row.hasUnplaced() ? 1 : 0);
@@ -627,7 +720,7 @@ public class InventoryService {
                               InventorySession.SessionStatus status,
                               Instant startedAt, Instant appliedAt,
                               int lines, long counted, String note, String counterNote,
-                              int placedCells, Long oneCell, boolean hasUnplaced) {
+                              int placedCells, Long oneCell, boolean hasUnplaced, String selectionDescription) {
     }
 
     /**
@@ -672,21 +765,23 @@ public class InventoryService {
     @Transactional(readOnly = true)
     public List<WarehouseCode> warehouseCodes(Long sessionId) {
         InventorySession session = require(sessionId);
-        return jdbc.query("""
-                SELECT p.id AS part_id, p.number, p.title, p.condition, p.public_code, p.barcode,
-                       ps.cell_id, c.code AS cell_code,
-                """ + "       " + ru.partsflow.inventory.PartNaming.primaryOemSql("p") + "\n" + """
-                  FROM part_stock ps
-                  JOIN part p ON p.id = ps.part_id
-                  LEFT JOIN storage_cell c ON c.id = ps.cell_id
-                 WHERE ps.warehouse_id = ? AND ps.qty > 0""",
-                (rs, i) -> new WarehouseCode(rs.getLong("part_id"), rs.getLong("number"),
-                        rs.getString("title"), rs.getString("condition"),
-                        rs.getString(ru.partsflow.inventory.PartNaming.OEM_COLUMN),
-                        rs.getString("public_code"), rs.getString("barcode"),
-                        rs.getObject("cell_id") == null ? null : rs.getLong("cell_id"),
-                        rs.getString("cell_code")),
-                session.getWarehouseId());
+        boolean global = session.getWarehouseId() == null;
+        String warehouse = global ? "ps.warehouse_id, w.name AS warehouse_name,"
+                : "NULL::bigint AS warehouse_id, NULL::text AS warehouse_name,";
+        String sql = "SELECT p.id AS part_id, p.number, p.title, p.condition, p.public_code, p.barcode,"
+                + " ps.cell_id, c.code AS cell_code, " + warehouse
+                + ru.partsflow.inventory.PartNaming.primaryOemSql("p")
+                + " FROM part_stock ps JOIN part p ON p.id = ps.part_id"
+                + " JOIN warehouse w ON w.id = ps.warehouse_id LEFT JOIN storage_cell c ON c.id = ps.cell_id"
+                + " WHERE ps.qty > 0" + (global ? "" : " AND ps.warehouse_id = ?")
+                + " ORDER BY ps.warehouse_id, ps.part_id";
+        return jdbc.query(sql, (rs, i) -> new WarehouseCode(rs.getLong("part_id"), rs.getLong("number"),
+                rs.getString("title"), rs.getString("condition"),
+                rs.getString(ru.partsflow.inventory.PartNaming.OEM_COLUMN),
+                rs.getString("public_code"), rs.getString("barcode"),
+                rs.getObject("cell_id", Long.class), rs.getString("cell_code"),
+                rs.getObject("warehouse_id", Long.class), rs.getString("warehouse_name")),
+                global ? new Object[]{} : new Object[]{session.getWarehouseId()});
     }
 
     /**
@@ -705,7 +800,7 @@ public class InventoryService {
      */
     public record WarehouseCode(Long partId, Long number, String title, String condition,
                                 String primaryOem, String publicCode, String barcode,
-                                Long cellId, String cellCode) {
+                                Long cellId, String cellCode, Long warehouseId, String warehouseName) {
     }
 
     /**
@@ -718,14 +813,15 @@ public class InventoryService {
     public List<DiscrepancyLine> discrepancies(Long sessionId) {
         InventorySession session = require(sessionId);
 
-        List<InventoryLine> lines = session.countedLines().stream()
+        List<InventoryCountLine> lines = session.countedLines().stream()
                 .filter(line -> discrepancyOf(session, line).delta().signum() != 0)
                 .toList();
         // Наименования одним запросом на всю выдачу, а не по строке:
         // «деталь 4» отправит кладовщика искать её самому, а расхождений
         // на большом складе бывают десятки.
         Map<Long, PartNaming> naming = namingOf(
-                lines.stream().map(InventoryLine::getPartId).toList());
+                lines.stream().map(InventoryCountLine::getPartId).distinct().toList());
+        Map<Long, String> warehouseNames = warehouseNamesOf(lines);
 
         return lines.stream()
                 .map(line -> {
@@ -737,9 +833,22 @@ public class InventoryService {
                             named == null ? null : named.condition(),
                             named == null ? null : named.primaryOem(),
                             d.qtyExpectedAtOpen(), d.qtyExpectedAtCount(), d.qtyCounted(),
-                            d.delta(), d.isShortage(), line.isApplied());
+                            d.delta(), d.isShortage(), line.isApplied(), line.getWarehouseId(),
+                            line.getWarehouseId() == null ? null : warehouseNames.get(line.getWarehouseId()));
                 })
                 .toList();
+    }
+
+    private Map<Long, String> warehouseNamesOf(List<InventoryCountLine> lines) {
+        List<Long> ids = lines.stream().map(InventoryCountLine::getWarehouseId)
+                .filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) return Map.of();
+        String in = ids.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","));
+        Map<Long, String> names = new HashMap<>();
+        jdbc.query("SELECT id, name FROM warehouse WHERE id IN (" + in + ")", rs -> {
+            names.put(rs.getLong("id"), rs.getString("name"));
+        });
+        return names;
     }
 
     private Map<Long, PartNaming> namingOf(List<Long> partIds) {
@@ -798,7 +907,7 @@ public class InventoryService {
     public record DiscrepancyLine(Long partId, Long number, String title, String condition,
                                   String primaryOem, BigDecimal qtyExpectedAtOpen, BigDecimal qtyExpectedAtCount,
                                   BigDecimal qtyCounted, BigDecimal delta,
-                                  boolean shortage, boolean applied) {
+                                  boolean shortage, boolean applied, Long warehouseId, String warehouseName) {
     }
 
     /**
@@ -830,8 +939,9 @@ public class InventoryService {
 
         int adjusted = 0;
         List<String> blocked = new ArrayList<>();
+        Map<Long, String> warehouseNames = warehouseNamesOf(session.getLines());
 
-        for (InventoryLine line : session.countedLines()) {
+        for (InventoryCountLine line : session.countedLines()) {
             if (line.isApplied()) {
                 continue;
             }
@@ -842,14 +952,16 @@ public class InventoryService {
             }
             if (d.delta().signum() < 0) {
                 BigDecimal available = reservations.availableQuantity(
-                        d.partId(), session.getWarehouseId());
+                        d.partId(), session.warehouseOf(line));
                 if (available.compareTo(d.delta().abs()) < 0) {
-                    blocked.add(describePromised(d.partId(), available, d.delta().abs()));
+                    String refusal = describePromised(d.partId(), session.warehouseOf(line), available, d.delta().abs());
+                    blocked.add(session.getWarehouseId() == null
+                            ? warehouseNames.get(line.getWarehouseId()) + " · " + refusal : refusal);
                     continue;
                 }
             }
             ledger.record(StockMovement.inventoryAdjust(
-                    d.partId(), d.delta(), session.getWarehouseId(), sessionId));
+                    d.partId(), d.delta(), session.warehouseOf(line), sessionId));
             // Недостача обнуляет остаток и списывает карточку: на площадке
             // она обязана стать недоступной, а не ждать полного прайса.
             partChanges.changed(d.partId());
@@ -876,14 +988,14 @@ public class InventoryService {
     }
 
     /** Называет деталь и сделку: «деталь 4» отправит кладовщика искать самому. */
-    private String describePromised(Long partId, BigDecimal available, BigDecimal needed) {
+    private String describePromised(Long partId, Long warehouseId, BigDecimal available, BigDecimal needed) {
         String title = jdbc.query("SELECT title FROM part WHERE id = ?",
                 rs -> rs.next() ? rs.getString(1) : null, partId);
         List<Long> deals = jdbc.queryForList("""
                 SELECT DISTINCT d.number FROM deal_item i
                   JOIN deal d ON d.id = i.deal_id
-                 WHERE i.part_id = ? AND i.status = 'RESERVED'
-                 ORDER BY d.number""", Long.class, partId);
+                 WHERE i.part_id = ? AND i.warehouse_id = ? AND i.status = 'RESERVED'
+                 ORDER BY d.number""", Long.class, partId, warehouseId);
 
         return "«%s»: не хватает %s, свободно %s%s".formatted(
                 title == null ? "удалённая позиция" : title,
@@ -930,9 +1042,9 @@ public class InventoryService {
      * «открытие — подсчёт». Иначе проданная во время пересчёта деталь
      * выглядела бы недостачей.
      */
-    private Discrepancy discrepancyOf(InventorySession session, InventoryLine line) {
+    private Discrepancy discrepancyOf(InventorySession session, InventoryCountLine line) {
         BigDecimal movedBeforeCount = warehouseDelta(
-                line.getPartId(), session.getWarehouseId(),
+                line.getPartId(), session.warehouseOf(line),
                 session.getStartedAt(), line.getCountedAt());
 
         BigDecimal expectedAtCount = line.getQtyExpected().add(movedBeforeCount);
@@ -993,7 +1105,7 @@ public class InventoryService {
      */
     public record Line(Long partId, Long number, String title, String condition,
                        String primaryOem, Long cellId, String cellCode,
-                       BigDecimal qtyExpected, BigDecimal qtyCounted) {
+                       BigDecimal qtyExpected, BigDecimal qtyCounted, Long warehouseId, String warehouseName) {
     }
 
     public record Discrepancy(Long partId,

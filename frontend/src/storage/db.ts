@@ -116,6 +116,28 @@ export function get<T>(store: string, key: IDBValidKey): Promise<T | undefined> 
   return run<T | undefined>(store, 'readonly', (s) => s.get(key) as IDBRequest<T | undefined>);
 }
 
+/** Чтение и замена одним readwrite: соседняя вкладка не затрёт уже внесённый подсчёт. */
+export async function update<T>(store: string, key: IDBValidKey, change: (current: T | undefined) => T): Promise<T> {
+  const db = await open();
+  return new Promise<T>((resolve, reject) => {
+    const transaction = db.transaction(store, 'readwrite');
+    const objectStore = transaction.objectStore(store);
+    const request = objectStore.get(key) as IDBRequest<T | undefined>;
+    let result: T;
+    transaction.oncomplete = () => resolve(result);
+    transaction.onabort = () => reject(transaction.error ?? new Error('Транзакция отменена'));
+    request.onsuccess = () => {
+      try {
+        result = change(request.result);
+        objectStore.put(result, key);
+      } catch (error) {
+        reject(error);
+        transaction.abort();
+      }
+    };
+  });
+}
+
 export function getAll<T>(store: string): Promise<T[]> {
   return run<T[]>(store, 'readonly', (s) => s.getAll() as IDBRequest<T[]>);
 }

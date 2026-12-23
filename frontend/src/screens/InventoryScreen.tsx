@@ -1,10 +1,14 @@
+import { InventorySelectionFields } from './InventorySelectionFields';
 import { partNumber } from '../inventory/partNumber';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { useLockedScroll } from '../ui/useLockedScroll';
 import { ConditionWord } from '../inventory/ConditionWord';
 import { OemWord } from '../inventory/OemWord';
 import { useMounted } from '../ui/useMounted';
 import {
   countPositions,
+  lineKey,
   findOpenSession,
   forgetSession,
   loadLocal,
@@ -17,6 +21,7 @@ import {
 } from '../inventory/inventory';
 import type {
   InventoryLine,
+  InventorySelection,
   InventorySession,
   LineStatus,
   LocalCount,
@@ -79,6 +84,10 @@ const TABS: { key: Tab; label: string }[] = [
 
 export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: Props) {
   const [warehouseId, setWarehouseId] = useState('');
+  const [selection, setSelection] = useState<InventorySelection>({ mode: 'LOCATION' });
+  const [choiceOpen, setChoiceOpen] = useState(false);
+  const [scanWarehouse, setScanWarehouse] = useState('');
+  const selectionKey = JSON.stringify(selection);
   /**
    * Выборка формы открытия: '' — «Любая», 'none' — «Без адреса», иначе
    * строковый id ячейки. Отдельно от состояния уже открытой сессии — там
@@ -134,13 +143,13 @@ export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: 
   // ушёл запрос.
   const requestId = useRef(0);
   useEffect(() => {
-    if (warehouseId === '') {
+    const id = ++requestId.current;
+    if (!choiceOpen || (warehouseId === '' && selection.mode !== 'LOCATION')) {
       setFound({ status: 'idle' });
       return;
     }
-    const id = ++requestId.current;
     setFound({ status: 'loading' });
-    void countPositions(Number(warehouseId), resolveCellId(scopeCell))
+    void countPositions(warehouseId === '' ? null : Number(warehouseId), resolveCellId(scopeCell), selection)
       .then((value) => {
         if (mounted.current && requestId.current === id) {
           setFound({ status: 'ok', value });
@@ -156,75 +165,31 @@ export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: 
           });
         }
       });
-  }, [warehouseId, scopeCell]);
+  }, [warehouseId, scopeCell, selectionKey, choiceOpen]);
 
   if (session === null) {
-    const cells = reference.warehouses.find((w) => w.id === Number(warehouseId))?.cells ?? [];
-
-    return (
-      <section className="card">
-        <h2>Инвентаризация</h2>
+    const needsWarehouse = selection.mode !== 'LOCATION' && warehouseId === '';
+    return <section className="card">
+      <h2>Инвентаризация</h2>
+      <button type="button" onClick={() => setChoiceOpen(true)}>Новая инвентаризация</button>
+      {choiceOpen && <ChoiceDialog>
+        <h3 id="inventory-choice-title">Выберите тип инвентаризации</h3>
+        <p className="note">Лист обхода скачивается при открытии. Начать можно там, где есть связь.</p>
+        <InventorySelectionFields reference={reference} warehouseId={warehouseId}
+          onWarehouse={(value) => { setWarehouseId(value); setScopeCell(''); setNote(null); }}
+          selection={selection} onSelection={setSelection} cell={scopeCell} onCell={setScopeCell} />
         <p className="note">
-          Лист обхода скачивается целиком при открытии — сделайте это там, где есть связь.
-          В ангаре пересчёт работает без неё, но начать без связи нельзя.
+          {found.status === 'loading' && 'Загружаем…'}
+          {found.status === 'error' && found.message}
+          {found.status === 'ok' && `Найдено товаров: ${found.value.toLocaleString('ru-RU')}`}
+          {needsWarehouse && 'Выберите склад'}
         </p>
-
-        <label>
-          Склад
-          {/* Без умолчания: пересчёт не того склада — это обход, который
-              кладовщик сделает целиком и который спишет недостачу там,
-              где ничего не считали. Какой склад считают, знает он. */}
-          <select
-            value={warehouseId}
-            onChange={(e) => {
-              setWarehouseId(e.target.value);
-              setScopeCell('');
-              setNote(null);
-            }}
-          >
-            <option value="">— выберите склад —</option>
-            {reference.warehouses.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label>
-          Ячейка
-          <select
-            value={scopeCell}
-            disabled={warehouseId === ''}
-            onChange={(e) => { setScopeCell(e.target.value); setNote(null); }}
-          >
-            <option value="">Любая</option>
-            {cells.map((c) => (
-              <option key={c.id} value={String(c.id)}>{c.code}</option>
-            ))}
-            <option value="none">Без адреса</option>
-          </select>
-        </label>
-
-        {warehouseId !== '' && (
-          <p className="note">
-            {found.status === 'loading' && 'Загружаем…'}
-            {found.status === 'error' && found.message}
-            {found.status === 'ok' && `Найдено товаров: ${found.value}`}
-          </p>
-        )}
-
-        <button type="button" disabled={busy || warehouseId === ''}
-                onClick={() => void start(false)}>
-          Продолжить начатую
-        </button>
-        <button type="button" disabled={busy || warehouseId === ''}
-                onClick={() => void start(true)}>
-          Открыть новую
-        </button>
+        <button type="button" disabled={busy || needsWarehouse} onClick={() => void start(false)}>Продолжить начатую</button>
+        <button type="button" disabled={busy || needsWarehouse || found.status !== 'ok'} onClick={() => void start(true)}>Показать товары</button>
+        <button type="button" className="button--ghost" disabled={busy} onClick={() => setChoiceOpen(false)}>Отменить</button>
         {note !== null && <p className="note">{note}</p>}
-      </section>
-    );
+      </ChoiceDialog>}
+    </section>;
   }
 
   const groups = groupBy(lines, counts);
@@ -239,11 +204,18 @@ export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: 
         Сессия {session.id} · посчитано {session.counted} из {lines.length}
       </p>
 
+      {session.warehouseId === null && <label>Склад подсчёта
+        <select value={scanWarehouse} onChange={(e) => setScanWarehouse(e.target.value)}>
+          <option value="">— выберите склад —</option>
+          {reference.warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+        </select>
+      </label>}
+      {session.warehouseId === null && scanWarehouse === '' && <p className="note">Выберите склад перед сканированием детали или ячейки.</p>}
       <div className="row">
-        <button type="button" onClick={() => setScanning('cell')}>
+        <button type="button" disabled={session.warehouseId === null && scanWarehouse === ''} onClick={() => setScanning('cell')}>
           Сканировать ячейку
         </button>
-        <button type="button" onClick={() => setScanning('part')}>
+        <button type="button" disabled={session.warehouseId === null && scanWarehouse === ''} onClick={() => setScanning('part')}>
           Сканировать деталь
         </button>
       </div>
@@ -366,15 +338,15 @@ export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: 
       // Ни выбора, ни подстановки: без склада пересчёт не начинается вовсе.
       // Кнопки до выбора погашены, так что сюда попадают только с выбранным;
       // проверка остаётся сторожем на случай, если кнопку разблокируют.
-      if (warehouseId === '') {
-        setNote('Выберите склад: пересчёт идёт по одному складу, и какой — знаете вы');
+      if (warehouseId === '' && selection.mode !== 'LOCATION') {
+        setNote('Выберите склад');
         return;
       }
 
       const cellId = resolveCellId(scopeCell);
       const opened = fresh
-        ? await openSession(Number(warehouseId), cellId)
-        : await findOpenSession(Number(warehouseId), cellId);
+        ? await openSession(warehouseId === '' ? null : Number(warehouseId), cellId, selection)
+        : await findOpenSession(warehouseId === '' ? null : Number(warehouseId), cellId, selection);
 
       if (opened === null) {
         // Тот же сторож, что ниже: ответ сервера приходит после того,
@@ -384,6 +356,8 @@ export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: 
         }
         return;
       }
+      // Убранный позже лист должен вернуть стартовый экран, а не старое окно поверх него.
+      setChoiceOpen(false);
       await reload();
     } catch (error) {
       if (mounted.current) {
@@ -404,17 +378,17 @@ export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: 
     }
     // Сначала локально: экран обязан показать пройденную полку немедленно,
     // не дожидаясь связи, которой в ангаре нет.
-    const count = await rememberCount(line.partId, qty);
+    const count = await rememberCount(line.partId, qty, line.warehouseId);
+    onCount(session.id, line, qty, count.countedAt);
     if (!mounted.current) {
       return;
     }
-    setCounts((prev) => ({ ...prev, [String(line.partId)]: count }));
-    onCount(session.id, line, qty, count.countedAt);
+    setCounts((prev) => ({ ...prev, [lineKey(line)]: count }));
   }
 
   /** Скан прибавляет к факту единицу — сколько раз нашли, столько и посчитали. */
   async function scanLine(line: InventoryLine, noteText: string): Promise<void> {
-    const current = counts[String(line.partId)];
+    const current = counts[lineKey(line)];
     const next = String((current === undefined ? 0 : Number(current.qty)) + 1);
     await submit(line, next);
     if (mounted.current) {
@@ -424,7 +398,7 @@ export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: 
 
   function applyCellScan(text: string): void {
     setScanning(null);
-    const match = resolveScan(reference, session?.warehouseId ?? null, text);
+    const match = resolveScan(reference, session?.warehouseId ?? (scanWarehouse === '' ? null : Number(scanWarehouse)), text);
     if (match.kind === 'cell') {
       setNote(`Ячейка ${match.cell.code}`);
       return;
@@ -434,14 +408,18 @@ export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: 
 
   function applyPartScan(text: string): void {
     setScanning(null);
-    const match = resolvePartScan(codes, lines, text);
+    const match = resolvePartScan(codes, lines, text, session?.warehouseId === null && scanWarehouse !== '' ? Number(scanWarehouse) : undefined);
 
+    if (match.kind === 'choose-warehouse') {
+      setNote('Выберите склад: эта деталь лежит на нескольких складах');
+      return;
+    }
     if (match.kind === 'not-found') {
       setNote(`Код «${text}» не найден на этом складе`);
       return;
     }
     if (match.kind === 'listed') {
-      const line = lines.find((l) => l.partId === match.partId);
+      const line = lines.find((l) => lineKey(l) === lineKey(match));
       if (line !== undefined) {
         void scanLine(line, 'Отсканирован');
       }
@@ -453,6 +431,7 @@ export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: 
     // а не потерять.
     const newLine: InventoryLine = {
       partId: match.code.partId,
+      ...(match.code.warehouseId == null ? {} : { warehouseId: match.code.warehouseId, warehouseName: match.code.warehouseName ?? null }),
       number: match.code.number,
       title: match.code.title,
       condition: match.code.condition ?? null,
@@ -466,7 +445,7 @@ export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: 
       if (!mounted.current) {
         return;
       }
-      setLines((prev) => (prev.some((l) => l.partId === newLine.partId) ? prev : [...prev, newLine]));
+      setLines((prev) => (prev.some((l) => lineKey(l) === lineKey(newLine)) ? prev : [...prev, newLine]));
       void scanLine(newLine, 'Вне списка');
     });
   }
@@ -533,10 +512,10 @@ function CountGroup({
     <ul className="count-list">
       {lines.map((line) => (
         <CountRow
-          key={line.partId}
+          key={lineKey(line)}
           line={line}
           status={status}
-          count={counts[String(line.partId)]}
+          count={counts[lineKey(line)]}
           onSubmit={(qty) => onSubmit(line, qty)}
         />
       ))}
@@ -568,6 +547,7 @@ function CountRow({
     <li className={status === 'scanned' ? 'count-row count-row--done' : 'count-row'}>
       <div className="count-title">
         {line.title}
+        {line.warehouseName != null && <span> · {line.warehouseName}</span>}
         {/* Состояние (задача 0318): на полке ищут конкретную деталь, а «Фара…»
             новая и б/у лежат рядом. Пометку в наименовании, которая говорила
             это до сих пор, снимают (0315, 0316). */}
@@ -626,4 +606,14 @@ function StatusBadge({ status }: { status: LineStatus }) {
     return <span className="badge badge--offline">Вне списка</span>;
   }
   return <span className="badge badge--muted">Не сканирован</span>;
+}
+
+/** Окно прокручивается целиком: семь полей не должны сжиматься в высоту телефона. */
+function ChoiceDialog({ children }: { children: ReactNode }) {
+  useLockedScroll();
+  return <div className="modal-backdrop">
+    <section className="modal modal--charts" role="dialog" aria-labelledby="inventory-choice-title">
+      {children}
+    </section>
+  </div>;
 }

@@ -19,7 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Инвентаризация склада.
+ * Один документ инвентаризации одного склада либо всех складов.
  *
  * <p><b>Почему это не складской документ, а отдельная сущность.</b> Документ
  * приёмки или списания знает, что и сколько двигать. Инвентаризация не знает:
@@ -44,8 +44,12 @@ public class InventorySession {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "warehouse_id", nullable = false)
+    @Column(name = "warehouse_id")
     private Long warehouseId;
+
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
+    @Column(name = "selection", columnDefinition = "jsonb")
+    private InventorySelection selection;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
@@ -97,25 +101,50 @@ public class InventorySession {
     @JoinColumn(name = "session_id", nullable = false)
     private List<InventoryLine> lines = new ArrayList<>();
 
+    @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
+    @JoinColumn(name = "session_id", nullable = false)
+    private List<InventoryWarehouseLine> warehouseLines = new ArrayList<>();
+
     protected InventorySession() {
     }
 
     public InventorySession(Long warehouseId, Long startedBy) {
-        if (warehouseId == null) {
-            throw new IllegalArgumentException("Инвентаризация проводится по складу");
-        }
         this.warehouseId = warehouseId;
         this.startedBy = startedBy;
     }
 
     // ---------- поведение ----------
 
-    InventoryLine addLine(Long partId, java.math.BigDecimal qtyExpected, Long cellId) {
-        requireOpen("добавить позицию");
+    InventoryCountLine addLine(Long partId, java.math.BigDecimal qtyExpected, Long cellId) {
+        return addLine(partId, qtyExpected, cellId, warehouseId);
+    }
 
+    InventoryCountLine addLine(Long partId, java.math.BigDecimal qtyExpected, Long cellId,
+                               Long effectiveWarehouse) {
+        requireOpen("добавить позицию");
+        if (warehouseId == null) {
+            InventoryWarehouseLine line = new InventoryWarehouseLine(partId, qtyExpected, cellId, effectiveWarehouse);
+            warehouseLines.add(line);
+            return line;
+        }
+        if (!warehouseId.equals(effectiveWarehouse)) {
+            throw new IllegalArgumentException("Строка относится к другому складу пересчёта");
+        }
         InventoryLine line = new InventoryLine(partId, qtyExpected, cellId);
         lines.add(line);
         return line;
+    }
+
+    void select(InventorySelection selected) {
+        this.selection = selected;
+    }
+
+    public InventorySelection getSelection() {
+        return selection;
+    }
+
+    Long warehouseOf(InventoryCountLine line) {
+        return warehouseId == null ? line.getWarehouseId() : warehouseId;
     }
 
     /**
@@ -213,8 +242,8 @@ public class InventorySession {
     }
 
     /** Посчитанные строки: только они дают корректировку. */
-    public List<InventoryLine> countedLines() {
-        return lines.stream().filter(InventoryLine::isCounted).toList();
+    public List<InventoryCountLine> countedLines() {
+        return getLines().stream().filter(InventoryCountLine::isCounted).toList();
     }
 
     private void requireOpen(String action) {
@@ -260,8 +289,9 @@ public class InventorySession {
         return counterNote;
     }
 
-    public List<InventoryLine> getLines() {
-        return List.copyOf(lines);
+    public List<InventoryCountLine> getLines() {
+        // Заголовок выбирает ОДНУ таблицу. Чужой набор при повреждении данных не проводится.
+        return warehouseId == null ? List.copyOf(warehouseLines) : List.copyOf(lines);
     }
 
     public enum SessionStatus {
