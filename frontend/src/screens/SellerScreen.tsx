@@ -1,3 +1,4 @@
+import { SIDE_FR_FILTER, SIDE_LR_FILTER } from '../inventory/catalog';
 import { partNumber } from '../inventory/partNumber';
 import type { Rights } from '../access/rights';
 import { LockedAction } from '../ui/LockedAction';
@@ -802,8 +803,7 @@ function StockFilters({
           onChange={(e) => onNarrow({ ...filter, side: e.target.value })}
         >
           <option value="">Любой</option>
-          <option value="LEFT">Левый</option>
-          <option value="RIGHT">Правый</option>
+          {Object.entries(SIDE_LR_FILTER).map(([code, word]) => <option key={code} value={code}>{word}</option>)}
         </select>
       </label>
 
@@ -814,8 +814,7 @@ function StockFilters({
           onChange={(e) => onNarrow({ ...filter, position: e.target.value })}
         >
           <option value="">Любой</option>
-          <option value="FRONT">Передний</option>
-          <option value="REAR">Задний</option>
+          {Object.entries(SIDE_FR_FILTER).map(([code, word]) => <option key={code} value={code}>{word}</option>)}
         </select>
       </label>
 

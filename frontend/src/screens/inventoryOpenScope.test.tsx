@@ -49,14 +49,13 @@ describe('выборка при открытии пересчёта', () => {
 
   it('счётчик меняется при выборе склада и ячейки', async () => {
     render(<InventoryScreen reference={reference()} onCount={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
 
     const selects = await waitFor(() => {
-      const found = document.querySelectorAll('select');
-      expect(found).toHaveLength(2);
-      return found;
+      return [screen.getByLabelText('Склад'), screen.getByLabelText('Ячейка')];
     });
     const warehouseSelect = selects[0] as HTMLSelectElement;
-    const cellSelect = selects[1] as HTMLSelectElement;
+    const cellSelect = screen.getByLabelText('Ячейка') as HTMLSelectElement;
 
     fireEvent.change(warehouseSelect, { target: { value: '2' } });
     await waitFor(() => expect(screen.getByText('Найдено товаров: 312')).toBeTruthy());
@@ -65,19 +64,18 @@ describe('выборка при открытии пересчёта', () => {
     await waitFor(() => expect(screen.getByText('Найдено товаров: 5')).toBeTruthy());
   });
 
-  it('«Открыть новую» уходит с выбранным cellId', async () => {
+  it('«Показать товары» уходит с выбранным cellId', async () => {
     render(<InventoryScreen reference={reference()} onCount={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
 
     const selects = await waitFor(() => {
-      const found = document.querySelectorAll('select');
-      expect(found).toHaveLength(2);
-      return found;
+      return [screen.getByLabelText('Склад'), screen.getByLabelText('Ячейка')];
     });
     fireEvent.change(selects[0]!, { target: { value: '2' } });
-    fireEvent.change(selects[1]!, { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText('Ячейка'), { target: { value: '10' } });
     await waitFor(() => expect(screen.getByText('Найдено товаров: 5')).toBeTruthy());
 
-    fireEvent.click(screen.getByRole('button', { name: 'Открыть новую' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Показать товары' }));
 
     await waitFor(() => {
       const open = requests.find((r) => r.url === '/api/inventory/sessions');

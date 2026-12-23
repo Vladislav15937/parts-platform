@@ -352,14 +352,14 @@ export function InventoryReconcile({ reference, canReconcile = true }: {
             </thead>
             <tbody>
               {rows.map((r) => (
-                <tr key={r.partId} className={r.applied ? 'muted' : undefined}>
+                <tr key={`${r.partId}:${r.warehouseId ?? "single"}`} className={r.applied ? 'muted' : undefined}>
                   {/* Прочерк, а не внутренний номер: тот человеку не говорит
                       ничего. Пусто бывает у позиции, карточку которой
                       удалили. */}
                   <td className="num">{r.number == null ? '—' : partNumber(r.number)}</td>
                   {/* Номер производителя за наименованием (задача 0329),
                       как у продавца: разницу считают по конкретной детали. */}
-                  <td>{r.title ?? 'удалённая позиция'}<OemWord number={r.primaryOem} /></td>
+                  <td>{r.title ?? 'удалённая позиция'}<OemWord number={r.primaryOem} />{r.warehouseName != null && <small> · {r.warehouseName}</small>}</td>
                   <td>{conditionTitle(r.condition) ?? ''}</td>
                   <td className="num">{r.qtyExpectedAtCount}</td>
                   <td className="num">{r.qtyCounted}</td>

@@ -96,9 +96,10 @@ describe('лист обхода пересчёта', () => {
       return json([]);
     }));
     render(<InventoryScreen reference={inventoryReference()} onCount={vi.fn()} />);
-    fireEvent.change(await waitFor(() => document.querySelector('select') as HTMLSelectElement),
-      { target: { value: '2' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'Открыть новую' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
+    fireEvent.change(await screen.findByLabelText('Склад'), { target: { value: '2' } });
+    await screen.findByText('Найдено товаров: 2');
+    fireEvent.click(screen.getByRole('button', { name: 'Показать товары' }));
 
     const left = plain((await screen.findByText('Фара левая')).closest('li')!.textContent);
     expect(left, `в листе обхода номера нет: ${left}`)

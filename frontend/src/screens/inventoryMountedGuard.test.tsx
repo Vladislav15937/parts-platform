@@ -76,6 +76,7 @@ describe('сторож размонтирования на пересчёте', 
 
   it('в StrictMode счётчик отвечает числом, а не висит на «Загружаем…»', async () => {
     render(<StrictMode><InventoryScreen reference={reference()} onCount={vi.fn()} /></StrictMode>);
+    fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
 
     fireEvent.change(await warehouseSelect(), { target: { value: '2' } });
 
@@ -84,6 +85,7 @@ describe('сторож размонтирования на пересчёте', 
 
   it('в StrictMode отказ виден, а кнопки открытия зажигаются обратно', async () => {
     render(<StrictMode><InventoryScreen reference={reference()} onCount={vi.fn()} /></StrictMode>);
+    fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
 
     // Счётчика здесь намеренно не ждём: эта проверка про отказ и кнопки,
     // и падать она должна на них, а не на чужом утверждении.
@@ -95,7 +97,7 @@ describe('сторож размонтирования на пересчёте', 
     await waitFor(() =>
       expect(screen.getByText('На этом складе инвентаризация не открыта')).toBeTruthy());
     expect(resume.hasAttribute('disabled')).toBe(false);
-    expect(screen.getByRole('button', { name: 'Открыть новую' }).hasAttribute('disabled'))
+    expect(screen.getByRole('button', { name: 'Показать товары' }).hasAttribute('disabled'))
       .toBe(false);
   });
 
@@ -106,12 +108,13 @@ describe('сторож размонтирования на пересчёте', 
 
     try {
       render(<InventoryScreen reference={reference()} onCount={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
 
       fireEvent.change(await warehouseSelect(), { target: { value: '2' } });
       await waitFor(() => expect(screen.getByText('Найдено товаров: 312')).toBeTruthy());
 
       // Нажали и в тот же тик ушли с вкладки: ответ сервера ещё в пути.
-      fireEvent.click(screen.getByRole('button', { name: 'Открыть новую' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Показать товары' }));
       cleanup();
 
       // Так vitest убирает среду между файлами — а колбэк ещё не вернулся.
@@ -135,11 +138,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function warehouseSelect(): Promise<HTMLSelectElement> {
-  return await waitFor(() => {
-    const found = document.querySelectorAll('select');
-    expect(found).toHaveLength(2);
-    return found[0] as HTMLSelectElement;
-  });
+  return await screen.findByLabelText('Склад') as HTMLSelectElement;
 }
 
 function reference() {

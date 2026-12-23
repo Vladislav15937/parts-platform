@@ -37,6 +37,11 @@ public record StorageAddress(int warehouse, int zone, int row, int section, int 
     private static final Pattern FORM = Pattern.compile(
             "\\s*(\\d{1,2})\\s*-\\s*(\\d{1,2})\\s*-\\s*(\\d{1,2})\\s*-\\s*(\\d{1,2})\\s*-\\s*(\\d{1,2})\\s*");
 
+    /** Та же полная форма для SQL-отбора; отдельная копия потеряла бы привязанные через 0368 адреса. */
+    static String pattern() {
+        return "^" + FORM.pattern().replace("\\d", "[0-9]") + "$";
+    }
+
     /**
      * Разбор адреса.
      *

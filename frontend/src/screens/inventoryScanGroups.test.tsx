@@ -55,9 +55,10 @@ describe('группы и вкладки пересчёта', () => {
 
   async function openSession(): Promise<void> {
     render(<InventoryScreen reference={reference()} onCount={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Новая инвентаризация' }));
     const warehouseSelect = await waitFor(() => document.querySelector('select') as HTMLSelectElement);
     fireEvent.change(warehouseSelect, { target: { value: '2' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'Открыть новую' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Показать товары' }));
     await screen.findByText('Дверь передняя');
   }
 

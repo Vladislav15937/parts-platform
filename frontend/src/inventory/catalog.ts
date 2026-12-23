@@ -679,6 +679,10 @@ export interface Column {
  * `ValueWordsTest`: он же требует, чтобы своей копии больше нигде
  * не было.
  */
+/** Полные слова выбора (продажа и инвентаризация); клетки используют сокращённые SIDE_FR/SIDE_LR. */
+export const SIDE_FR_FILTER: Record<string, string> = { FRONT: 'Передний', REAR: 'Задний' };
+export const SIDE_LR_FILTER: Record<string, string> = { LEFT: 'Левый', RIGHT: 'Правый' };
+
 export const SIDE_LR: Record<string, string> = { LEFT: 'Лев.', RIGHT: 'Прав.', BOTH: 'Лев., Прав.' };
 export const SIDE_FR: Record<string, string> = { FRONT: 'Перед.', REAR: 'Задн.', BOTH: 'Перед., Задн.' };
 /**
