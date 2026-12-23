@@ -184,9 +184,40 @@ for name, svc in sorted((d.get("services") or {}).items()):
 '
 }
 
+# Предел берём из развёрнутого compose: якорь и ENV должны дать тот же
+# результат, который получит Docker, а не только знакомую строку в YAML.
+memory_limits() {
+    local config
+    if ! config=$($DC -f "$COMPOSE_FILE" --project-directory . --env-file "$ENV_FILE" \
+        --profile blue --profile green --profile kafka --profile backup \
+        config --format json 2>"$TMP/err"); then
+        red "Не удалось спросить compose про пределы памяти:"
+        sed 's/^/    /' "$TMP/err" >&2
+        return 1
+    fi
+    printf '%s\n' "$config" | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+bad = False
+for name, service in sorted(services.items()):
+    limit = int(service.get("mem_limit", 0))
+    if name == "postgres":
+        if limit:
+            print("  ✗ postgres: предел памяти запрещён — OOM остановит запись и архив WAL", file=sys.stderr)
+            bad = True
+    elif limit <= 0:
+        print(f"  ✗ {name}: нет предела памяти — всплеск может отнять память у всей ячейки", file=sys.stderr)
+        bad = True
+if bad:
+    sys.exit(1)
+print("  ✓ у контейнеров конечные пределы памяти; postgres — намеренное исключение")
+'
+}
+
 run_checks() {
     local bad=0 seen="" svc target source kind
     local list
+    memory_limits || return 1
     if ! list=$(mounts); then
         red "Не удалось спросить compose про монтирования:"
         sed 's/^/    /' "$TMP/err" >&2
@@ -344,6 +375,42 @@ selftest() {
     mkdir -p "$fake"
     cp "$ROOT/$COMPOSE_FILE" "$ROOT/.env.example" "$fake/"
     cp -R "$ROOT/ops" "$fake/ops"
+
+    # Защита имеет цену с обеих сторон: снятый предел оставляет всю машину
+    # под ударом, а добавленный базе превращает всплеск в остановку WAL.
+    cp "$fake/$COMPOSE_FILE" "$TMP/compose-with-limits"
+    python3 - "$fake/$COMPOSE_FILE" <<'PY'
+from pathlib import Path
+import re, sys
+p = Path(sys.argv[1])
+t = p.read_text()
+start = t.index("  caddy:\n")
+end = t.index("\n  app-blue:", start)
+t = t[:start] + re.sub(r"^    mem_limit:.*\n", "", t[start:end], flags=re.M) + t[end:]
+p.write_text(t)
+PY
+    probe "$fake"
+    if [ "$rc" != 0 ] && grep -q 'caddy: нет предела памяти' <<< "$out"; then
+        printf '  ✓ снятый предел caddy — красное с причиной\n'
+    else
+        red "  ✗ снятый предел caddy обязан валить сторожа своим отказом"
+        bad=1
+    fi
+    cp "$TMP/compose-with-limits" "$fake/$COMPOSE_FILE"
+    python3 - "$fake/$COMPOSE_FILE" <<'PY'
+from pathlib import Path
+import re, sys
+p = Path(sys.argv[1])
+p.write_text(re.sub(r"^  postgres:\n", "  postgres:\n    mem_limit: 1g\n", p.read_text(), count=1, flags=re.M))
+PY
+    probe "$fake"
+    if [ "$rc" != 0 ] && grep -q 'postgres: предел памяти запрещён' <<< "$out"; then
+        printf '  ✓ предел postgres — красное с ценой остановки WAL\n'
+    else
+        red "  ✗ предел postgres обязан валить сторожа своим отказом"
+        bad=1
+    fi
+    cp "$TMP/compose-with-limits" "$fake/$COMPOSE_FILE"
 
     # Подделка 1: ровно то, что оставляет docker, — каталог на месте скрипта
     # архивации. Это и есть находка задачи 0101.
@@ -513,7 +580,7 @@ if run_checks; then
     green "Все монтируемые настройки на месте и это файлы, а не каталоги"
     RC=0
 else
-    red "Ячейку в таком виде поднимать нельзя: docker подставит пустые каталоги молча"
+    red "Ячейку в таком виде поднимать нельзя: настройки не прошли проверку (причины выше)"
     RC=1
 fi
 
