@@ -738,10 +738,12 @@ public class CatalogService {
     private final ru.partsflow.platform.audit.AuditJournal journal;
 
     private final OwnVehicleCodes ownCodes;
+    private final ApplicabilitySelection selections;
 
     public CatalogService(JdbcTemplate jdbc, PartChangeLog partChanges,
                           VehicleWords vehicleWords, ru.partsflow.platform.audit.AuditJournal journal,
-                          OwnVehicleCodes ownCodes) {
+                          OwnVehicleCodes ownCodes, ApplicabilitySelection selections) {
+        this.selections = selections;
         this.ownCodes = ownCodes;
         this.journal = journal;
         this.partChanges = partChanges;
@@ -1390,6 +1392,34 @@ public class CatalogService {
         return insertApplicability(partId, brandId, modelId, null, null, null, true, setBy) != null;
     }
 
+    /** Правит существующую строку по её ссылке, в том числе с модификацией или меткой поколения. */
+    @Transactional
+    public void setApplicabilitySelection(long partId, long applicabilityId, List<Long> bodyIds, List<Long> motorIds) {
+        selections.write(partId, applicabilityId, bodyIds, motorIds);
+        partChanges.changed(partId);
+    }
+
+    /** Запись поколения и выбора одним запросом; повтор без массивов выбор не снимает. */
+    @Transactional
+    public void addApplicability(long partId, long brandId, Long modelId, Long generationId,
+                                 List<Long> bodyIds, List<Long> motorIds, Long setBy) {
+        if (jdbc.queryForList("SELECT id FROM part WHERE id = ? FOR UPDATE", Long.class, partId).isEmpty()) {
+            throw ru.partsflow.shared.NotFound.PART.error(partId);
+        }
+        if (modelId != null && !Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM catalog.model WHERE id = ? AND brand_id = ?)",
+                Boolean.class, modelId, brandId))) {
+            throw new IllegalArgumentException("Модель не относится к выбранной марке");
+        }
+        if (generationId != null && !Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM catalog.generation WHERE id = ? AND model_id = ?)",
+                Boolean.class, generationId, modelId))) {
+            throw new IllegalArgumentException("Поколение не относится к выбранной модели");
+        }
+        Long id = insertApplicability(partId, brandId, modelId, generationId, null, null, true, setBy);
+        selections.write(partId, id, bodyIds, motorIds);
+    }
+
     /**
      * Применимость позиции, заведённой из донора (задача 0363, «как у Bazon»): марка,
      * модель и <b>поколение донора</b>, годы поколения. Звать из приёмки и заведения
@@ -1534,7 +1564,7 @@ public class CatalogService {
     @Transactional(readOnly = true)
     public List<Applicability> applicabilityOf(long partId) {
         return jdbc.query("""
-                SELECT a.id, a.is_verified, b.name AS brand, m.name AS model,
+                SELECT a.id, a.is_verified, a.brand_id, a.model_id, a.generation_id, a.generation_label, b.name AS brand, m.name AS model,
                        g.name AS generation, a.year_from, a.year_to,
                 """
                 // Кто задал — подписью (задача 0373, пункт 5а).
@@ -1553,14 +1583,19 @@ public class CatalogService {
                         // Момент из timestamptz читается через getTimestamp (getObject
                         // в Instant драйвер не умеет). NULL — установлена до задачи 0363.
                         rs.getTimestamp("set_at") == null ? null
-                                : rs.getTimestamp("set_at").toInstant()),
+                                : rs.getTimestamp("set_at").toInstant(),
+                        rs.getLong("brand_id"), (Long) rs.getObject("model_id"), (Long) rs.getObject("generation_id"),
+                        selections.read(rs.getLong("id"), (Long) rs.getObject("model_id"),
+                                (Long) rs.getObject("generation_id"), rs.getString("generation_label"),
+                                (Integer) rs.getObject("year_from"), (Integer) rs.getObject("year_to"))),
                 partId);
     }
 
     /** Строка применимости: к какой машине заявлена деталь. */
     public record Applicability(long id, boolean verified, String brand, String model,
                                 String generation, Integer yearFrom, Integer yearTo,
-                                String setBy, Instant setAt) {
+                                String setBy, Instant setAt, long brandId, Long modelId, Long generationId,
+                                ApplicabilitySelection.Selection selection) {
     }
 
     /** Машина, к которой подбирают деталь. Пустая марка — отбора нет. */

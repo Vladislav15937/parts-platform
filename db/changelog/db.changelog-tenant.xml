@@ -132,6 +132,7 @@
     <include file="tenant/112-stock-document-line-overhead.sql" relativeToChangelogFile="true"/>
     <include file="tenant/113-inventory-selection.sql" relativeToChangelogFile="true"/>
     <include file="tenant/114-inventory-warehouses.sql" relativeToChangelogFile="true"/>
+    <include file="tenant/115-donor-legacy-status-backfill.sql" relativeToChangelogFile="true"/>
     <!-- Вьюхи идут последними: они читают колонки, добавленные в 010. -->
     <include file="tenant/009-views.sql"                relativeToChangelogFile="true"/>
 

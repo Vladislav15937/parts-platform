@@ -34,8 +34,13 @@ public class ApplicabilityDetails {
 
     private final JdbcTemplate jdbc;
     private final PartRepository parts;
+    private final ApplicabilitySelection selections;
+    private final PartChangeLog partChanges;
 
-    public ApplicabilityDetails(JdbcTemplate jdbc, PartRepository parts) {
+    public ApplicabilityDetails(JdbcTemplate jdbc, PartRepository parts, ApplicabilitySelection selections,
+                                PartChangeLog partChanges) {
+        this.selections = selections;
+        this.partChanges = partChanges;
         this.jdbc = jdbc;
         this.parts = parts;
     }
@@ -74,6 +79,10 @@ public class ApplicabilityDetails {
             part.setEngineMatters(matters);
             parts.saveAndFlush(part);
         }
+        if (!matters) {
+            selections.clearMotors(partId);
+        }
+        partChanges.changed(partId);
         return stateOf(partId);
     }
 
