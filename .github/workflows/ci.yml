@@ -25,8 +25,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  status-ci:
+    name: Область CI и служебная база
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Python-зависимости шагов (закреплённые)
+        run: python3 -m pip install --disable-pip-version-check -r tools/requirements-ci.txt
+      - name: Классификатор — реальные истории и CI fixtures
+        run: python3 tools/status-ci.py --selftest
+      - name: Обвязка полного и короткого пути
+        run: python3 tools/status-ci.py --check
+      - name: Зависимости публикации
+        run: ./tools/publish-needs-guard.py
+      - name: Копии прогона
+        run: ./tools/ci-artifacts-guard.py
+      # Разрешение короткого пути выдаётся только после доказательства полного
+      # зелёного CI кодового предка; ошибка сети остаётся неизвестным исходом.
+      - name: Область и кодовый предок
+        id: route
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/status-ci.py --route
+
   changelog:
     name: Целостность changelog
+    needs: status-ci
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -84,6 +117,8 @@ jobs:
 
   migration-compat:
     name: Совместимость миграций с прежним кодом
+    needs: status-ci
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -119,6 +154,8 @@ jobs:
 
   endpoints:
     name: Эндпоинты и экраны
+    needs: status-ci
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -212,6 +249,8 @@ jobs:
 
   test-output-filter:
     name: Хук обрезки шумного вывода
+    needs: status-ci
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -253,6 +292,8 @@ jobs:
 
   test-schemas:
     name: Схемы арендаторов в тестах
+    needs: status-ci
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -278,6 +319,8 @@ jobs:
 
   date-mines:
     name: Календарные даты в проверках
+    needs: status-ci
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -295,6 +338,8 @@ jobs:
 
   md-headings:
     name: Заголовки памяток
+    needs: status-ci
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -316,7 +361,8 @@ jobs:
     # Ждёт зеркало по той же причине, что «Бэкенд»: со `--java` этот прогон
     # поднимает те же контейнеры из нашего GHCR, и без зеркала висел бы
     # на выкачке по 420 секунд на тест.
-    needs: mirror
+    needs: [status-ci, mirror]
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     # Замер на раннере (прогон 36404408456, 28 сентября 2026): задача целиком
     # 7 мин 39 с, из них сам сдвинутый прогон 6 мин 48 с — фронтенд 55 с,
@@ -529,6 +575,8 @@ jobs:
 
   recovery-point:
     name: Точка возврата
+    needs: status-ci
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -593,7 +641,8 @@ jobs:
     # упала на выкачке `liquibase/liquibase:4.27` с Docker Hub, при исправном
     # коде (задача 0095). Порядок тот же, что у «Бэкенда»: зеркало чинит себя
     # само, и ждать его дешевле, чем разбирать красное без дефекта.
-    needs: mirror
+    needs: [status-ci, mirror]
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -608,7 +657,8 @@ jobs:
   rollback:
     name: Откат по шагам
     # Тот же compose, что у «Миграций», — те же два образа из нашего GHCR.
-    needs: mirror
+    needs: [status-ci, mirror]
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -634,6 +684,8 @@ jobs:
 
   mirror:
     name: Зеркало образов
+    needs: status-ci
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -735,7 +787,8 @@ jobs:
     # из нашего GHCR. Пока образа нет, тесты не начинаются вовсе — ровно так
     # 26 сентября 2026 покраснела main у всех, и каждый из трёх висел
     # по 420 секунд на повторных попытках выкачать.
-    needs: mirror
+    needs: [status-ci, mirror]
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -782,6 +835,8 @@ jobs:
 
   frontend:
     name: Фронтенд
+    needs: status-ci
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -812,6 +867,8 @@ jobs:
 
   deployment:
     name: Развёртывание
+    needs: status-ci
+    if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -1181,6 +1238,7 @@ jobs:
     needs:
       # Каждая задача прогона стоит здесь — либо названа с причиной в EXEMPT
       # сторожа tools/publish-needs-guard.py, который это и проверяет.
+      - status-ci
       - changelog
       - migration-compat
       - endpoints
@@ -1202,7 +1260,7 @@ jobs:
     # Только push. У события pull_request github.sha — это эфемерный коммит
     # слияния, которого нет в истории ни одной ветки: образ, названный таким
     # SHA, ничей, и вернуться к нему по номеру коммита нельзя.
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1317,8 +1375,8 @@ jobs:
     #
     # В `needs` у публикации этой задачи нет и быть не должно — причина
     # записана в EXEMPT сторожа tools/publish-needs-guard.py.
-    needs: [deployment, publish]
-    if: always() && github.event_name == 'push'
+    needs: [status-ci, deployment, publish]
+    if: always() && github.event_name == 'push' && needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
