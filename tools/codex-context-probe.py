@@ -45,26 +45,54 @@ def strings(value):
 
 def skill_in_catalog(text, name, description, root):
     catalogs = re.findall(r'<skills_instructions>(.*?)</skills_instructions>', text, re.S)
-    skill_text = '\n'.join(catalogs) if catalogs else text
-    roots = dict(re.findall(r'^- `(r[0-9]+)` = `([^`]+)`$', skill_text, re.M))
-    compact = re.search(r'^- ' + re.escape(name) + r': \(file: ([^\n]+)\)$', skill_text, re.M)
-    if compact:
-        raw = compact.group(1)
-        alias, _, suffix = raw.partition('/')
-        path = Path(roots[alias]) / suffix if alias in roots else Path(raw)
-        return path.resolve() == (root / '.agents/skills' / name / 'SKILL.md').resolve()
-    return description in skill_text
+    # Старый каталог тоже имеет раздел Skills/Available skills и запись
+    # name + description + file. Совпадение описания вне записи не свидетельство.
+    if not catalogs:
+        catalogs = re.findall(r'^## Skills\n(.*?)(?=^## |\Z)', text, re.S | re.M)
+    expected = (root / '.agents/skills' / name / 'SKILL.md').resolve()
+    for catalog in catalogs:
+        available = re.search(r'^### Available skills\s*\n(.*?)(?=^#{1,3} |\Z)', catalog, re.S | re.M)
+        if not available:
+            continue
+        roots = dict(re.findall(r'^- `(r[0-9]+)` = `([^`]+)`$', catalog, re.M))
+        entry = r'^- ' + re.escape(name) + r': (?:(.+) )?\(file: ([^\n]+)\)$'
+        for match in re.finditer(entry, available.group(1), re.M):
+            if match.group(1) is not None and match.group(1) != description:
+                continue
+            raw = match.group(2)
+            alias, _, suffix = raw.partition('/')
+            if alias in roots:
+                path = Path(roots[alias]) / suffix
+            elif Path(raw).is_absolute():
+                path = Path(raw)
+            else:
+                continue
+            if path.resolve() == expected:
+                return True
+    return False
 
 
 def selftest():
     root = Path('/project')
+    name = 'nachalo-smeny'
+    description = json.loads(re.search(r'^description: (.+)$',
+        (ROOT / '.agents/skills' / name / 'SKILL.md').read_text(), re.M).group(1))
+    agents_only = '# AGENTS.md\n\n' + description
+    foreign_legacy = ('<skills_instructions>\n### Available skills\n- ' + name + ': '
+                      + description + ' (file: /other/.agents/skills/' + name + '/SKILL.md)\n</skills_instructions>')
+    require(not skill_in_catalog(agents_only, name, description, ROOT), 'полный description из AGENTS зачтён')
+    require(not skill_in_catalog(foreign_legacy, name, description, ROOT), 'legacy чужой корень зачтён')
     catalog = ('<skills_instructions>\n- `r1` = `/project/.agents/skills`\n'
-               '- tsikl-zadachi: (file: r1/tsikl-zadachi/SKILL.md)\n</skills_instructions>')
+               '### Available skills\n- tsikl-zadachi: (file: r1/tsikl-zadachi/SKILL.md)\n</skills_instructions>')
     require(skill_in_catalog(catalog, 'tsikl-zadachi', 'description', root), 'компактный каталог не распознан')
     require(not skill_in_catalog('AGENTS mentions tsikl-zadachi', 'tsikl-zadachi', 'description', root), 'имя из AGENTS зачтено')
     require(not skill_in_catalog(catalog.replace('/project/', '/other/'), 'tsikl-zadachi', 'description', root), 'чужой корень зачтён')
     require(not skill_in_catalog(catalog, 'uborka', 'explicit description', root), 'explicit-only найден в каталоге')
-    require(skill_in_catalog('old description', 'tsikl-zadachi', 'old description', root), 'прежний формат не поддержан')
+    legacy = ('## Skills\n### Available skills\n- ' + name + ': ' + description
+              + ' (file: ' + str(ROOT / '.agents/skills' / name / 'SKILL.md') + ')\n')
+    require(skill_in_catalog(legacy, name, description, ROOT), 'legacy каталог не поддержан')
+    require(skill_in_catalog('<skills_instructions>' + legacy + '</skills_instructions>', name, description, ROOT), 'legacy обёртка не поддержана')
+    require(not skill_in_catalog(legacy.replace(description, 'different description'), name, description, ROOT), 'чужое описание зачтено')
     print('OK selftest: каталог CLI, алиас пути, чужой корень, AGENTS и explicit-only различены')
 
 
