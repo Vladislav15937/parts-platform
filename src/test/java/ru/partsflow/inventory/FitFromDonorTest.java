@@ -230,6 +230,33 @@ class FitFromDonorTest extends PostgresTestBase {
         assertThat(page.get("total").asLong()).isPositive();
     }
 
+    @Test
+    @DisplayName("0391: HTTP возвращает выбор двигателя вместе со строкой, повтор поколения его сохраняет")
+    void selectionTravelsWithTheApplicabilityResponse() throws Exception {
+        long part = receive(donorWithGeneration, "fit-selection-" + System.nanoTime());
+        JsonNode original = json(get("/api/parts/catalog/" + part + "/applicability"), "vladelec").get(0);
+        JsonNode motors = original.get("selection").get("choices").get("motors");
+        assertThat(motors).as("у поколения фикстуры должен быть двигатель для выбора").isNotEmpty();
+        long motor = motors.get(0).get("id").asLong();
+        json(put("/api/parts/catalog/" + part + "/engine-matters")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"matters\":true}"), "vladelec");
+        String machine = "\"brandId\":" + original.get("brandId") + ",\"modelId\":" + original.get("modelId")
+                + ",\"generationId\":" + original.get("generationId");
+        JsonNode saved = json(post("/api/parts/catalog/" + part + "/applicability")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{" + machine + ",\"applicabilityId\":" + original.get("id")
+                        + ",\"motorIds\":[" + motor + "]}"), "vladelec");
+        assertThat(saved).hasSize(1);
+        assertThat(saved.get(0).get("verified").asBoolean())
+                .as("ручной выбор подтверждает строку, чтобы смена донора её не сняла").isTrue();
+        assertThat(saved.get(0).get("selection").get("motorIds").get(0).asLong()).isEqualTo(motor);
+        JsonNode replayed = json(post("/api/parts/catalog/" + part + "/applicability")
+                .contentType(MediaType.APPLICATION_JSON).content("{" + machine + "}"), "vladelec");
+        assertThat(replayed.get(0).get("selection").get("motorIds")).hasSize(1);
+        JsonNode reloaded = json(get("/api/parts/catalog/" + part + "/applicability"), "vladelec");
+        assertThat(reloaded).isEqualTo(replayed);
+    }
+
     private long receive(Long donor, String requestId) throws Exception {
         mvc.perform(post("/api/intake/receipts").with(csrf()).session(login("priemshchik"))
                         .contentType(MediaType.APPLICATION_JSON)

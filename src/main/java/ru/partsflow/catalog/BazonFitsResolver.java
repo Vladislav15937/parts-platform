@@ -26,9 +26,9 @@ import java.util.Set;
  * Берётся то, чьи годы пересекаются с годами нашего сильнее; поровну — более позднее
  * (то же правило, что у подбора поколения машины-донора). Это решение сборки, не схемы.
  *
- * <p><b>Поколение целиком.</b> Пока выбор кузовов и двигателей у позиции не хранится
- * (0343), в строку идут все названные кузова поколения и все его двигатели. Порядок —
- * по названию: порядка Bazon в справочнике нет.
+ * <p><b>Выбор у строки.</b> Непустые списки кузовов и двигателей ограничивают
+ * сборку выбранными ссылками (0391); пустые сохраняют поколение целиком.
+ * Порядок — по названию: порядка Bazon в справочнике нет.
  */
 public final class BazonFitsResolver {
 
@@ -41,7 +41,15 @@ public final class BazonFitsResolver {
      * @param label        метка «N поколение» (0297), если поколение не выбрано
      * @param yearFrom     годы строки — если поколение не выбрано
      */
-    public record Row(Long modelId, Long generationId, String label, Integer yearFrom, Integer yearTo) {
+    public record Row(Long modelId, Long generationId, String label, Integer yearFrom, Integer yearTo,
+                      List<Long> bodyIds, List<Long> motorIds) {
+        public Row(Long modelId, Long generationId, String label, Integer yearFrom, Integer yearTo) {
+            this(modelId, generationId, label, yearFrom, yearTo, List.of(), List.of());
+        }
+        public Row {
+            bodyIds = bodyIds == null ? List.of() : List.copyOf(bodyIds);
+            motorIds = motorIds == null ? List.of() : List.copyOf(motorIds);
+        }
     }
 
     /**
@@ -116,7 +124,7 @@ public final class BazonFitsResolver {
                 return new Outcome(null, "У модели «" + model
                         + "» нет поколения Bazon за эти годы: данных поколения нет");
             }
-            BazonFits.Generation generation = load(chosen);
+            BazonFits.Generation generation = load(chosen, row);
             if (generation.motors().isEmpty()) {
                 return new Outcome(null, chosen.mark() + " " + chosen.model() + " " + chosen.name()
                         + ": данных поколения нет (в справочнике нет двигателей)");
@@ -220,13 +228,16 @@ public final class BazonFitsResolver {
         return found;
     }
 
-    private BazonFits.Generation load(Candidate c) throws SQLException {
+    private BazonFits.Generation load(Candidate c, Row row) throws SQLException {
         List<String> bodies = new ArrayList<>();
         try (PreparedStatement st = connection.prepareStatement("""
-                SELECT name FROM (SELECT DISTINCT name FROM catalog.bazon_body
-                                   WHERE bazon_generation_id = ? AND name IS NOT NULL) b
+                SELECT DISTINCT name COLLATE "C" AS name FROM catalog.bazon_body
+                                   WHERE bazon_generation_id = ? AND name IS NOT NULL
+                                     AND (? OR id = ANY (?))
                  ORDER BY name COLLATE "C\"""")) {
             st.setLong(1, c.id());
+            st.setBoolean(2, row.bodyIds().isEmpty());
+            st.setArray(3, connection.createArrayOf("bigint", row.bodyIds().toArray()));
             try (ResultSet rs = st.executeQuery()) {
                 while (rs.next()) {
                     bodies.add(rs.getString(1));
@@ -239,8 +250,11 @@ public final class BazonFitsResolver {
                   FROM catalog.bazon_generation_motor gm
                   JOIN catalog.bazon_motor mo ON mo.id = gm.bazon_motor_id
                  WHERE gm.bazon_generation_id = ?
+                   AND (? OR mo.id = ANY (?))
                  ORDER BY mo.name COLLATE "C", mo.bazon_id""")) {
             st.setLong(1, c.id());
+            st.setBoolean(2, row.motorIds().isEmpty());
+            st.setArray(3, connection.createArrayOf("bigint", row.motorIds().toArray()));
             try (ResultSet rs = st.executeQuery()) {
                 while (rs.next()) {
                     motors.add(new BazonFits.Motor(rs.getString("name"),
@@ -249,6 +263,53 @@ public final class BazonFitsResolver {
             }
         }
         return new BazonFits.Generation(c.mark(), c.model(), c.name(), c.years(), c.series(), bodies, motors);
+    }
+
+    /** Варианты того же поколения, которое выберет выгрузка; сопоставление одно. */
+    public record Option(long id, String name) { }
+
+    public record Choices(List<Option> bodies, List<Option> motors) { }
+
+    public Choices choices(Row row) {
+        try {
+            int[] years = wantedYears(row);
+            Candidate chosen = row.modelId() == null ? null : years != null
+                    ? byYears(candidates(row.modelId()), years) : byLabel(candidates(row.modelId()), row.label());
+            if (chosen == null) {
+                return new Choices(List.of(), List.of());
+            }
+            List<Option> bodies = new ArrayList<>();
+            try (PreparedStatement st = connection.prepareStatement(
+                    "SELECT id, coalesce(name, description, 'Кузов без названия') FROM catalog.bazon_body "
+                            + "WHERE bazon_generation_id = ? ORDER BY name, id")) {
+                st.setLong(1, chosen.id());
+                try (ResultSet rs = st.executeQuery()) {
+                    while (rs.next()) {
+                        bodies.add(new Option(rs.getLong(1), rs.getString(2)));
+                    }
+                }
+            }
+            List<Option> motors = new ArrayList<>();
+            try (PreparedStatement st = connection.prepareStatement("""
+                    SELECT mo.id, mo.name FROM catalog.bazon_generation_motor gm
+                      JOIN catalog.bazon_motor mo ON mo.id = gm.bazon_motor_id
+                     WHERE gm.bazon_generation_id = ?
+                       AND (? OR EXISTS (SELECT 1 FROM catalog.bazon_body_motor bm
+                                          WHERE bm.bazon_motor_id = mo.id AND bm.bazon_body_id = ANY (?)))
+                     ORDER BY mo.name, mo.id""")) {
+                st.setLong(1, chosen.id());
+                st.setBoolean(2, row.bodyIds().isEmpty());
+                st.setArray(3, connection.createArrayOf("bigint", row.bodyIds().toArray()));
+                try (ResultSet rs = st.executeQuery()) {
+                    while (rs.next()) {
+                        motors.add(new Option(rs.getLong(1), rs.getString(2)));
+                    }
+                }
+            }
+            return new Choices(bodies, motors);
+        } catch (SQLException e) {
+            throw new IllegalStateException("Справочник применимости Bazon не прочитан", e);
+        }
     }
 
     /** Марка и модель нашего справочника — для слов о том, чего не нашлось. */

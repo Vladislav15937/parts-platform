@@ -286,7 +286,7 @@ public class DromPriceGenerator {
                          -- строит «подходит» по справочнику Bazon (задача 0342).
                          (json_agg(json_build_object(
                                  'modelId', a.model_id, 'generationId', a.generation_id,
-                                 'label', a.generation_label,
+                                 'label', a.generation_label, ${fitSelection}
                                  'yearFrom', a.year_from, 'yearTo', a.year_to)
                                  ORDER BY a.id) FILTER (WHERE a.model_id IS NOT NULL))::text AS fit_rows
                     FROM part_applicability a
@@ -847,7 +847,20 @@ public class DromPriceGenerator {
                 + columnsSql + (partIds == null ? "" : DELTA_FILTER) + ORDER;
 
         return session.doReturningWork(connection -> {
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            boolean selectionAvailable;
+            try (var check = connection.createStatement();
+                 var result = check.executeQuery("SELECT to_regclass('part_applicability_body') IS NOT NULL "
+                         + "AND to_regclass('part_applicability_motor') IS NOT NULL")) {
+                result.next();
+                selectionAvailable = result.getBoolean(1);
+            }
+            String selectionSql = selectionAvailable ? """
+                    'bodyIds', (SELECT coalesce(json_agg(b.bazon_body_id), '[]'::json)
+                                  FROM part_applicability_body b WHERE b.applicability_id = a.id),
+                    'motorIds', (SELECT coalesce(json_agg(m.bazon_motor_id), '[]'::json)
+                                   FROM part_applicability_motor m WHERE m.applicability_id = a.id),
+                    """ : "'bodyIds', '[]'::json, 'motorIds', '[]'::json,";
+            try (PreparedStatement statement = connection.prepareStatement(sql.replace("${fitSelection}", selectionSql))) {
                 statement.setFetchSize(FETCH_SIZE);
 
                 // Параметры идут в порядке появления в SQL: сначала склады
@@ -1051,14 +1064,11 @@ public class DromPriceGenerator {
          */
         private String bazonFits() throws SQLException {
             String carried = resultSet.getString("bazon_fits");
-            if (carried != null) {
-                return carried;
-            }
             String json = resultSet.getString("fit_rows");
             String kind = DromTitle.kind(resultSet.getString("part_name_text"),
                     resultSet.getString("part_kind"));
             if (json == null || kind == null) {
-                return null;
+                return carried;
             }
             List<ru.partsflow.catalog.BazonFitsResolver.Row> rows;
             try {
@@ -1066,6 +1076,10 @@ public class DromPriceGenerator {
                 });
             } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
                 throw new IllegalStateException("Применимость позиции не прочитана", e);
+            }
+            if (carried != null && rows.stream().noneMatch(row ->
+                    !row.bodyIds().isEmpty() || !row.motorIds().isEmpty())) {
+                return carried;
             }
             var result = fits.resolve(rows, resultSet.getBoolean("engine_matters"));
             for (String gap : result.gaps()) {

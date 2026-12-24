@@ -299,20 +299,32 @@ public class PartHistoryService {
         return jdbc.query("""
                         SELECT a.changed_at, a.operation, m.display_name AS author,
                                m.login AS author_login, m.number AS author_number,
-                               coalesce(a.new_value, a.old_value) ->> 'vehicle' AS vehicle
+                               coalesce(a.new_value, a.old_value) ->> 'vehicle' AS vehicle,
+                               a.old_value ->> 'bodies' AS old_bodies, a.new_value ->> 'bodies' AS new_bodies,
+                               a.old_value ->> 'motors' AS old_motors, a.new_value ->> 'motors' AS new_motors
                           FROM audit_log a
                           LEFT JOIN tenant_member m ON m.id = a.changed_by
                          WHERE a.table_name = 'part_applicability'
-                           AND a.operation IN ('INSERT', 'DELETE')
+                           AND a.operation IN ('INSERT', 'DELETE', 'UPDATE')
                            AND coalesce(a.new_value, a.old_value) ->> 'part_id' = ?
                          ORDER BY a.changed_at DESC, a.id DESC""",
                 (rs, i) -> {
                     boolean added = "INSERT".equals(rs.getString("operation"));
                     String vehicle = rs.getString("vehicle");
+                    List<Field> fields = new java.util.ArrayList<>();
+                    if ("UPDATE".equals(rs.getString("operation"))) {
+                        if (!java.util.Objects.equals(rs.getString("old_bodies"), rs.getString("new_bodies"))) {
+                            fields.add(new Field("Кузова применимости", rs.getString("old_bodies"), rs.getString("new_bodies"), null));
+                        }
+                        if (!java.util.Objects.equals(rs.getString("old_motors"), rs.getString("new_motors"))) {
+                            fields.add(new Field("Двигатели применимости", rs.getString("old_motors"), rs.getString("new_motors"), null));
+                        }
+                    } else {
+                        fields.add(new Field("Применимость", added ? null : vehicle, added ? vehicle : null, null));
+                    }
                     return new Change(rs.getTimestamp("changed_at").toInstant(),
                             authorOf(rs), null,
-                            List.of(new Field("Применимость",
-                                    added ? null : vehicle, added ? vehicle : null, null)),
+                            fields,
                             null);
                 },
                 String.valueOf(partId));

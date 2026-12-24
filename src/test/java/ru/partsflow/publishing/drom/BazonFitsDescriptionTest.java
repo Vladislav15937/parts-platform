@@ -58,6 +58,15 @@ class BazonFitsDescriptionTest extends PostgresTestBase {
     @Autowired
     private DromPriceGenerator generator;
 
+    @Autowired
+    private ru.partsflow.inventory.CatalogService catalog;
+
+    @Autowired
+    private ru.partsflow.inventory.ApplicabilityDetails details;
+
+    @Autowired
+    private ru.partsflow.inventory.PartHistoryService history;
+
     private static long brandId;
     private static long modelId;
     /** Наши поколения по названию годов: «2007–2009» и т. д. */
@@ -115,6 +124,10 @@ class BazonFitsDescriptionTest extends PostgresTestBase {
 
     @AfterAll
     static void dropCatalog(@Autowired JdbcTemplate jdbc) {
+        jdbc.update("DELETE FROM " + TENANT + ".part_applicability_body");
+        jdbc.update("DELETE FROM " + TENANT + ".part_applicability_motor");
+        jdbc.update("DELETE FROM catalog.bazon_body_motor WHERE bazon_body_id IN "
+                + "(SELECT id FROM catalog.bazon_body WHERE bazon_id BETWEEN 9000000 AND 9000999)");
         removeCatalog(jdbc);
     }
 
@@ -214,6 +227,68 @@ class BazonFitsDescriptionTest extends PostgresTestBase {
 
         assertThat(description).contains("Деталь подходит:\nПеренесённая строка дословно")
                 .doesNotContain("двигатель ELE1");
+    }
+
+    @Test
+    @DisplayName("0391: выбор сохраняется при повторе поколения, ограничивает настоящий файл и различает три состояния двигателя")
+    void selectionSurvivesRepeatAndDrivesTheActualFile() {
+        Long part = part(true, row("2007-2009"));
+        long body = jdbc.queryForObject("SELECT id FROM catalog.bazon_body WHERE bazon_id = 9000021", Long.class);
+        long motor = jdbc.queryForObject("SELECT id FROM catalog.bazon_motor WHERE bazon_id = 9000032", Long.class);
+        jdbc.update("INSERT INTO catalog.bazon_body_motor (bazon_body_id, bazon_motor_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                body, motor);
+        inTenant(() -> {
+            catalog.addApplicability(part, brandId, modelId, OURS.get("2007-2009"),
+                    List.of(body), List.of(motor), null);
+            catalog.addApplicability(part, brandId, modelId, OURS.get("2007-2009"), null, null, null);
+            var saved = catalog.applicabilityOf(part).get(0).selection();
+            assertThat(saved.bodyIds()).containsExactly(body);
+            assertThat(saved.motorIds()).containsExactly(motor);
+            assertThat(history.of(part, true).changes().stream().flatMap(change -> change.fields().stream())
+                    .filter(field -> "Кузова применимости".equals(field.label())).map(field -> field.after()))
+                    .contains("P2B");
+            return null;
+        });
+        assertThat(descriptionOf(part)).contains("P2 (P2B) двигатель ENG1 (2.5 Б)")
+                .doesNotContain("P2A", "ENG2", "GAS1", "ELE1");
+        inTenant(() -> details.setEngineMatters(part, false));
+        assertThat(inTenant(() -> catalog.applicabilityOf(part).get(0).selection().motorIds())).isEmpty();
+        assertThat(descriptionOf(part)).contains("любой двигатель (");
+        inTenant(() -> details.setEngineMatters(part, true));
+        assertThat(inTenant(() -> details.stateOf(part).engineMatters())).isTrue();
+        assertThat(inTenant(() -> catalog.applicabilityOf(part).get(0).selection().motorIds())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("0391: чужой кузов отклонён словами, выбор и строка применимости не изменились")
+    void refusesBodyFromAnotherGenerationWithoutChangingAnything() {
+        Long part = part(true, row("2000-2007"));
+        long body = jdbc.queryForObject("SELECT id FROM catalog.bazon_body WHERE bazon_id = 9000021", Long.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> inTenant(() -> {
+            catalog.addApplicability(part, brandId, modelId, OURS.get("2000-2007"), List.of(body), List.of(), null);
+            return null;
+        })).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Кузов «P2B» не относится");
+        assertThat(inTenant(() -> catalog.applicabilityOf(part))).hasSize(1);
+        assertThat(inTenant(() -> catalog.applicabilityOf(part).get(0).selection().bodyIds())).isEmpty();
+        assertThat(descriptionOf(part)).endsWith(LINE_1);
+    }
+
+    @Test
+    @DisplayName("0391: после отката таблиц выбор пуст, API и сборка файла продолжают работать")
+    void absentSelectionTablesAreAnEmptySelection() {
+        Long part = part(true, row("2007-2009"));
+        inTenant(() -> {
+            jdbc.execute("ALTER TABLE part_applicability_body RENAME TO selection_body_hidden");
+            jdbc.execute("ALTER TABLE part_applicability_motor RENAME TO selection_motor_hidden");
+            try {
+                assertThat(catalog.applicabilityOf(part).get(0).selection().bodyIds()).isEmpty();
+                assertThat(descriptionOf(part)).contains(LINE_2);
+            } finally {
+                jdbc.execute("ALTER TABLE selection_body_hidden RENAME TO part_applicability_body");
+                jdbc.execute("ALTER TABLE selection_motor_hidden RENAME TO part_applicability_motor");
+            }
+            return null;
+        });
     }
 
     // ---------- вспомогательное ----------

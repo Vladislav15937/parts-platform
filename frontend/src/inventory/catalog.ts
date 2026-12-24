@@ -302,6 +302,14 @@ export interface Applicability {
   id: number;
   /** Подтверждено человеком, а не разобрано из наименования. */
   verified: boolean;
+  brandId?: number;
+  modelId?: number | null;
+  generationId?: number | null;
+  selection?: {
+    bodyIds: number[];
+    motorIds: number[];
+    choices: { bodies: Array<{ id: number; name: string }>; motors: Array<{ id: number; name: string }> };
+  };
   brand: string;
   model: string | null;
   generation: string | null;
@@ -362,11 +370,12 @@ export function loadApplicability(partId: number): Promise<Applicability[]> {
 
 /** Добавляет машину в применимость позиции. Отметка подтверждения ставится. */
 export function addApplicability(
-  partId: number, brandId: number, modelId: number | null,
+  partId: number, brandId: number, modelId: number | null, generationId: number | null = null,
+  bodyIds?: number[], motorIds?: number[], applicabilityId?: number,
 ): Promise<Applicability[]> {
   return request<Applicability[]>(`/api/parts/catalog/${partId}/applicability`, {
     method: 'POST',
-    body: { brandId, modelId },
+    body: { brandId, modelId, generationId, bodyIds, motorIds, applicabilityId },
   });
 }
 

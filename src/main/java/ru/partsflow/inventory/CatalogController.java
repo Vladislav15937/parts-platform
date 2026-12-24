@@ -195,7 +195,12 @@ public class CatalogController {
     @PreAuthorize("hasAuthority('part.edit')")
     public List<CatalogService.Applicability> addApplicability(
             @PathVariable Long id, @RequestBody VehicleRequest request) {
-        catalog.addApplicability(id, request.brandId(), request.modelId(), CurrentUser.memberId());
+        if (request.applicabilityId() != null) {
+            catalog.setApplicabilitySelection(id, request.applicabilityId(), request.bodyIds(), request.motorIds());
+        } else {
+            catalog.addApplicability(id, request.brandId(), request.modelId(), request.generationId(),
+                    request.bodyIds(), request.motorIds(), CurrentUser.memberId());
+        }
         return catalog.applicabilityOf(id);
     }
 
@@ -208,7 +213,8 @@ public class CatalogController {
     }
 
     /** @param modelId пусто — «любая модель этой марки» */
-    public record VehicleRequest(Long brandId, Long modelId) {
+    public record VehicleRequest(Long brandId, Long modelId, Long generationId,
+                                 List<Long> bodyIds, List<Long> motorIds, Long applicabilityId) {
     }
 
     /**
