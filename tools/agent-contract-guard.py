@@ -1157,7 +1157,7 @@ def возврат_дефекта():
             with open(копия, "w", encoding="utf-8") as handle:
                 handle.write(текст.replace(было, стало, 1))
             try:
-                py_compile.compile(копия, doraise=True)
+                py_compile.compile(копия, cfile=копия + "c", doraise=True)
             except py_compile.PyCompileError:
                 сбои.append("подделка «%s» не компилируется — её красное "
                             "говорило бы о копии, а не о стороже" % имя)
@@ -1184,6 +1184,171 @@ def возврат_дефекта():
     return сбои
 
 
+# Исполнение с коротким контекстом: это текстовый договор, не аудит вызовов.
+# Проверяет наличие обеих сторон политики; настоящий запуск/чтение моделью
+# по файлам доказать нельзя. Утилиты исполняют собственные отрицательные пробы.
+RUNTIME_TOOLS = ("phase-state.py", "ci-watch.py", "token-report.py")
+RUNTIME_RULES = {
+    "AGENTS.md": ('fork_turns="none"', "только основная сессия", "tools/phase-state.py", "tools/ci-watch.py"),
+    "docs/agent-workflow.md": ('fork_turns="none"', "только основная сессия", "владельца файлов",
+                               "абсолютный worktree", "базовый полный SHA", "границы", "формат результата",
+                               "tools/phase-state.py", "tools/ci-watch.py", "tools/token-report.py",
+                               "Следующую волну запускает человек"),
+    "docs/codex.md": ('fork_turns="none"', "только основная сессия", "цель", "владельца файлов",
+                      "абсолютный worktree", "базовый полный SHA", "документы", "проверки", "границы",
+                      "формат локального результата", "tools/phase-state.py", "tools/ci-watch.py", "tools/token-report.py"),
+    "tasks/README.md": ("только основная сессия", "tools/phase-state.py", "полном кодовом SHA"),
+}
+for _skill in ("nachalo-smeny", "tsikl-zadachi", "volna"):
+    for _prefix in (".agents", ".claude"):
+        RUNTIME_RULES[f"{_prefix}/skills/{_skill}/SKILL.md"] = (
+            'fork_turns="none"', "только основная сессия", "tools/phase-state.py", "tools/ci-watch.py")
+for _role in ("coder", "conductor", "reviewer", "sweep", "migrator", "triage"):
+    RUNTIME_RULES[f".claude/agents/{_role}.md"] = (
+        'fork_turns="none"', "только основная сессия", "tools/phase-state.py")
+ARCHIVES = {
+    "docs/agent-workflow-history.md": "af7cc37178f427725e439810fee4ea1a767485d0c577f414086cb4b074781878",
+    "docs/codex-history.md": "8e6589afa410a63ff57333c5fee2d488a7c691267ecda52ec768b20db52219eb",
+}
+CODEX_ROLES = ("coder", "conductor", "doc-check", "live-run", "migrator", "ops",
+               "planner", "researcher", "reviewer", "sweep", "triage")
+
+
+def runtime_contents(root):
+    contents = {path: читать(root, path) for path in (
+        list(RUNTIME_RULES) + list(ARCHIVES)
+        + [f".codex/agents/{role}.toml" for role in CODEX_ROLES])}
+    # Исторический SHA относится к байтам, CRLF нельзя нормализовать чтением.
+    for path in ARCHIVES:
+        try:
+            with open(os.path.join(root, path), encoding="utf-8", newline="") as handle:
+                contents[path] = handle.read()
+        except OSError:
+            raise Unknown(f"{path}: снимок не прочитан")
+    return contents
+
+
+def runtime_errors(contents):
+    import hashlib
+    import json
+    errors = []
+    for path, needles in RUNTIME_RULES.items():
+        value = сжать(contents[path]).replace("**", "")
+        for needle in needles:
+            if needle not in value:
+                errors.append(f"{path}: договор исполнения потерял «{needle}»")
+    for path, expected in ARCHIVES.items():
+        if hashlib.sha256(contents[path].encode()).hexdigest() != expected:
+            errors.append(f"{path}: исходный исторический снимок изменён")
+    for role in CODEX_ROLES:
+        path = f".codex/agents/{role}.toml"
+        try:
+            line = next(line for line in contents[path].splitlines()
+                        if line.startswith("developer_instructions = "))
+            instructions = json.loads(line.split("=", 1)[1].strip())
+        except (ValueError, KeyError, StopIteration):
+            errors.append(f"{path}: неверный адаптер роли")
+            continue
+        for needle in ('fork_turns="none"', "только основная сессия", "tools/phase-state.py"):
+            if needle not in instructions:
+                errors.append(f"{path}: адаптер потерял «{needle}»")
+    return errors
+
+
+def runtime_selftest(contents):
+    errors = []
+    if runtime_errors(contents):
+        return runtime_errors(contents)
+    for path, needles in RUNTIME_RULES.items():
+        for needle in needles:
+            # Сводим пробелы, чтобы мутация удаляла и перенесённую строку.
+            changed = dict(contents)
+            changed[path] = сжать(contents[path]).replace(needle, "REMOVED")
+            if not any(path in error for error in runtime_errors(changed)):
+                errors.append(f"договор исполнения не заметил снятие {needle} в {path}")
+    for path in ARCHIVES:
+        changed = dict(contents, **{path: contents[path] + "изменён"})
+        if not any(path in error for error in runtime_errors(changed)):
+            errors.append(f"не замечена порча истории {path}")
+    for role in CODEX_ROLES:
+        path = f".codex/agents/{role}.toml"
+        changed = dict(contents)
+        changed[path] = contents[path].replace('fork_turns=\\"none\\"', 'fork_turns=\\"all\\"')
+        if changed[path] == contents[path] or not any(path in e for e in runtime_errors(changed)):
+            errors.append(f"адаптер {role}: возврат полной истории не замечен")
+    return errors
+
+
+RUNTIME_MUTATIONS = (
+    ("phase-state.py", "require(len(raw) <= LIMIT, 'снимок больше 8 КиБ')",
+     "require(True, 'снимок больше 8 КиБ')", "принят неверный снимок"),
+    ("ci-watch.py", "result[sha] = code if code in (0, 1, 2) else 2",
+     "result[sha] = 0 if code == 2 else code if code in (0, 1) else 2", "классификация head-green"),
+    ("token-report.py", "usage[response] = values",
+     "usage[response + str(len(usage))] = values", "AssertionError"),
+    ("token-report.py", "payload = payload.get('latest_token_usage_record')",
+     "continue", "AssertionError"),
+)
+
+
+def runtime_mutations(root):
+    import subprocess
+    import tempfile
+    errors = []
+    place = os.path.join(root, ".scratch")
+    os.makedirs(place, exist_ok=True)
+    for name, old, new, expected in RUNTIME_MUTATIONS:
+        source = читать(root, "tools/" + name)
+        if old not in source:
+            errors.append(f"{name}: возврат дефекта не применён")
+            continue
+        # Сначала та же копия исправной, потом мутация; красное окружения
+        # не выдаётся за снятую проверку. Плоско и с уникальным именем.
+        with tempfile.NamedTemporaryFile(mode="w", dir=place, prefix="runtime-", suffix=".py", delete=False) as handle:
+            path = handle.name
+            handle.write(source)
+        try:
+            good = subprocess.run([sys.executable, path, "--selftest"], capture_output=True, timeout=30)
+            if good.returncode:
+                errors.append(f"{name}: исправная копия нежива, возврат дефекта не доказан")
+                continue
+            changed = source.replace(old, new, 1)
+            compile(changed, path, "exec")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(changed)
+            bad = subprocess.run([sys.executable, path, "--selftest"], capture_output=True, text=True, timeout=30)
+            if not bad.returncode or expected not in bad.stdout + bad.stderr:
+                errors.append(f"{name}: возврат дефекта не краснит своей самопроверкой")
+            else:
+                print(f"  · {name}: возврат дефекта → --selftest exit {bad.returncode} ({expected})")
+        except (OSError, subprocess.TimeoutExpired, SyntaxError):
+            errors.append(f"{name}: возврат дефекта не исполнен")
+        finally:
+            os.unlink(path)
+    return errors
+
+
+def runtime_checks(root):
+    import subprocess
+    contents = runtime_contents(root)
+    errors = runtime_selftest(contents)
+    if errors:
+        return errors
+    for name in RUNTIME_TOOLS:
+        try:
+            done = subprocess.run([sys.executable, os.path.join(root, "tools", name), "--selftest"],
+                                  capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            errors.append(f"{name}: самопроверка недоступна/таймаут")
+            continue
+        if done.returncode:
+            errors.append(f"{name}: самопроверка упала (exit {done.returncode})")
+        else:
+            print(f"  · {name}: настоящая самопроверка пройдена")
+    errors += runtime_mutations(root)
+    return errors
+
+
 def main():
     сломан = selftest()
     if сломан:
@@ -1191,6 +1356,16 @@ def main():
         for line in сломан:
             print("  •", line)
         return FOUND
+    if not os.environ.get("AGENT_CONTRACT_FAKE"):
+        try:
+            runtime_failures = runtime_checks(ROOT)
+        except Unknown as error:
+            red("Договор исполнения: спросить не вышло — %s" % error)
+            return UNKNOWN
+        if runtime_failures:
+            for error in runtime_failures:
+                red(error)
+            return FOUND
     if "--selftest" in sys.argv:
         print(GREEN % (
             "Сторож проверен: краснеет на снятом упоминании разбора "
