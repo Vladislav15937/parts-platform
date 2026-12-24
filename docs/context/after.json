@@ -1,0 +1,346 @@
+{
+  "measurement_head": "a65dc0e5225837aa9a807f3cfb5ed374893bcbfb",
+  "evidence": "фактический список маршрутизатора и байты файлов рабочего дерева; не токены и не утверждение чтения",
+  "cases": {
+    "0388": {
+      "paths": [
+        "db/changelog/tenant/115-donor-legacy-status-backfill.sql",
+        "src/test/java/ru/partsflow/intake/DonorLegacyStatusBackfillTest.java"
+      ],
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "bytes": 8101,
+          "sha256": "5a57eac7980295e6869cb25d50ef0964c201e0343f3a3a3d2b051feb0de50706"
+        },
+        {
+          "path": "CLAUDE.md",
+          "bytes": 8122,
+          "sha256": "7ddfc17183bd01e8f196fa317ae2c76b6d13ed9502aadc79e0dbb20f25e1644b"
+        },
+        {
+          "path": "docs/agent-workflow.md",
+          "bytes": 105039,
+          "sha256": "af7cc37178f427725e439810fee4ea1a767485d0c577f414086cb4b074781878"
+        },
+        {
+          "path": "docs/codex.md",
+          "bytes": 20267,
+          "sha256": "15c39082d2199bf991dd46edda90a2f637003b2c0e5b4f3d2d7789b061ea3318"
+        },
+        {
+          "path": "docs/defect-classes.md",
+          "bytes": 48474,
+          "sha256": "d8d10dc31cc39b893c041378e0fda81cd22a8993baffddcb6caab10d3b1eab51"
+        },
+        {
+          "path": "db/AGENTS.md",
+          "bytes": 928,
+          "sha256": "28c4de75e529a24fb557afe94f5904284565e61f81380a8a98822bf8d5dc75fd"
+        },
+        {
+          "path": "db/CLAUDE.md",
+          "bytes": 2773,
+          "sha256": "64b012a438460bd61744920611e0ab141454ef093dc0952db1386688ac03949c"
+        },
+        {
+          "path": ".claude/rules/memo-topics.md",
+          "bytes": 1476,
+          "sha256": "a6a23d736d62570e269d2d45accdd66738b9ee84778a326617211496a80cef25"
+        },
+        {
+          "path": "src/AGENTS.md",
+          "bytes": 497,
+          "sha256": "99054e43248bcddb3520659487fdb441d05d269239a6703af26a96a4e0c988e5"
+        },
+        {
+          "path": "docs/java-rules.md",
+          "bytes": 28196,
+          "sha256": "b82cee01c56a9baf64e9da9fe3deca2c2cefd286bbe1a523042b66d7155b90b4"
+        },
+        {
+          "path": "src/main/java/ru/partsflow/intake/AGENTS.md",
+          "bytes": 821,
+          "sha256": "6776da236ba48168455887ba4bdbca6bc41ccc9cc8dfe62db9227e3718d5eca1"
+        },
+        {
+          "path": "src/main/java/ru/partsflow/intake/CLAUDE.md",
+          "bytes": 2839,
+          "sha256": "b556270d5c5865a432bcbcc29d156ed851c4f41f964ef5d2afd87c6301b0acc7"
+        },
+        {
+          "path": "docs/context/topics/root/product.md",
+          "bytes": 3088,
+          "sha256": "cc6d437afb6df52e9b66adaeca8788b945d2fe5e1bf18a527e4e9bf5a5628cdd"
+        },
+        {
+          "path": "docs/context/topics/root/architecture.md",
+          "bytes": 12661,
+          "sha256": "6a7535a110e86cd874baa837c9b5459ecc0d5a0f1b8b952b521f6f7081db19e3"
+        },
+        {
+          "path": "docs/context/topics/root/reading.md",
+          "bytes": 3362,
+          "sha256": "bb16d5c1ac81ce9bd36c4d0e8dcdc3fb0fb86647d860c985d30d33c9d74da8b0"
+        },
+        {
+          "path": "docs/context/topics/root/workflow.md",
+          "bytes": 5254,
+          "sha256": "23945facf3d39d8bf0a899b5194251fcd419172cdf6b27b977bc742c326e05a9"
+        },
+        {
+          "path": "docs/context/topics/root/cross-cutting.md",
+          "bytes": 53344,
+          "sha256": "0e66904550854af9bd2702415e046eb317517f16ed202f9b2b44d6f1f450bfee"
+        },
+        {
+          "path": "docs/context/topics/root/structure.md",
+          "bytes": 1421,
+          "sha256": "8093e29496713577d52b01e072b23643fd9aa6c7f995a7f8fe917883ab7fb34d"
+        },
+        {
+          "path": "docs/context/topics/root/run.md",
+          "bytes": 2159,
+          "sha256": "68c1ea9019f6a80449659e4fd5fc1db8c72de585a0febdf3e27d4437036b15f8"
+        },
+        {
+          "path": "docs/context/topics/root/decisions.md",
+          "bytes": 4197,
+          "sha256": "b08ab3862212a981c2b4f08135ade6730315e70fbce32cde39a8d443f6a383ef"
+        },
+        {
+          "path": "docs/context/topics/root/conventions.md",
+          "bytes": 3156,
+          "sha256": "8c8e392a33757096da012556f44978033712f7faf60331bc335477b8ae4bc200"
+        },
+        {
+          "path": "docs/context/topics/db/donor-status-backfill.md",
+          "bytes": 8135,
+          "sha256": "7286bde55a759ffe5f0b19b445fddef50de3cdd3d8e70e035ab2824742b054a7"
+        },
+        {
+          "path": "docs/context/topics/intake/receiving.md",
+          "bytes": 39820,
+          "sha256": "dbc6002de2d3c4dcbd6172f98d9b2fdccc4aea8b7f728b54ff64bd9d306a5e46"
+        },
+        {
+          "path": "docs/context/topics/intake/documents.md",
+          "bytes": 31222,
+          "sha256": "0e00b2b553a042bdac695e7a6076d800c6c8510e8eb9004dfacfb36675e6e6e1"
+        },
+        {
+          "path": "docs/context/topics/intake/donors.md",
+          "bytes": 28108,
+          "sha256": "404ddc40df9ae71dda8c591bb3f5aeb3b41d5afbbc3734068595e5466f9b5015"
+        }
+      ],
+      "total_bytes": 423460,
+      "files_count": 25,
+      "before_bytes": 507955,
+      "reduction_percent": 16.634
+    },
+    "0391": {
+      "paths": [
+        "frontend/src/screens/PartCard.tsx",
+        "frontend/src/screens/FitSelection.tsx",
+        "src/main/java/ru/partsflow/catalog/BazonFitsResolver.java",
+        "src/main/java/ru/partsflow/inventory/CatalogService.java",
+        "src/main/java/ru/partsflow/inventory/ApplicabilitySelection.java",
+        "src/main/java/ru/partsflow/publishing/drom/DromPriceGenerator.java",
+        "src/test/java/ru/partsflow/inventory/FitFromDonorTest.java",
+        "src/test/java/ru/partsflow/publishing/drom/BazonFitsDescriptionTest.java"
+      ],
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "bytes": 8101,
+          "sha256": "5a57eac7980295e6869cb25d50ef0964c201e0343f3a3a3d2b051feb0de50706"
+        },
+        {
+          "path": "CLAUDE.md",
+          "bytes": 8122,
+          "sha256": "7ddfc17183bd01e8f196fa317ae2c76b6d13ed9502aadc79e0dbb20f25e1644b"
+        },
+        {
+          "path": "docs/agent-workflow.md",
+          "bytes": 105039,
+          "sha256": "af7cc37178f427725e439810fee4ea1a767485d0c577f414086cb4b074781878"
+        },
+        {
+          "path": "docs/codex.md",
+          "bytes": 20267,
+          "sha256": "15c39082d2199bf991dd46edda90a2f637003b2c0e5b4f3d2d7789b061ea3318"
+        },
+        {
+          "path": "docs/defect-classes.md",
+          "bytes": 48474,
+          "sha256": "d8d10dc31cc39b893c041378e0fda81cd22a8993baffddcb6caab10d3b1eab51"
+        },
+        {
+          "path": "frontend/AGENTS.md",
+          "bytes": 884,
+          "sha256": "658cb3a8c34d380c2d66df6dbe7e96420f2379f92ed4ab1ee0b875daa69701a0"
+        },
+        {
+          "path": "frontend/CLAUDE.md",
+          "bytes": 2983,
+          "sha256": "db62bdcc79619de191d4338e124e848ae315dae4888ff7b191726e08961c7399"
+        },
+        {
+          "path": "docs/frontend-rules.md",
+          "bytes": 24512,
+          "sha256": "67f4df65b44141b42e5e8692b5979bb93ee8a22b777e812465c232b942a95ad4"
+        },
+        {
+          "path": ".claude/rules/memo-topics.md",
+          "bytes": 1476,
+          "sha256": "a6a23d736d62570e269d2d45accdd66738b9ee84778a326617211496a80cef25"
+        },
+        {
+          "path": "src/AGENTS.md",
+          "bytes": 497,
+          "sha256": "99054e43248bcddb3520659487fdb441d05d269239a6703af26a96a4e0c988e5"
+        },
+        {
+          "path": "src/main/java/ru/partsflow/catalog/AGENTS.md",
+          "bytes": 824,
+          "sha256": "af4de733365f0d01c1e546bafe93a18515009ced7b6140204b51c3310a4c1869"
+        },
+        {
+          "path": "src/main/java/ru/partsflow/catalog/CLAUDE.md",
+          "bytes": 3047,
+          "sha256": "8f43aca1332edc407e7aeb8ea1758885b1e71d48c409af9b3dbb55c20a1bc9be"
+        },
+        {
+          "path": "docs/java-rules.md",
+          "bytes": 28196,
+          "sha256": "b82cee01c56a9baf64e9da9fe3deca2c2cefd286bbe1a523042b66d7155b90b4"
+        },
+        {
+          "path": "src/main/java/ru/partsflow/inventory/AGENTS.md",
+          "bytes": 830,
+          "sha256": "c265e28ea9ab1f9f5dc37a703fed0733af183b13fecc63a191f21375727baf34"
+        },
+        {
+          "path": "src/main/java/ru/partsflow/inventory/CLAUDE.md",
+          "bytes": 3131,
+          "sha256": "e813f612bd7d3a8abe34c1fdc018865cc5bcebe13be92ca7787090c42e25a5f9"
+        },
+        {
+          "path": "src/main/java/ru/partsflow/publishing/AGENTS.md",
+          "bytes": 833,
+          "sha256": "e30df7cd459fb5cbf9dd48ce7f17d29dcb366bb5f3969a721aa3d05cf47c6108"
+        },
+        {
+          "path": "src/main/java/ru/partsflow/publishing/CLAUDE.md",
+          "bytes": 2994,
+          "sha256": "6924adc87f7e9a9172185db6a0d783ab0fc102343c745ee2a1e8cd7e34af6a43"
+        },
+        {
+          "path": "src/main/java/ru/partsflow/platform/AGENTS.md",
+          "bytes": 827,
+          "sha256": "5fbeb3b3afb5fbaf74cca8ccfa387e94d0b16f05c690c2ad95f1384e9ee6506c"
+        },
+        {
+          "path": "src/main/java/ru/partsflow/platform/CLAUDE.md",
+          "bytes": 2743,
+          "sha256": "8717bd2a29ca267e244161445424911bf90df4d09403a3088cba35b482737e3f"
+        },
+        {
+          "path": "docs/context/topics/root/product.md",
+          "bytes": 3088,
+          "sha256": "cc6d437afb6df52e9b66adaeca8788b945d2fe5e1bf18a527e4e9bf5a5628cdd"
+        },
+        {
+          "path": "docs/context/topics/root/architecture.md",
+          "bytes": 12661,
+          "sha256": "6a7535a110e86cd874baa837c9b5459ecc0d5a0f1b8b952b521f6f7081db19e3"
+        },
+        {
+          "path": "docs/context/topics/root/reading.md",
+          "bytes": 3362,
+          "sha256": "bb16d5c1ac81ce9bd36c4d0e8dcdc3fb0fb86647d860c985d30d33c9d74da8b0"
+        },
+        {
+          "path": "docs/context/topics/root/workflow.md",
+          "bytes": 5254,
+          "sha256": "23945facf3d39d8bf0a899b5194251fcd419172cdf6b27b977bc742c326e05a9"
+        },
+        {
+          "path": "docs/context/topics/root/cross-cutting.md",
+          "bytes": 53344,
+          "sha256": "0e66904550854af9bd2702415e046eb317517f16ed202f9b2b44d6f1f450bfee"
+        },
+        {
+          "path": "docs/context/topics/root/structure.md",
+          "bytes": 1421,
+          "sha256": "8093e29496713577d52b01e072b23643fd9aa6c7f995a7f8fe917883ab7fb34d"
+        },
+        {
+          "path": "docs/context/topics/root/run.md",
+          "bytes": 2159,
+          "sha256": "68c1ea9019f6a80449659e4fd5fc1db8c72de585a0febdf3e27d4437036b15f8"
+        },
+        {
+          "path": "docs/context/topics/root/decisions.md",
+          "bytes": 4197,
+          "sha256": "b08ab3862212a981c2b4f08135ade6730315e70fbce32cde39a8d443f6a383ef"
+        },
+        {
+          "path": "docs/context/topics/root/conventions.md",
+          "bytes": 3156,
+          "sha256": "8c8e392a33757096da012556f44978033712f7faf60331bc335477b8ae4bc200"
+        },
+        {
+          "path": "docs/context/topics/frontend/applicability.md",
+          "bytes": 21498,
+          "sha256": "e0643b2bb579096cb299f1e1c76591f5483e548929998f2c3d42af68c2f4cfc5"
+        },
+        {
+          "path": "docs/context/topics/frontend/part-card.md",
+          "bytes": 10071,
+          "sha256": "eec71a5b4e9128c57c9a29e84b3ce80344acbfa6d55317de66c9bf2908d1bd2b"
+        },
+        {
+          "path": "docs/context/topics/catalog/applicability.md",
+          "bytes": 5811,
+          "sha256": "2b5fd7c07f63b21dba70a6cb7fb7a147d27081b26bee857a2b778e9f254c15f5"
+        },
+        {
+          "path": "docs/context/topics/inventory/stock-ledger.md",
+          "bytes": 71042,
+          "sha256": "cdd8fecfd293dd3a1003f360765101376377044391cdca3bc4bba865f953a5de"
+        },
+        {
+          "path": "docs/context/topics/inventory/catalog-search.md",
+          "bytes": 123302,
+          "sha256": "331cc51bc1dd95dca2a211b9f56072beaf09b94af62ce8665e541a73035b2cf5"
+        },
+        {
+          "path": "docs/context/topics/inventory/applicability.md",
+          "bytes": 12336,
+          "sha256": "70175174d9be37e7663aa1748d6259863244dd658320bc24a45ac439aef5a20a"
+        },
+        {
+          "path": "docs/context/topics/platform/tenant-isolation.md",
+          "bytes": 10468,
+          "sha256": "f863c6ad5a986af6b1feea280d33743aefe8d5861ba1641b44ebbc6d94fb703f"
+        },
+        {
+          "path": "docs/context/topics/publishing/drom-price.md",
+          "bytes": 133725,
+          "sha256": "6512a9fb2a419e887ec61b1d0d51c34d9e4802296ae1f0e108316b52b0378c55"
+        },
+        {
+          "path": "docs/context/topics/publishing/applicability.md",
+          "bytes": 2291,
+          "sha256": "19f3eb8e73733c49858e5b82e291714085e856a3115cd7eacb716b4deac091ad"
+        }
+      ],
+      "total_bytes": 742966,
+      "files_count": 37,
+      "before_bytes": 1881019,
+      "reduction_percent": 60.502
+    }
+  }
+}
