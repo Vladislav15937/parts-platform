@@ -600,8 +600,9 @@ PY
 # прогон уже зовёт, — новая задача CI потребовала бы правки поимённого `needs`
 # у публикации, а это файл, который дерётся смыслом, а не текстом (PR #197).
 check_call() {
-    python3 - "$WORKFLOW" <<'PY'
-import re, sys
+    python3 - "$WORKFLOW" "$ROOT" <<'PY'
+import re, sys, subprocess
+from pathlib import Path
 
 path = sys.argv[1]
 SELF = "./tools/mirror-images.sh"
@@ -689,7 +690,15 @@ else:
     body = "\n".join(block)
     for line in block:
         off = re.match(r"^    if:\s*(.+?)\s*$", line)
-        if off:
+        # Единственное разрешённое условие проверяется вместе со всей
+        # обвязкой C: точная строка сама по себе не доказывает полный PR CI.
+        if off and off.group(1) == "needs.status-ci.outputs.mode != 'status'":
+            checked = subprocess.run([sys.executable, str(Path(sys.argv[2]) / "tools/status-ci.py"),
+                                      "--check", "--workflow", path],
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if checked.returncode:
+                problems.append("политика пути C нарушена: " + checked.stdout.strip())
+        elif off:
             problems.append(
                 "задача `%s` выключена условием `if: %s`.\n"
                 "      Шаги целы, а прогон их не выполняет: сторожа не надо\n"
@@ -1268,6 +1277,17 @@ put("call-merged.yml",
     '            2)\n              echo "::error::Спросить реестр не вышло',
     '            2)\n              echo "skip=false" >> "$GITHUB_OUTPUT"\n'
     '              echo "::error::Спросить реестр не вышло')
+# Точное условие C разрешено только вместе с полным проверенным договором.
+put("call-disabled.yml",
+    "  mirror:\n    name: Зеркало образов\n    needs: status-ci\n    if: needs.status-ci.outputs.mode != 'status'",
+    "  mirror:\n    name: Зеркало образов\n    needs: status-ci\n    if: github.event_name == 'push'")
+put("call-needs.yml",
+    "  mirror:\n    name: Зеркало образов\n    needs: status-ci",
+    "  mirror:\n    name: Зеркало образов\n    needs: missing-gate")
+put("call-pr-shortcut.yml",
+    "  mirror:\n    name: Зеркало образов\n    needs: status-ci\n    if: needs.status-ci.outputs.mode != 'status'",
+    "  mirror:\n    name: Зеркало образов\n    needs: status-ci\n    if: github.event_name == 'push' && needs.status-ci.outputs.mode != 'status'")
+put("call-publish-gate.yml", "      - status-ci\n", "")
 # Красное перестало останавливать: задача зеленеет при отказе скрипта.
 put("call-soft.yml",
     "  mirror:\n    name: Зеркало образов\n",
@@ -1280,7 +1300,11 @@ PY
         'call-commented.yml|не зовёт' \
         'call-noarg.yml|не зовёт' \
         'call-merged.yml|ВЕДЁТ К ПУБЛИКАЦИИ' \
-        'call-soft.yml|continue-on-error'; do
+        'call-soft.yml|continue-on-error' \
+        'call-disabled.yml|выключена условием' \
+        'call-needs.yml|политика пути C нарушена' \
+        'call-pr-shortcut.yml|выключена условием' \
+        'call-publish-gate.yml|политика пути C нарушена'; do
         name_one="${pair%%|*}"; want_say="${pair##*|}"
         call_probe "$tmp/$name_one"
         if [ "$rc" != 0 ] && says "$out" "$want_say"; then
