@@ -23,18 +23,31 @@ LABELS = {0: 'зелёная', 1: 'красная', 2: 'ответа нет (и�
 
 
 def stop(process):
-    if process.poll() is None:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    # Лидер мог уже выйти: его потомки всё ещё принадлежат нашей группе.
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
     process.wait()
+    # Дать ОС доставить сигнал и собрать осиротевших потомков до возврата.
+    until = time.monotonic() + .5
+    while time.monotonic() < until:
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            break
+        except PermissionError:
+            # Sandbox может запретить проверку группы уже собранного лидера.
+            time.sleep(.05)
+            break
+        time.sleep(.01)
 
 
 def probe_batch(heads, deadline, command=None, env=None):
     """Одна пачка; группы процессов нужны, чтобы отмена не оставляла gh жить."""
     command = command or ['bash', str(ROOT / 'tools/head-green.sh')]
     processes = {}
+    spawned = []
     result = {}
     try:
         for sha in heads:
@@ -45,6 +58,7 @@ def probe_batch(heads, deadline, command=None, env=None):
                 processes[sha] = subprocess.Popen(command + [sha], cwd=ROOT, env=env,
                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                                   start_new_session=True)
+                spawned.append(processes[sha])
             except OSError:
                 result[sha] = 2
         while processes and time.monotonic() < deadline:
@@ -52,17 +66,23 @@ def probe_batch(heads, deadline, command=None, env=None):
                 code = process.poll()
                 if code is not None:
                     result[sha] = code if code in (0, 1, 2) else 2
+                    stop(process)
+                    spawned.remove(process)
                     del processes[sha]
             if processes:
                 time.sleep(min(.05, max(0, deadline - time.monotonic())))
         result.update({sha: 2 for sha in processes})
         return result
     finally:
-        for process in processes.values():
+        for process in spawned:
             stop(process)
 
 
-def watch(heads, timeout, interval, probe=probe_batch, emit=print, clock=time.monotonic, sleep=time.sleep):
+def notify(message):
+    print(message, flush=True)
+
+
+def watch(heads, timeout, interval, probe=probe_batch, emit=notify, clock=time.monotonic, sleep=time.sleep):
     deadline = clock() + timeout
     previous = {}
     delay = interval
@@ -117,6 +137,41 @@ def selftest():
             if process.poll() is None:
                 process.kill()
                 process.wait()
+        # Завершившийся лидер не освобождает нас от уборки его потомков.
+        pidfile = Path(directory) / 'descendant.pid'
+        code = ("import subprocess,sys; p=subprocess.Popen([sys.executable,'-c',"
+                "'import time; time.sleep(20)']); open(sys.argv[1],'w').write(str(p.pid))")
+        pid = None
+        try:
+            assert probe_batch([a], time.monotonic() + 3,
+                               command=[sys.executable, '-c', code, str(pidfile)]) == {a: 0}
+            pid = int(pidfile.read_text())
+            try:
+                os.kill(pid, 0)
+                # На Linux orphan может остаться zombie до сборки init;
+                # это уже завершённый процесс, который ничего не исполняет.
+                stat = Path('/proc') / str(pid) / 'stat'
+                dead = stat.exists() and stat.read_text().split(') ', 1)[1].startswith('Z ')
+            except ProcessLookupError:
+                dead = True
+            assert dead, 'потомок завершившегося лидера жив после probe_batch'
+        finally:
+            if pid is not None:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        # Уведомление читается из обычного pipe до остановки наблюдателя.
+        import select
+        process = subprocess.Popen([sys.executable, __file__, '--timeout', '20', a],
+                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            ready, _, _ = select.select([process.stdout], [], [], 2)
+            assert ready and process.poll() is None, 'переход CI буферизован в pipe'
+            assert a in process.stdout.readline(), 'pipe не получил полный SHA'
+        finally:
+            process.terminate()
+            process.communicate(timeout=3)
         started = time.monotonic()
         assert probe_batch([a], started + .1, command=[sys.executable, '-c', 'import time; time.sleep(20)']) == {a: 2}
         assert time.monotonic() - started < 2, 'таймаут не ограничил дочерний процесс'
