@@ -1,0 +1,137 @@
+{
+  "base": "fdcdac07e6112e466990dbaa88404cbcaac61c45",
+  "cases": {
+    "0388": {
+      "paths": [
+        "db/changelog/tenant/115-donor-legacy-status-backfill.sql",
+        "src/test/java/ru/partsflow/intake/DonorLegacyStatusBackfillTest.java"
+      ],
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "bytes": 8101
+        },
+        {
+          "path": "CLAUDE.md",
+          "bytes": 84480
+        },
+        {
+          "path": "docs/agent-workflow.md",
+          "bytes": 105039
+        },
+        {
+          "path": "docs/codex.md",
+          "bytes": 20267
+        },
+        {
+          "path": "db/AGENTS.md",
+          "bytes": 698
+        },
+        {
+          "path": "db/CLAUDE.md",
+          "bytes": 168693
+        },
+        {
+          "path": "src/AGENTS.md",
+          "bytes": 497
+        },
+        {
+          "path": "docs/java-rules.md",
+          "bytes": 28196
+        },
+        {
+          "path": "src/main/java/ru/partsflow/intake/AGENTS.md",
+          "bytes": 591
+        },
+        {
+          "path": "src/main/java/ru/partsflow/intake/CLAUDE.md",
+          "bytes": 91393
+        }
+      ],
+      "total_bytes": 507955
+    },
+    "0391": {
+      "paths": [
+        "frontend/src/screens/PartCard.tsx",
+        "frontend/src/screens/FitSelection.tsx",
+        "src/main/java/ru/partsflow/catalog/BazonFitsResolver.java",
+        "src/main/java/ru/partsflow/inventory/CatalogService.java",
+        "src/main/java/ru/partsflow/inventory/ApplicabilitySelection.java",
+        "src/main/java/ru/partsflow/publishing/drom/DromPriceGenerator.java",
+        "src/test/java/ru/partsflow/inventory/FitFromDonorTest.java",
+        "src/test/java/ru/partsflow/publishing/drom/BazonFitsDescriptionTest.java"
+      ],
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "bytes": 8101
+        },
+        {
+          "path": "CLAUDE.md",
+          "bytes": 84480
+        },
+        {
+          "path": "docs/agent-workflow.md",
+          "bytes": 105039
+        },
+        {
+          "path": "docs/codex.md",
+          "bytes": 20267
+        },
+        {
+          "path": "frontend/AGENTS.md",
+          "bytes": 654
+        },
+        {
+          "path": "frontend/CLAUDE.md",
+          "bytes": 337361
+        },
+        {
+          "path": "docs/frontend-rules.md",
+          "bytes": 24512
+        },
+        {
+          "path": "src/AGENTS.md",
+          "bytes": 497
+        },
+        {
+          "path": "src/main/java/ru/partsflow/catalog/AGENTS.md",
+          "bytes": 594
+        },
+        {
+          "path": "src/main/java/ru/partsflow/catalog/CLAUDE.md",
+          "bytes": 102013
+        },
+        {
+          "path": "docs/java-rules.md",
+          "bytes": 28196
+        },
+        {
+          "path": "src/main/java/ru/partsflow/inventory/AGENTS.md",
+          "bytes": 600
+        },
+        {
+          "path": "src/main/java/ru/partsflow/inventory/CLAUDE.md",
+          "bytes": 588484
+        },
+        {
+          "path": "src/main/java/ru/partsflow/publishing/AGENTS.md",
+          "bytes": 603
+        },
+        {
+          "path": "src/main/java/ru/partsflow/publishing/CLAUDE.md",
+          "bytes": 267562
+        },
+        {
+          "path": "src/main/java/ru/partsflow/platform/AGENTS.md",
+          "bytes": 597
+        },
+        {
+          "path": "src/main/java/ru/partsflow/platform/CLAUDE.md",
+          "bytes": 311459
+        }
+      ],
+      "total_bytes": 1881019
+    }
+  }
+}
