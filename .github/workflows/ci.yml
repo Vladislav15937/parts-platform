@@ -695,6 +695,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+      - name: Python-зависимости проверки политики CI (закреплённые)
+        run: python3 -m pip install --disable-pip-version-check -r tools/requirements-ci.txt
 
       # Сторож адреса идёт первым и в этой же задаче: он про то самое
       # значение, которое зеркало кладёт в реестр. Самопроверка перед ним —

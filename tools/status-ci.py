@@ -234,8 +234,8 @@ def check_workflow(workflow):
         expected = [n for n in needs(job) if n != 'status-ci']
         if 'status-ci' not in needs(job) or job.get('if') != MODE_IF or job.get('continue-on-error'):
             errors.append(key + ': полный путь обязан зависеть от status-ci и mode')
-        if key in {'clock-shift', 'migrations', 'rollback', 'backend'} and expected != ['mirror']:
-            errors.append(key + ': потерян needs mirror')
+        if expected != (['mirror'] if key in {'clock-shift', 'migrations', 'rollback', 'backend'} else []):
+            errors.append(key + ': изменён точный набор needs полного пути')
     for key in SHORT - {'status-ci'}:
         if key not in jobs or jobs[key].get('if') or jobs[key].get('needs') or jobs[key].get('continue-on-error'):
             errors.append(key + ': короткий путь обязан выполнять проверку')
@@ -424,6 +424,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--selftest', action='store_true')
     parser.add_argument('--check', action='store_true')
+    parser.add_argument('--workflow', type=Path, default=ROOT / CI)
     parser.add_argument('--route', action='store_true')
     args = parser.parse_args()
     if args.selftest:
@@ -431,7 +432,7 @@ def main():
         selftest()
         return 0
     if args.check:
-        errors = check_workflow(yaml.safe_load((ROOT / CI).read_text()))
+        errors = check_workflow(yaml.safe_load(args.workflow.read_text()))
         print('\n'.join(errors) if errors else 'status-ci: обвязка цела')
         return 1 if errors else 0
     if args.route:
