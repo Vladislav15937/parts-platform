@@ -75,6 +75,21 @@ def memo_manifest(root):
     return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else None
 
 
+def render_topic(memo, topic, lines):
+    """Обвязка отделена от исходных байтов; раскладка не задаётся offsets."""
+    body = ('# ' + topic['title'] + '\n\n'
+            'Точные исходные фрагменты: даты, отмены и поздние поправки сохраняют смысл.\n\n').encode()
+    offsets = []
+    for fragment in topic['fragments']:
+        start, end = fragment['start_line'], fragment['end_line']
+        # Комментарий происхождения — отдельный абзац, в том числе перед ##.
+        body += (f"<!-- {memo['path']}:{start}-{end} -->\n\n").encode()
+        offsets.append(len(body))
+        body += b''.join(lines[start - 1:end])
+    body += '\n<!-- Конец исходных фрагментов. -->\n'.encode()
+    return body, offsets
+
+
 def check_memos(root):
     errors = []
     try:
@@ -108,6 +123,11 @@ def check_memos(root):
                 body = (root / path).read_bytes()
                 if hashlib.sha256(body[:topic['bytes']]).hexdigest() != topic['sha256']:
                     errors.append('утрата исходных правил в действующей теме: ' + path)
+                wrapped, offsets = render_topic(memo, topic, lines)
+                if body[:topic['bytes']] != wrapped or topic['bytes'] != len(wrapped):
+                    errors.append('нарушена обвязка темы: ' + path)
+                if offsets != [f['offset'] for f in topic['fragments']]:
+                    errors.append('нарушена раскладка исходных фрагментов: ' + path)
                 for fragment in topic['fragments']:
                     start, end = fragment['start_line'], fragment['end_line']
                     if start < 1 or end < start or end > len(lines):
@@ -394,6 +414,20 @@ def selftest():
                 self.assertTrue(any(t['path'] in files and path in t['routes'] for t in memo['topics']))
                 self.assertFalse(any('/archive/' in p for p in files))
 
+        def test_topic_wrapper(self):
+            import importlib.util
+            spec = importlib.util.spec_from_file_location('headings', ROOT / 'tools/md-heading-guard.py')
+            guard = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(guard)
+            memo = {'path': 'module/CLAUDE.md'}
+            topic = {'title': 'Тема', 'fragments': [{'start_line': 1, 'end_line': 3}]}
+            original = b'## Section\n\nText\n'
+            wrapped, offsets = render_topic(memo, topic, original.splitlines(keepends=True))
+            self.assertEqual(guard.check(wrapped.decode()), [])
+            self.assertEqual(wrapped[offsets[0]:offsets[0] + len(original)], original)
+            broken = wrapped.replace(b'-->\n\n', b'-->\n', 1)
+            self.assertTrue(any('вплотную' in problem[1] for problem in guard.check(broken.decode())))
+
         def test_topics_and_baseline(self):
             self.assertEqual(check_memos(ROOT), [])
             baseline = json.loads((ROOT / 'docs/context/baseline.json').read_text())
@@ -423,6 +457,27 @@ def selftest():
                     shutil.copyfile(ROOT / memo['path'], target)
                 subprocess.run(['git', 'init', '-q', str(root)], check=True)
                 subprocess.run(['git', 'add', '.'], cwd=root, check=True)
+                self.assertEqual(check_memos(root), [])
+                manifest_path = root / MANIFEST
+                manifest_original = manifest_path.read_bytes()
+                layout = memo_manifest(root)
+                candidate = next(t for m in layout['memos'] for t in m['topics']
+                                 if b'-->\n\n## ' in (root / t['path']).read_bytes())
+                target = root / candidate['path']
+                original_topic = target.read_bytes()
+                cut = original_topic.index(b'-->\n\n## ') + len(b'-->\n')
+                broken = original_topic[:cut] + original_topic[cut + 1:]
+                target.write_bytes(broken)
+                # Даже согласованные хэш/offsets не оправдывают битую обвязку.
+                candidate['bytes'] -= 1
+                candidate['sha256'] = hashlib.sha256(broken).hexdigest()
+                for fragment in candidate['fragments']:
+                    if fragment['offset'] > cut:
+                        fragment['offset'] -= 1
+                manifest_path.write_text(json.dumps(layout, ensure_ascii=False))
+                self.assertTrue(any('нарушена обвязка' in error for error in check_memos(root)))
+                target.write_bytes(original_topic)
+                manifest_path.write_bytes(manifest_original)
                 self.assertEqual(check_memos(root), [])
                 topic = root / memo_manifest(root)['memos'][0]['topics'][0]['path']
                 body = topic.read_bytes()
