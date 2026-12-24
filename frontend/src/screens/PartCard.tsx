@@ -22,6 +22,7 @@ import {
 } from '../inventory/catalog';
 import { cardFields, fitLabel } from '../inventory/partCard';
 import { deletePhoto, makeMainPhoto, photoArchiveUrl, uploadPhoto } from '../inventory/photos';
+import { FitSelection } from './FitSelection';
 import { PartCellBlock } from './PartCellBlock';
 import { PartShelfBlock } from './PartShelfBlock';
 import { PartQualityBlock } from './PartQualityBlock';
@@ -32,7 +33,7 @@ import { LockedAction } from '../ui/LockedAction';
 import { PartDonorView } from './PartDonorView';
 import { PartHistoryView } from './PartHistoryView';
 import { deleteStockDocument, deletionNotice } from '../inventory/stockDocuments';
-import { loadCached, modelsOf, type VehicleCatalog } from '../catalog/vehicles';
+import { loadCached, modelsOf, generationsOf, refresh as refreshVehicles, type VehicleCatalog } from '../catalog/vehicles';
 import { listCells, type Cell } from '../organization/warehouses';
 import { useMounted } from '../ui/useMounted';
 
@@ -146,11 +147,14 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
   const [fits, setFits] = useState<Applicability[] | null>(null);
   // «Двигатель важен» и пояснение, почему применимость не поставилась сама (0363).
   const [fitState, setFitState] = useState<FitState | null>(null);
-  // Справочник машин для добавления: он предзагружен и лежит в IndexedDB,
-  // тянуть четыре с половиной тысячи моделей ради одной правки незачем.
+  // Для добавления используем кэш машин. На первом открытии без кэша
+  // загружаем справочник, иначе выбор поколения был бы недоступен.
   const [vehicles, setVehicles] = useState<VehicleCatalog | null>(null);
   const [brandId, setBrandId] = useState<number | null>(null);
   const [modelId, setModelId] = useState<number | null>(null);
+  const [generationId, setGenerationId] = useState<number | null>(null);
+  const [fitError, setFitError] = useState('');
+  const [fitBusy, setFitBusy] = useState(false);
   // Почему это общий хук, а не ref с эффектом на месте, — в ui/useMounted.ts.
   const mounted = useMounted();
 
@@ -166,7 +170,7 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
     void loadFitState(row.id)
       .then((found) => { if (mounted.current) setFitState(found); })
       .catch(() => { if (mounted.current) setFitState(null); });
-    void loadCached()
+    void loadCached().then((cached) => cached ?? refreshVehicles())
       .then((found) => { if (mounted.current) setVehicles(found); })
       .catch(() => { if (mounted.current) setVehicles(null); });
   }, [row.id, mounted]);
@@ -372,24 +376,43 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
     }
   }
 
-  async function addVehicle(): Promise<void> {
-    if (brandId === null) {
-      return;
+  async function changeFits(action: () => Promise<void>): Promise<void> {
+    setFitBusy(true);
+    setFitError('');
+    try {
+      await action();
+    } catch (cause) {
+      if (mounted.current) setFitError(cause instanceof ApiError ? cause.message : 'Применимость не сохранена');
+    } finally {
+      if (mounted.current) setFitBusy(false);
     }
-    const found = await addApplicability(row.id, brandId, modelId);
-    if (!mounted.current) return;
-    setFits(found);
-    setModelId(null);
+  }
+
+  async function addVehicle(): Promise<void> {
+    if (brandId === null) return;
+    await changeFits(async () => {
+      const found = await addApplicability(row.id, brandId, modelId, generationId);
+      if (mounted.current) {
+        setFits(found);
+        setModelId(null);
+        setGenerationId(null);
+      }
+    });
   }
 
   async function toggleEngine(matters: boolean): Promise<void> {
-    const state = await setEngineMatters(row.id, matters);
-    if (mounted.current) setFitState(state);
+    await changeFits(async () => {
+      const state = await setEngineMatters(row.id, matters);
+      const found = await loadApplicability(row.id);
+      if (mounted.current) { setFitState(state); setFits(found); }
+    });
   }
 
   async function drop(id: number): Promise<void> {
-    const left = await removeApplicability(row.id, id);
-    if (mounted.current) setFits(left);
+    await changeFits(async () => {
+      const left = await removeApplicability(row.id, id);
+      if (mounted.current) setFits(left);
+    });
   }
 
   useLockedScroll();
@@ -447,10 +470,10 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
               <div className="card-view__fits">
                 {fitState !== null && typeof fitState.engineMatters === 'boolean' && (
                   <p>
-                    <strong>{fitState.engineMatters ? 'Двигатель важен' : 'Двигатель не важен'}</strong>
+                    <strong>{fitState.engineMatters ? 'Двигатель важен' : 'Двигатель не важен'}</strong>{' '}
                     {rights.has('part.edit') && (
                       <button type="button" className="mark__link"
-                              onClick={() => void toggleEngine(!fitState.engineMatters)}>
+                              disabled={fitBusy} onClick={() => void toggleEngine(!fitState.engineMatters)}>
                         {fitState.engineMatters ? 'сделать «не важен»' : 'сделать «важен»'}
                       </button>
                     )}
@@ -476,10 +499,12 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
                         <button
                           type="button"
                           className="mark__link"
-                          onClick={() => void drop(fit.id)}
+                          disabled={fitBusy} onClick={() => void drop(fit.id)}
                         >
                           убрать
                         </button>
+                        <FitSelection partId={row.id} fit={fit} engineMatters={fitState?.engineMatters ?? false}
+                                      editable={rights.has('part.edit') && !fitBusy} onSaved={setFits} onBusyChange={setFitBusy} />
                       </li>
                     ))}
                   </ul>
@@ -501,7 +526,8 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
                 {/* Добавление руками: разбор из наименования берёт только
                     то, что там написано, а деталь подходит и к другим
                     машинам — знает об этом человек. */}
-                {vehicles !== null && (
+                {fitError && <p role="alert" className="note note--error">{fitError}</p>}
+                {vehicles !== null && rights.has('part.edit') && (
                   <div className="card-view__add">
                     <label className="field">
                       Марка
@@ -510,6 +536,7 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
                         onChange={(e) => {
                           setBrandId(e.target.value === '' ? null : Number(e.target.value));
                           setModelId(null);
+                          setGenerationId(null);
                         }}
                       >
                         <option value="">—</option>
@@ -522,8 +549,10 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
                       Модель
                       <select
                         value={modelId ?? ''}
-                        onChange={(e) =>
-                          setModelId(e.target.value === '' ? null : Number(e.target.value))}
+                        onChange={(e) => {
+                          setModelId(e.target.value === '' ? null : Number(e.target.value));
+                          setGenerationId(null);
+                        }}
                         disabled={brandId === null}
                       >
                         <option value="">любая</option>
@@ -532,7 +561,17 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
                         ))}
                       </select>
                     </label>
-                    <button type="button" disabled={brandId === null} onClick={() => void addVehicle()}>
+                    <label className="field">Поколение
+                      <select value={generationId ?? ''} disabled={modelId === null || fitBusy}
+                              onChange={(event) => setGenerationId(event.target.value === '' ? null : Number(event.target.value))}>
+                        <option value="">любое</option>
+                        {generationsOf(vehicles, modelId).map((generation) =>
+                          <option key={generation.id} value={generation.id}>
+                            {generation.name} {generation.yearFrom ?? ''}—{generation.yearTo ?? 'н. в.'}
+                          </option>)}
+                      </select>
+                    </label>
+                    <button type="button" disabled={brandId === null || fitBusy} onClick={() => void addVehicle()}>
                       Добавить машину
                     </button>
                   </div>

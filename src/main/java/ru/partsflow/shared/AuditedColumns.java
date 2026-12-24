@@ -336,11 +336,13 @@ public final class AuditedColumns {
         PHOTO.put("status", "Состояние снимка");
     }
 
-    /** Применимость позиции: строка заводится и снимается, правок полей у неё нет. */
+    /** Применимость позиции: машина и выбор кузовов/двигателей снимком названий. */
     public static final Map<String, String> PART_APPLICABILITY = new LinkedHashMap<>();
 
     static {
         PART_APPLICABILITY.put("vehicle", "Машина");
+        PART_APPLICABILITY.put("bodies", "Кузова применимости");
+        PART_APPLICABILITY.put("motors", "Двигатели применимости");
     }
 
     public static final Map<String, String> CUSTOMER = new LinkedHashMap<>();
