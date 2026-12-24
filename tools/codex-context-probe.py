@@ -43,6 +43,31 @@ def strings(value):
     return []
 
 
+def skill_in_catalog(text, name, description, root):
+    catalogs = re.findall(r'<skills_instructions>(.*?)</skills_instructions>', text, re.S)
+    skill_text = '\n'.join(catalogs) if catalogs else text
+    roots = dict(re.findall(r'^- `(r[0-9]+)` = `([^`]+)`$', skill_text, re.M))
+    compact = re.search(r'^- ' + re.escape(name) + r': \(file: ([^\n]+)\)$', skill_text, re.M)
+    if compact:
+        raw = compact.group(1)
+        alias, _, suffix = raw.partition('/')
+        path = Path(roots[alias]) / suffix if alias in roots else Path(raw)
+        return path.resolve() == (root / '.agents/skills' / name / 'SKILL.md').resolve()
+    return description in skill_text
+
+
+def selftest():
+    root = Path('/project')
+    catalog = ('<skills_instructions>\n- `r1` = `/project/.agents/skills`\n'
+               '- tsikl-zadachi: (file: r1/tsikl-zadachi/SKILL.md)\n</skills_instructions>')
+    require(skill_in_catalog(catalog, 'tsikl-zadachi', 'description', root), 'компактный каталог не распознан')
+    require(not skill_in_catalog('AGENTS mentions tsikl-zadachi', 'tsikl-zadachi', 'description', root), 'имя из AGENTS зачтено')
+    require(not skill_in_catalog(catalog.replace('/project/', '/other/'), 'tsikl-zadachi', 'description', root), 'чужой корень зачтён')
+    require(not skill_in_catalog(catalog, 'uborka', 'explicit description', root), 'explicit-only найден в каталоге')
+    require(skill_in_catalog('old description', 'tsikl-zadachi', 'old description', root), 'прежний формат не поддержан')
+    print('OK selftest: каталог CLI, алиас пути, чужой корень, AGENTS и explicit-only различены')
+
+
 class Receiver(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -190,9 +215,13 @@ def probe(output):
             for entry in chain:
                 require(entry.read_text(encoding='utf-8').strip() in text,
                         'не передана инструкция ' + str(entry.relative_to(ROOT)) + ' из ' + str(directory))
+            # CLI 0.180 передаёт name/path без description; происхождение
+            # алиаса сверяется с нашим worktree. Explicit-only может отсутствовать
+            # в каталоге даже при явном вызове: его полное тело проверяется ниже.
             for name, description in implicit.items():
-                included = description in text
-                require(included == (name not in context.EXPLICIT_ONLY or name == selected_skill),
+                included = skill_in_catalog(text, name, description, ROOT)
+                expected = name not in context.EXPLICIT_ONLY
+                require(included == expected or name == selected_skill,
                         'неверная автоматическая загрузка скилла ' + name + ' из ' + str(directory))
             for role in roles:
                 require(role['description'] in text, 'CLI не обнаружил роль: ' + role['name'])
@@ -208,6 +237,18 @@ def probe(output):
                     'корневой CLAUDE.md ошибочно включён в стартовый запрос целиком')
             summary['directories'].append({'cwd': str(directory), 'instructions': [str(p.relative_to(ROOT)) for p in chain]})
             print('OK запрос CLI:', directory, '—', len(chain), 'AGENTS.md, 3 автоматических скилла, 11 ролей', flush=True)
+        # Выбор тем проверяется отдельно от автоматической передачи AGENTS.
+        # Это свидетельство списка маршрутизатора, а не чтения моделью.
+        baseline = json.loads((ROOT / 'docs/context/baseline.json').read_text())
+        summary['memo_routes'] = {}
+        for name, case in baseline['cases'].items():
+            files = context.context(ROOT, case['paths'])
+            require(not any('/archive/' in p for p in files), 'архив попал в обязательное чтение')
+            require(any(p.startswith('docs/context/topics/') for p in files), 'живые темы не выбраны')
+            size = sum((ROOT / p).stat().st_size for p in files)
+            if name == '0391':
+                require(size <= case['total_bytes'] * .4, '0391: сокращение меньше 60%')
+            summary['memo_routes'][name] = {'evidence': 'router file list only', 'files': files, 'bytes': size}
         result = skills_list(codex, env, ROOT, output / 'app-server.log')
         (output / 'skills-list.json').write_text(json.dumps(result, ensure_ascii=False, indent=2))
         for entry in result['data']:
@@ -226,8 +267,12 @@ def probe(output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--selftest', action='store_true')
     parser.add_argument('--output', type=Path, help='новый каталог для протокола вне репозитория')
     args = parser.parse_args()
+    if args.selftest:
+        selftest()
+        return 0
     output = args.output or Path(tempfile.mkdtemp(prefix='parts-codex-context-'))
     try:
         require(ROOT not in output.resolve().parents and output.resolve() != ROOT,

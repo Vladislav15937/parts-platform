@@ -11,6 +11,7 @@ Claude без копирования таблицы. Не сканирует wor
 """
 import argparse
 import fnmatch
+import hashlib
 import json
 import re
 import subprocess
@@ -20,7 +21,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BOOTSTRAP = ('AGENTS.md', 'CLAUDE.md', 'docs/agent-workflow.md', 'docs/codex.md')
+BOOTSTRAP = ('AGENTS.md', 'CLAUDE.md', 'docs/agent-workflow.md', 'docs/codex.md', 'docs/defect-classes.md')
 EXPLICIT_ONLY = {'uborka', 'vykladka'}
 LIMIT = 32 * 1024
 
@@ -58,6 +59,133 @@ def repository_files(root, pattern):
 
 def tracked_sources(root):
     return repository_files(root, '*CLAUDE.md')
+
+
+MANIFEST = 'docs/context/manifest.json'
+# Это проверяемые гарантии, а не утверждение, что совпадение слов доказывает
+# смысл документа. Полное исходное содержание отдельно сверяется побайтно.
+INVARIANTS = ('TenantContext', 'TransactionTemplate', 'TenantIsolationTest',
+              'StockLedger', 'StockReservationRepository', 'outbox',
+              'Применённые changeset неизменяемы целиком', 'Журналы неизменяемы',
+              'requestId', 'одновременный повтор', 'NotFound', 'понятный 4xx')
+
+
+def memo_manifest(root):
+    path = root / MANIFEST
+    return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else None
+
+
+def check_memos(root):
+    errors = []
+    try:
+        data = memo_manifest(root)
+        if data is None:
+            return ['нет манифеста тем: ' + MANIFEST]
+        if data.get('version') != 1 or not re.fullmatch(r'[0-9a-f]{40}', data.get('source_sha', '')):
+            errors.append('неверная версия/исходный SHA манифеста тем')
+        expected = {p.as_posix() for p in tracked_sources(root)}
+        actual = [m['path'] for m in data['memos']]
+        if set(actual) != expected or len(actual) != len(set(actual)):
+            errors.append('покрытие памяток манифестом не совпадает с деревом')
+        all_topics = set()
+        for memo in data['memos']:
+            if not memo['archive'].startswith('docs/context/archive/') or '..' in Path(memo['archive']).parts:
+                errors.append('небезопасный путь снимка')
+                continue
+            archive = root / memo['archive']
+            original = archive.read_bytes()
+            if hashlib.sha256(original).hexdigest() != memo['sha256'] or len(original) != memo['bytes']:
+                errors.append('повреждён исходный снимок: ' + memo['archive'])
+            lines = original.splitlines(keepends=True)
+            if len(lines) != memo['lines']:
+                errors.append('неверное число строк снимка: ' + memo['path'])
+            reconstructed = []
+            for topic in memo['topics']:
+                path = topic['path']
+                if path in all_topics or not path.startswith('docs/context/topics/') or '..' in Path(path).parts:
+                    errors.append('повтор/небезопасный путь темы: ' + path)
+                all_topics.add(path)
+                body = (root / path).read_bytes()
+                if hashlib.sha256(body[:topic['bytes']]).hexdigest() != topic['sha256']:
+                    errors.append('утрата исходных правил в действующей теме: ' + path)
+                for fragment in topic['fragments']:
+                    start, end = fragment['start_line'], fragment['end_line']
+                    if start < 1 or end < start or end > len(lines):
+                        errors.append('неверный диапазон покрытия: ' + path)
+                    source = b''.join(lines[start - 1:end])
+                    offset, size = fragment['offset'], fragment['bytes']
+                    if body[offset:offset + size] != source or hashlib.sha256(source).hexdigest() != fragment['sha256']:
+                        errors.append('утрата исходного фрагмента действующей темы: ' + path)
+                    reconstructed.append((start, end, source))
+                if not isinstance(topic['routes'], list) or any(not isinstance(x, str) or x.startswith('/') or '..' in Path(x).parts for x in topic['routes']):
+                    errors.append('неверный маршрут темы: ' + path)
+            cursor = 1
+            chunks = []
+            for start, end, source in sorted(reconstructed):
+                if start != cursor:
+                    errors.append('пробел/перекрытие покрытия: ' + memo['path'])
+                cursor = end + 1
+                chunks.append(source)
+            if cursor != len(lines) + 1 or b''.join(chunks) != original:
+                errors.append('неполное побайтное покрытие: ' + memo['path'])
+        existing = {p.relative_to(root).as_posix() for p in (root / 'docs/context/topics').rglob('*.md')}
+        if all_topics != existing:
+            errors.append('действующая тема не включена в маршруты/покрытие')
+        contract = (root / 'CLAUDE.md').read_text(encoding='utf-8')
+        for invariant in INVARIANTS:
+            if invariant not in contract:
+                errors.append('нет обязательного инварианта в контракте: ' + invariant)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        errors.append('проверка тем не выполнена: ' + str(error))
+    return errors
+
+
+def topic_context(root, requested, files):
+    data = memo_manifest(root)
+    if data is None:
+        return []
+    targets = []
+    for raw in requested:
+        target = (root / raw).resolve()
+        relative = target.relative_to(root.resolve())
+        targets.append((relative.as_posix(), target.is_dir() or raw.endswith('/')))
+        if target.is_file() and relative.parts[:3] == ('src', 'test', 'java') and target.suffix == '.java':
+            for imported in re.findall(r'^import\s+(?:static\s+)?(ru\.partsflow\.[\w.]+)(?:\.\*)?;', target.read_text(encoding='utf-8'), re.M):
+                parts = imported.split('.')
+                # Статический импорт заканчивается полем/методом. Ищем сам
+                # производственный класс, а не файл с именем метода.
+                while len(parts) > 3:
+                    source = Path('src/main/java').joinpath(*parts).with_suffix('.java')
+                    if (root / source).is_file():
+                        targets.append((source.as_posix(), False))
+                        break
+                    parts.pop()
+    result = []
+    for memo in data['memos']:
+        if memo['path'] not in files:
+            continue
+        parent = Path(memo['path']).parent.as_posix()
+        relevant = [(p, directory) for p, directory in targets if memo['module'] == 'root' or
+                    p == parent or p.startswith(parent + '/') or
+                    (p.startswith('src/test/java/ru/partsflow/' + memo['module'] + '/')) or
+                    (directory and parent.startswith(p.rstrip('/') + '/'))]
+        if not relevant:
+            # Памятка пришла через импорт пакета/wildcard: уверенного класса
+            # нет, значит читается весь модуль, а не произвольная малая часть.
+            result.extend(t['path'] for t in memo['topics'])
+            continue
+        topics = memo['topics']
+        chosen = set()
+        for path, directory in relevant:
+            matches = {i for i, t in enumerate(topics) if path in t['routes']}
+            if directory or not matches:
+                chosen.update(range(len(topics)))
+                continue
+            chosen.update(matches)
+            # Соседние пояснения уже включены в явные маршруты манифеста;
+            # группировка одинаковых маршрутов не расширяет выбранный объём.
+        result.extend(t['path'] for i, t in enumerate(topics) if i in chosen)
+    return result
 
 
 def context(root, paths):
@@ -111,6 +239,7 @@ def context(root, paths):
                 if matched:
                     files.append(rule.relative_to(root).as_posix())
                     break
+    files.extend(topic_context(root, paths, files))
     return list(dict.fromkeys(files))
 
 
@@ -128,7 +257,7 @@ def quoted_fields(path):
 
 
 def check(root):
-    errors = []
+    errors = check_memos(root)
     required = list(BOOTSTRAP) + ['tools/AGENTS.md', 'tasks/AGENTS.md', 'src/AGENTS.md']
     try:
         memos = tracked_sources(root)
@@ -247,6 +376,71 @@ def selftest():
                 for module in ('reports', 'inventory', 'sales'):
                     self.assertIn('src/main/java/ru/partsflow/' + module + '/CLAUDE.md', files)
 
+        def test_batch_reader(self):
+            for tool in ('context-read.py', 'codex-context-probe.py'):
+                result = subprocess.run([sys.executable, str(ROOT / 'tools' / tool), '--selftest'], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+        def test_module_representatives(self):
+            for memo in memo_manifest(ROOT)['memos']:
+                if memo['module'] == 'root':
+                    continue
+                candidates = [path for t in memo['topics'] for path in t['routes']
+                              if (ROOT / path).is_file()]
+                self.assertTrue(candidates, memo['module'])
+                path = candidates[0]
+                files = context(ROOT, [path])
+                self.assertIn(memo['path'], files)
+                self.assertTrue(any(t['path'] in files and path in t['routes'] for t in memo['topics']))
+                self.assertFalse(any('/archive/' in p for p in files))
+
+        def test_topics_and_baseline(self):
+            self.assertEqual(check_memos(ROOT), [])
+            baseline = json.loads((ROOT / 'docs/context/baseline.json').read_text())
+            for name, case in baseline['cases'].items():
+                files = context(ROOT, case['paths'])
+                size = sum((ROOT / p).stat().st_size for p in files)
+                self.assertFalse(any('/archive/' in p for p in files))
+                self.assertLessEqual(len(files), 50 if name == '0391' else 30)
+                if name == '0391':
+                    self.assertLessEqual(size, case['total_bytes'] * .4)
+            data = memo_manifest(ROOT)
+            for memo in data['memos']:
+                if memo['module'] == 'root':
+                    continue
+                path = str(Path(memo['path']).parent / 'NeverKnownContextProbe.java')
+                routes = context(ROOT, [path])
+                self.assertTrue(all(t['path'] in routes for t in memo['topics']))
+
+        def test_missing_topic_and_invariant(self):
+            import shutil
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                shutil.copytree(ROOT / 'docs/context', root / 'docs/context')
+                for memo in memo_manifest(ROOT)['memos']:
+                    target = root / memo['path']
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(ROOT / memo['path'], target)
+                subprocess.run(['git', 'init', '-q', str(root)], check=True)
+                subprocess.run(['git', 'add', '.'], cwd=root, check=True)
+                self.assertEqual(check_memos(root), [])
+                topic = root / memo_manifest(root)['memos'][0]['topics'][0]['path']
+                body = topic.read_bytes()
+                topic.unlink()
+                self.assertTrue(any('проверка тем не выполнена' in x for x in check_memos(root)))
+                topic.write_bytes(body)
+                # Пропажа нормативного текста при сохранном файле — тоже отказ.
+                topic.write_bytes(body.replace(body[:30], b'', 1))
+                self.assertTrue(any('утрата исходных правил' in x for x in check_memos(root)))
+                topic.write_bytes(body)
+                contract = root / 'CLAUDE.md'
+                body = contract.read_text()
+                for invariant in INVARIANTS:
+                    contract.write_text(body.replace(invariant, 'REMOVED'))
+                    self.assertTrue(any('нет обязательного инварианта' in x for x in check_memos(root)), invariant)
+                contract.write_text(body)
+                self.assertEqual(check_memos(root), [])
+
         def test_scope_and_deduplication(self):
             for path in ('../outside', '.claude/worktrees/agent/file', 'frontend/node_modules/x', 'target/x'):
                 with self.assertRaises(ValueError):
@@ -268,9 +462,11 @@ def selftest():
                                            ('.claude/agents', '*.md'), ('.claude/skills', '*/SKILL.md'),
                                            ('.claude/rules', '*.md')):
                     files.update(str(p.relative_to(ROOT)) for p in (ROOT / directory).glob(pattern) if p.is_file())
+                files.update(p.relative_to(ROOT).as_posix() for p in (ROOT / 'docs/context').rglob('*') if p.is_file())
                 for p in tracked_sources(ROOT):
                     files.update((str(p), str(p.parent / 'AGENTS.md')))
                 # Ссылки проверяются тоже, поэтому копируем названные документы.
+                files.update(p.relative_to(ROOT).as_posix() for p in (ROOT / 'tools').glob('*') if p.is_file())
                 for entry in ROOT.glob('docs/*.md'):
                     files.add(str(entry.relative_to(ROOT)))
                 files.update(('tools/codex-context.py', 'tools/codex-context-probe.py', 'tools/board.py',
