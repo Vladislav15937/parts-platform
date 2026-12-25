@@ -94,7 +94,7 @@ it('отмена формы убирает снимки и ничего не о�
   expect(requests).toHaveLength(0);
   expect(creates).toBe(0);
 });
-it('постоянный отказ не запирает следующую машину: закончить можно явно с числом незагруженных', async () => {
+it('повторный отказ сохраняет файл и ключ для следующего повтора без сброса', async () => {
   render(<DonorScreen online reference={reference} onChanged={() => {}} />);
   await choose();
   fireEvent.change(screen.getByLabelText('Добавить фотографии'), { target: { files: [
@@ -102,11 +102,18 @@ it('постоянный отказ не запирает следующую м�
     new File(['image'], 'два.jpg', { type: 'image/jpeg' }),
   ] } });
   fireEvent.click(screen.getByRole('button', { name: 'Завести машину' }));
-  const finish = await screen.findByRole('button', { name: 'Закончить без незагруженных фотографий' });
-  fireEvent.click(finish);
-  await screen.findByText('Машина №512 заведена. Не загружено фотографий: 1');
+  await screen.findByText(/два.jpg — не загружена/);
+  failed = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Повторить: два.jpg' }));
+  await waitFor(() => expect(requests).toHaveLength(3));
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Повторить: два.jpg' }) as HTMLButtonElement).disabled).toBe(false));
+  const forbidden = screen.queryByRole('button', { name: 'Закончить без незагруженных фотографий' });
+  if (forbidden) fireEvent.click(forbidden);
+  expect(screen.getByText(/два.jpg — не загружена/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Повторить: два.jpg' }));
+  await screen.findByText('Машина заведена: №512. Фотографии загружены: 2');
+  expect(requests.map((request) => request.key)).toEqual([requests[0]?.key, requests[1]?.key, requests[1]?.key, requests[1]?.key]);
   expect(creates).toBe(1);
-  expect((screen.getByRole('button', { name: 'Завести машину' }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 it('уход посреди фото останавливает следующие загрузки ушедшей формы', async () => {

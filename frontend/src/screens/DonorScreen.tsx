@@ -510,15 +510,7 @@ export function DonorScreen({
       {photoDonor !== null && <p className="note note--error">
         Машина №{photoDonor.number} уже заведена. Незагруженные снимки сохранены в этой форме — повторите загрузку.
       </p>}
-      {photoDonor !== null && !uploadingPhotos && (
-        <button type="button" className="button--ghost" onClick={() => {
-          setMessage(`Машина №${photoDonor.number} заведена. Не загружено фотографий: ${creationPhotos.filter((photo) => photo.state !== 'done').length}`);
-          setCreationPhotos([]);
-          setPhotoDonor(null);
-        }}>
-          Закончить без незагруженных фотографий
-        </button>
-      )}
+
 
       {scanning && (
         <ScanOverlay
