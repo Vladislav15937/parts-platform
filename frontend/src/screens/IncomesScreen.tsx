@@ -8,6 +8,7 @@ import {
   type Income, type IncomeHistoryEntry, type IncomePage, type IncomeTab,
 } from '../intake/incomes';
 import { count, plural } from '../ui/plural';
+import { CONDITION } from '../inventory/catalog';
 import { MONTHS } from '../ui/shortDate';
 import { NewIncomeGoods } from './NewIncomeGoods';
 import { useMounted } from '../ui/useMounted';
@@ -486,7 +487,7 @@ function IncomeDocument({ id, onBack, seesMoney }: { id: number; onBack: () => v
             <div>
               {[...new Set(doc.lines.map((line) => line.condition))].map((condition) => (
                 <div key={condition ?? 'unknown'}>
-                  <h4>{condition === 'NEW' ? 'Новые' : condition === 'CONTRACT' ? 'Контрактные' : 'Б/У товары'}</h4>
+                  {condition !== null && <h4>{condition === 'NEW' ? 'Новые' : condition === 'CONTRACT' ? 'Контрактные' : condition === 'USED' ? 'Б/У товары' : CONDITION[condition]}</h4>}
                   <div className="table-scroll"><table className="report">
                     <thead>
                       <tr>
