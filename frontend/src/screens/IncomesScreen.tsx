@@ -9,6 +9,7 @@ import {
 } from '../intake/incomes';
 import { count, plural } from '../ui/plural';
 import { MONTHS } from '../ui/shortDate';
+import { NewIncomeGoods } from './NewIncomeGoods';
 import { useMounted } from '../ui/useMounted';
 
 /**
@@ -151,7 +152,7 @@ function IncomeList({ onNew, onOpen, seesMoney }: {
                           </td>
                           <td>{row.supply ?? ''}</td>
                           <td>{row.warehouse}</td>
-                          {seesMoney && <td className="num">{row.amount === null ? '' : money(row.amount)}</td>}
+                          {seesMoney && <td className="num">{row.amount === null ? '' : <>{money(row.amount)}+{money(row.overhead ?? 0)}</>}</td>}
                           <td>{incomeStatusWord(row.status, row.deleted)}</td>
                           <td>{row.note ?? ''}</td>
                         </tr>
@@ -349,6 +350,8 @@ function IncomeDocument({ id, onBack, seesMoney }: { id: number; onBack: () => v
   const [busy, setBusy] = useState(false);
   const [askCancel, setAskCancel] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [newGoods, setNewGoods] = useState(false);
+  const [usedGoods, setUsedGoods] = useState(false);
   const mounted = useMounted();
 
   const reload = useCallback(() => {
@@ -444,7 +447,7 @@ function IncomeDocument({ id, onBack, seesMoney }: { id: number; onBack: () => v
               <div className="income-tile">
                 <span className="muted">Сумма</span> {doc.amount === null ? '' : money(doc.amount)}
               </div>
-              <div className="income-tile"><span className="muted">Наклад. расх.</span> 0</div>
+              <div className="income-tile"><span className="muted">Наклад. расх.</span> {money(doc.overhead ?? 0)}</div>
             </div>
           )}
           <dl className="income-fields">
@@ -459,42 +462,57 @@ function IncomeDocument({ id, onBack, seesMoney }: { id: number; onBack: () => v
             </button>
           )}
           {draft && adding && (
+            <div className="row">
+              <button type="button" className="button--ghost" onClick={() => setUsedGoods(true)}>Б/У товары</button>
+              <button type="button" className="button--ghost" onClick={() => { setUsedGoods(false); setNewGoods(true); }}>Новые товары</button>
+            </div>
+          )}
+          {draft && newGoods && (
+            <NewIncomeGoods incomeId={doc.id} existingIds={doc.lines.map((line) => line.partId)}
+              seesMoney={seesMoney} onAdded={setDoc} onClose={() => { setNewGoods(false); setAdding(false); }} />
+          )}
+          {draft && adding && usedGoods && !newGoods && (
             <AddItemForm
               incomeId={doc.id}
               seesMoney={seesMoney}
               onAdded={(next) => setDoc(next)}
-              onClose={() => setAdding(false)}
+              onClose={() => { setAdding(false); setUsedGoods(false); }}
             />
           )}
 
           {doc.lines.length === 0 ? (
             <p className="note">Товаров в документе нет</p>
           ) : (
-            <div className="table-scroll">
-              <table className="report">
-                <thead>
-                  <tr>
-                    <th className="num">Номер</th>
-                    <th>Наименование</th>
-                    <th className="num">Кол-во</th>
-                    {seesMoney && <th className="num">Закупочная цена</th>}
-                    {seesMoney && <th className="num">Накладные расходы</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {doc.lines.map((line) => (
-                    <tr key={line.partId}>
-                      <td className="num">{line.number}</td>
-                      {/* Состояние в наименовании уже стоит пометкой («(б/у)»,
-                          задача 0336) — второе слово рядом было бы повтором. */}
-                      <td>{line.title}</td>
-                      <td className="num">{line.qty}</td>
-                      {seesMoney && <td className="num">{line.cost === null ? '' : money(line.cost)}</td>}
-                      {seesMoney && <td className="num">0</td>}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div>
+              {[...new Set(doc.lines.map((line) => line.condition))].map((condition) => (
+                <div key={condition ?? 'unknown'}>
+                  <h4>{condition === 'NEW' ? 'Новые' : condition === 'CONTRACT' ? 'Контрактные' : 'Б/У товары'}</h4>
+                  <div className="table-scroll"><table className="report">
+                    <thead>
+                      <tr>
+                        <th className="num">Номер</th>
+                        <th>Наименование</th>
+                        <th className="num">Кол-во</th>
+                        {seesMoney && <th className="num">Закупочная цена</th>}
+                        {seesMoney && <th className="num">Накладные расходы</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {doc.lines.filter((line) => line.condition === condition).map((line) => (
+                        <tr key={line.partId}>
+                          <td className="num">{line.number}</td>
+                          {/* Состояние в наименовании уже стоит пометкой («(б/у)»,
+                              задача 0336) — второе слово рядом было бы повтором. */}
+                          <td>{line.title}</td>
+                          <td className="num">{line.qty}</td>
+                          {seesMoney && <td className="num">{line.cost === null ? '' : money(line.cost)}</td>}
+                          {seesMoney && <td className="num">{line.overhead == null ? '' : money(line.overhead)}</td>}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table></div>
+                </div>
+              ))}
             </div>
           )}
         </div>
