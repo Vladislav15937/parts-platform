@@ -306,6 +306,7 @@ public final class AuditedColumns {
 
     static {
         DONOR_STATUS.put("name", "Название");
+        DONOR_STATUS.put("sort_order", "Порядок");
     }
 
     public static final Map<String, String> SUPPLY = new LinkedHashMap<>();
@@ -531,7 +532,9 @@ public final class AuditedColumns {
             "length_mm", "width_mm", "height_mm",
             "package_length_mm", "package_width_mm", "package_height_mm",
             "price_percent", "photo_limit", "reservation_days",
-            "order_days_from", "order_days_to");
+            "order_days_from", "order_days_to",
+            // Позиция списка — число, а не идентификатор: читается теми же разрядами, что количество.
+            "sort_order");
 
     /**
      * Числа, у которых свой вид, и разряды его портят: год («2 003» вместо

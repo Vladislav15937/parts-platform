@@ -355,6 +355,13 @@ export function DonorCard({ donorId, vocabulary, online, onParts, onSaved }: {
   }
 
   const { card, form } = details;
+  const rows = donorRows(card);
+  if (details.purchaseCost != null) {
+    const afterStatus = rows.findIndex(([label]) => label === 'Статус');
+    const beforeBrand = rows.findIndex(([label]) => label === 'Марка');
+    rows.splice(afterStatus >= 0 ? afterStatus + 1 : beforeBrand >= 0 ? beforeBrand : rows.length,
+      0, ['Стоимость', `${details.purchaseCost.toLocaleString('ru-RU')} ₽`]);
+  }
   const yearBad = year.trim() !== '' && !/^\d{4}$/.test(year.trim());
 
   return (
@@ -376,13 +383,14 @@ export function DonorCard({ donorId, vocabulary, online, onParts, onSaved }: {
           </button>
           {message !== null && <p className="note">{message}</p>}
           <dl className="card-view__fields">
-            {donorRows(card).map(([label, value]) => (
+            {rows.map(([label, value]) => (
               <div key={label}>
                 <dt>{label}</dt>
                 <dd>{value}</dd>
               </div>
             ))}
           </dl>
+          {details.purchaseCost != null && <p className="note">Стоимость — сумма записей «Покупка»</p>}
         </>
       ) : (
         <>

@@ -1,6 +1,9 @@
 package ru.partsflow.intake;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.validation.Valid;
+import java.math.BigDecimal;
+import ru.partsflow.platform.security.Permission;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -23,23 +26,27 @@ import ru.partsflow.platform.security.CurrentUser;
 public class DonorCardController {
 
     private final DonorEditService edits;
+    private final DonorCostService costs;
 
-    public DonorCardController(DonorEditService edits) {
+    public DonorCardController(DonorEditService edits, DonorCostService costs) {
         this.edits = edits;
+        this.costs = costs;
     }
 
     /** Карточка: плитка «N запчастей», строки машины словами и значения формы. */
     @GetMapping("/donors/{id}")
-    public DonorEditService.DonorDetails card(@PathVariable long id) {
-        return edits.detailsOf(id);
+    public CardDetails card(@PathVariable long id) {
+        var details = edits.detailsOf(id);
+        return new CardDetails(details.card(), details.form(), purchaseCost(id), null);
     }
 
     /** Правка формой «карандаш»: те же поля, что при заведении. */
     @PutMapping("/donors/{id}")
     @PreAuthorize("hasAuthority('intake.receive')")
-    public DonorEditService.DonorSaved update(@PathVariable long id,
+    public CardDetails update(@PathVariable long id,
                                               @Valid @RequestBody DonorEditService.DonorFields change) {
-        return edits.update(id, change, CurrentUser.memberId());
+        var saved = edits.update(id, change, CurrentUser.memberId());
+        return new CardDetails(saved.card(), saved.form(), purchaseCost(id), saved.renamed());
     }
 
     /** Руль, КПП и привод словами для выбора на форме машины. */
@@ -58,6 +65,15 @@ public class DonorCardController {
     @PreAuthorize("hasAuthority('intake.receive')")
     public NextNumber nextNumber() {
         return new NextNumber(edits.nextNumber());
+    }
+
+    private BigDecimal purchaseCost(long id) {
+        return CurrentUser.require().can(Permission.DONOR_COSTS) ? costs.purchaseTotal(id) : null;
+    }
+
+    public record CardDetails(DonorDirectory.Card card, DonorEditService.DonorFields form,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal purchaseCost,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) Integer renamed) {
     }
 
     public record NextNumber(long number) {

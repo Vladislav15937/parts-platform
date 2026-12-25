@@ -30,6 +30,7 @@ import {
   type VocabularyState,
 } from './DonorCard';
 import { DonorPhotos } from './DonorPhotos';
+import { uploadDonorPhoto } from '../intake/donorPhotos';
 import {
   donorTitle,
   donorVocabulary,
@@ -76,6 +77,13 @@ interface Props {
   canRecordCost?: boolean;
 }
 
+interface CreationPhoto {
+  file: File;
+  requestId: string;
+  state: 'ready' | 'uploading' | 'done' | 'failed';
+  error: string | null;
+}
+
 export function DonorScreen({
   reference, online, onChanged, canExpect = false, onDonorParts, canRecordCost = false,
 }: Props) {
@@ -118,6 +126,10 @@ export function DonorScreen({
   // «Стоимость» только при заведении: дальше покупка — запись журнала затрат,
   // и правят её там, а не в форме машины.
   const [cost, setCost] = useState('');
+  const [creationPhotos, setCreationPhotos] = useState<CreationPhoto[]>([]);
+  // После заведения повторяем только снимки этой машины, саму машину второй раз не заводим.
+  const [photoDonor, setPhotoDonor] = useState<{ id: number; number: number } | null>(null);
+  const [uploadingPhotos, setUploadingPhotos] = useState(false);
   // Предложенный номер донора: наибольший плюс один (задача 0364). Не
   // приехал — поле пустое, и номер выдаст сервер при заведении.
   const [suggested, setSuggested] = useState<number | null>(null);
@@ -205,6 +217,37 @@ export function DonorScreen({
   return (
     <section className="card">
       <h2>Машина</h2>
+
+      <div>
+        <p className="note">{photoDonor === null ? 'Фотографии новой машины' : `Фотографии машины №${photoDonor.number}`}</p>
+        <label className="card-view__add-photo">
+          Добавить фотографии
+          <input type="file" accept="image/*" multiple disabled={sending || photoDonor !== null}
+                 onChange={(e) => {
+                   const files = Array.from(e.target.files ?? []);
+                   setCreationPhotos((was) => [...was, ...files.map((file): CreationPhoto => ({
+                     file, requestId: crypto.randomUUID(), state: 'ready', error: null,
+                   }))]);
+                   e.target.value = '';
+                 }} />
+        </label>
+        {creationPhotos.length === 0 && <p className="note">Фотографий нет</p>}
+        <ul>
+          {creationPhotos.map((photo) => (
+            <li key={photo.requestId}>
+              {photo.file.name} — {photo.state === 'ready' ? 'выбрана' : photo.state === 'uploading'
+                ? 'загружается…' : photo.state === 'done' ? 'загружена' : 'не загружена'}
+              {photo.error !== null && <span className="note note--error"> {photo.error}</span>}
+              {photoDonor !== null && photo.state === 'failed' && (
+                <button type="button" disabled={uploadingPhotos}
+                        onClick={() => void uploadCreationPhotos(photoDonor, [photo])}>
+                  Повторить: {photo.file.name}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
 
       <DonorInfoFields extra={extra} onChange={setExtra} vocabulary={vocabulary}
                        suggested={suggested} />
@@ -440,12 +483,42 @@ export function DonorScreen({
 
       <button
         type="button"
-        disabled={!online || sending || brand === null || vinBad || mileageBad(spec.mileage)
+        disabled={!online || sending || photoDonor !== null || brand === null || vinBad || mileageBad(spec.mileage)
                   || extraBad(extra) || (canRecordCost && costBad(cost))}
         onClick={() => void submit()}
       >
         {sending ? 'Заводим…' : 'Завести машину'}
       </button>
+      <button type="button" className="button--ghost" aria-label="Отменить создание"
+              disabled={sending || photoDonor !== null} onClick={() => {
+                setCreationPhotos([]);
+                setBrand(null);
+                setBrandInput('');
+                setModelId(null);
+                setGenerationId(null);
+                setYear('');
+                setBodyCode('');
+                setEngineCode('');
+                setVin('');
+                setSpec(EMPTY_SPEC);
+                setExtra({ ...EMPTY_EXTRA, number: suggested === null ? '' : String(suggested) });
+                setCost('');
+                setMessage(null);
+              }}>
+        Отменить
+      </button>
+      {photoDonor !== null && <p className="note note--error">
+        Машина №{photoDonor.number} уже заведена. Незагруженные снимки сохранены в этой форме — повторите загрузку.
+      </p>}
+      {photoDonor !== null && !uploadingPhotos && (
+        <button type="button" className="button--ghost" onClick={() => {
+          setMessage(`Машина №${photoDonor.number} заведена. Не загружено фотографий: ${creationPhotos.filter((photo) => photo.state !== 'done').length}`);
+          setCreationPhotos([]);
+          setPhotoDonor(null);
+        }}>
+          Закончить без незагруженных фотографий
+        </button>
+      )}
 
       {scanning && (
         <ScanOverlay
@@ -792,6 +865,39 @@ export function DonorScreen({
     }
   }
 
+  async function uploadCreationPhotos(donor: { id: number; number: number },
+                                      selected: CreationPhoto[]): Promise<void> {
+    setUploadingPhotos(true);
+    const completed = new Set(creationPhotos.filter((photo) => photo.state === 'done')
+      .map((photo) => photo.requestId));
+    const update = (key: string, patch: Partial<CreationPhoto>) => {
+      if (mounted.current) setCreationPhotos((was) => was.map((photo) =>
+        photo.requestId === key ? { ...photo, ...patch } : photo));
+    };
+    try {
+      for (const photo of selected) {
+        if (!mounted.current) return;
+        update(photo.requestId, { state: 'uploading', error: null });
+        try {
+          await uploadDonorPhoto(donor.id, photo.file, photo.requestId);
+          completed.add(photo.requestId);
+          update(photo.requestId, { state: 'done' });
+        } catch (cause) {
+          update(photo.requestId, { state: 'failed', error: cause instanceof ApiError ? cause.message : 'Снимок не загрузился' });
+        }
+      }
+      if (!mounted.current) return;
+      if (creationPhotos.every((photo) => completed.has(photo.requestId))) {
+        setMessage(`Машина заведена: №${donor.number}. Фотографии загружены: ${completed.size}`);
+        setCreationPhotos([]);
+        setPhotoDonor(null);
+        setPhotosOf(donor.id);
+      }
+    } finally {
+      if (mounted.current) setUploadingPhotos(false);
+    }
+  }
+
   async function submit(): Promise<void> {
     if (brand === null) {
       return;
@@ -803,7 +909,7 @@ export function DonorScreen({
     const typed = extra.number.trim();
     const number = typed === '' || Number(typed) === suggested ? null : Number(typed);
     try {
-      const created = await request<{ number: number }>('/api/intake/donors', {
+      const created = await request<{ id: number; number: number }>('/api/intake/donors', {
         method: 'POST',
         body: {
           brandId: brand.id,
@@ -836,6 +942,10 @@ export function DonorScreen({
       setExtra(EMPTY_EXTRA);
       setCost('');
       void suggestNumber();
+      if (creationPhotos.length > 0) {
+        setPhotoDonor(created);
+        await uploadCreationPhotos(created, creationPhotos);
+      }
     } catch (cause) {
       if (mounted.current) setMessage(describe(cause, 'Машина не заведена'));
     } finally {
