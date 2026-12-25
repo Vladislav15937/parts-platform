@@ -299,7 +299,138 @@ class DonorNumberTest extends PostgresTestBase {
                 .isEqualTo(String.valueOf(number));
     }
 
+    @Test
+    @DisplayName("Стоимость карточки — сумма покупок, без права её нет ни в чтении, ни после правки")
+    void cardCostNeedsTheRightOnEveryAnswer() throws Exception {
+        long donor = createDonor("{\"brandId\":%d,\"cost\":180000}").path("id").asLong();
+        send(post("/api/intake/donors/" + donor + "/costs"),
+                "{\"type\":\"PURCHASE\",\"amount\":5000}", status().isOk());
+        send(post("/api/intake/donors/" + donor + "/costs"),
+                "{\"type\":\"DELIVERY\",\"amount\":10000}", status().isOk());
+        ObjectNode form = (ObjectNode) card(donor).path("form");
+        assertThat(card(donor).path("purchaseCost").decimalValue()).isEqualByComparingTo("185000");
+        assertThat(json(send(put("/api/intake/donors/" + donor), form.toString(), status().isOk()))
+                .path("purchaseCost").decimalValue()).isEqualByComparingTo("185000");
+        MockHttpSession keeper = login("card-keeper", "STOREKEEPER");
+        assertThat(json(mvc.perform(get("/api/intake/donors/" + donor).session(keeper))
+                .andExpect(status().isOk()).andReturn()).has("purchaseCost")).isFalse();
+        assertThat(json(mvc.perform(put("/api/intake/donors/" + donor).session(keeper).with(csrf())
+                .contentType(MediaType.APPLICATION_JSON).content(form.toString()))
+                .andExpect(status().isOk()).andReturn()).has("purchaseCost")).isFalse();
+    }
+
+    @Test
+    @DisplayName("Выше/ниже сохраняется в списке, словаре формы и журнале; край списка безопасен")
+    void statusOrderIsSavedAndJournalled() throws Exception {
+        List<Long> before = new ArrayList<>(statusIds().values());
+        long moving = before.get(before.size() - 1);
+        JsonNode moved = json(send(post("/api/intake/donor-statuses/" + moving + "/move"),
+                "{\"direction\":\"UP\"}", status().isOk()));
+        java.util.Collections.swap(before, before.size() - 1, before.size() - 2);
+        assertThat(new ArrayList<>(statusIds().values())).isEqualTo(before);
+        List<Long> actual = new ArrayList<>();
+        moved.forEach(row -> actual.add(row.path("id").asLong()));
+        assertThat(actual).isEqualTo(before);
+        assertThat(journal("Статус машины").toString()).contains("Порядок");
+        send(post("/api/intake/donor-statuses/" + moving + "/move"),
+                "{\"direction\":\"DOWN\"}", status().isOk());
+        send(post("/api/intake/donor-statuses/" + moving + "/move"),
+                "{\"direction\":\"DOWN\"}", status().isOk());
+        send(post("/api/intake/donor-statuses/" + moving + "/move"),
+                "{\"direction\":\"SIDEWAYS\"}", status().isBadRequest());
+        MockHttpSession keeper = login("status-keeper", "STOREKEEPER");
+        mvc.perform(post("/api/intake/donor-statuses/" + moving + "/move").session(keeper).with(csrf())
+                .contentType(MediaType.APPLICATION_JSON).content("{\"direction\":\"UP\"}"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("Номера донора идут числами в отборе, колонке и файле склада: 200 раньше 1000")
+    void donorNumbersAreOrderedAsNumbers() throws Exception {
+        List<Long> ids = inTenant(() -> {
+            List<Long> parts = new ArrayList<>();
+            // Своё поле также может быть старым текстом: его сортировка не должна ломать весь склад.
+            for (String code : List.of("1000", "200", "старый номер")) {
+                Long donorId = null;
+                if (!code.equals("старый номер")) {
+                    jdbc.update("INSERT INTO donor (number, status) VALUES (?, 'PURCHASED') "
+                            + "ON CONFLICT (number) DO NOTHING", Long.parseLong(code));
+                    donorId = jdbc.queryForObject("SELECT id FROM donor WHERE number = ?", Long.class,
+                            Long.parseLong(code));
+                }
+                parts.add(jdbc.queryForObject("""
+                        INSERT INTO part (title, donor_id, manual_donor_code, status)
+                        VALUES ('Порядок номеров 0389; \"свет\"', ?, ?, 'IN_STOCK') RETURNING id""",
+                        Long.class, donorId, donorId == null ? code : null));
+            }
+            return parts;
+        });
+        JsonNode values = json(mvc.perform(get("/api/parts/catalog/values").param("column", "donor")
+                .session(owner)).andExpect(status().isOk()).andReturn());
+        List<String> numbers = new ArrayList<>();
+        values.forEach(value -> numbers.add(value.asText()));
+        JsonNode page = json(mvc.perform(get("/api/parts/catalog").param("q", "Порядок номеров 0389")
+                .param("sort", "donor").param("desc", "false").param("missing", "true")
+                .session(owner)).andExpect(status().isOk()).andReturn());
+        List<Long> sorted = new ArrayList<>();
+        page.path("rows").forEach(row -> sorted.add(row.path("id").asLong()));
+        JsonNode exact = json(mvc.perform(get("/api/parts/catalog").param("filter", "donor:200")
+                .param("missing", "true").session(owner)).andExpect(status().isOk()).andReturn());
+        String file = text(mvc.perform(get("/api/parts/catalog/export").param("q", "Порядок номеров 0389")
+                .param("sort", "donor").param("desc", "false").param("missing", "true").session(owner))
+                .andExpect(status().isOk()).andReturn());
+        List<String> fileCodes = csvColumn(file, "Номер донора");
+        org.junit.jupiter.api.Assertions.assertAll(
+                () -> assertThat(numbers.indexOf("200")).as("список отбора").isLessThan(numbers.indexOf("1000")),
+                () -> assertThat(sorted.indexOf(ids.get(1))).as("колонка: " + page)
+                        .isLessThan(sorted.indexOf(ids.get(0))),
+                () -> assertThat(fileCodes).as("файл склада").contains("200", "1000", "старый номер"),
+                () -> assertThat(fileCodes.indexOf("200")).as("порядок файла склада")
+                        .isLessThan(fileCodes.indexOf("1000")),
+                () -> assertThat(exact.path("rows").toString()).contains("\"donorCode\":\"200\"")
+                        .doesNotContain("\"donorCode\":\"1000\""));
+    }
+
     // ---------------------------------------------------------------- фикстуры
+
+    private static List<String> csvColumn(String csv, String name) {
+        List<List<String>> rows = new ArrayList<>();
+        List<String> row = new ArrayList<>();
+        StringBuilder cell = new StringBuilder();
+        boolean quoted = false;
+        for (int i = 0; i < csv.length(); i++) {
+            char ch = csv.charAt(i);
+            if (ch == '\ufeff' && i == 0) continue;
+            if (ch == '"') {
+                if (quoted && i + 1 < csv.length() && csv.charAt(i + 1) == '"') {
+                    cell.append('"');
+                    i++;
+                } else {
+                    quoted = !quoted;
+                }
+            } else if (ch == ';' && !quoted) {
+                row.add(cell.toString());
+                cell.setLength(0);
+            } else if ((ch == '\n' || ch == '\r') && !quoted) {
+                if (ch == '\r' && i + 1 < csv.length() && csv.charAt(i + 1) == '\n') i++;
+                row.add(cell.toString());
+                rows.add(row);
+                row = new ArrayList<>();
+                cell.setLength(0);
+            } else {
+                cell.append(ch);
+            }
+        }
+        if (!row.isEmpty() || !cell.isEmpty()) {
+            row.add(cell.toString());
+            rows.add(row);
+        }
+        assertThat(quoted).as("CSV оборвался внутри кавычек").isFalse();
+        assertThat(rows).as("CSV пуст").isNotEmpty();
+        int column = rows.get(0).indexOf(name);
+        assertThat(column).as("колонка " + name).isGreaterThanOrEqualTo(0);
+        return rows.stream().skip(1).map(cells -> cells.get(column)).toList();
+    }
 
     private long maxNumber() {
         return inTenant(() -> jdbc.queryForObject(

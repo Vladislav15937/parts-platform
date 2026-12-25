@@ -608,7 +608,7 @@ public class CatalogService {
             sort("engine", VEHICLE_ENGINE),
             sort("sideFr", SIDE_FR_WORD),
             sort("sideLr", SIDE_LR_WORD),
-            sort("donor", DONOR_CODE),
+            Map.entry("donor", List.of(numericDonorCode(DONOR_CODE), DONOR_CODE)),
             sort("installation", "p.installation_price"),
             sort("color", "p.color"),
             sort("description", "p.description"),
@@ -1183,6 +1183,13 @@ public class CatalogService {
                             + " ORDER BY value LIMIT 1000",
                     String.class);
         }
+        if ("donor".equals(column)) {
+            return jdbc.queryForList("SELECT value FROM (SELECT DISTINCT " + expression + " AS value"
+                            + joins(expression)
+                            + " WHERE p.product_line = 'PART' AND " + expression + " IS NOT NULL"
+                            + " AND " + expression + " <> '') codes ORDER BY "
+                            + numericDonorCode("value") + ", value LIMIT 1000", String.class);
+        }
         // Соединения те же, что у страницы (`JOINS`), а не своя копия: у копии
         // не было своей машины из применимости, и список марок молчал бы
         // о марках, которые колонка уже показывает (задача 0290).
@@ -1192,6 +1199,11 @@ public class CatalogService {
                         + " AND " + expression + " <> ''"
                         + " ORDER BY value LIMIT 1000",
                 String.class);
+    }
+
+    /** Старые вписанные коды могут быть словами: числа сортируются числом без риска ошибочного cast. */
+    private static String numericDonorCode(String code) {
+        return "CASE WHEN " + code + " ~ '^[0-9]+$' THEN (" + code + ")::numeric END";
     }
 
     /**

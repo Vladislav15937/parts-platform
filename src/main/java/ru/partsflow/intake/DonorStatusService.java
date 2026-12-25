@@ -7,6 +7,8 @@ import org.springframework.transaction.annotation.Transactional;
 import ru.partsflow.platform.audit.AuditJournal;
 import ru.partsflow.shared.NotFound;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -55,6 +57,7 @@ public class DonorStatusService {
     @Transactional
     public List<StatusView> create(String name) {
         String trimmed = nameOf(name);
+        lockOrder();
         List<Long> created = jdbc.queryForList("""
                 INSERT INTO donor_status (name, sort_order)
                 VALUES (?, coalesce((SELECT max(sort_order) FROM donor_status), 0) + 1)
@@ -96,6 +99,48 @@ public class DonorStatusService {
         }
         journal.deleted("donor_status", id, Map.of("name", name));
         return list();
+    }
+
+    /** Меняем соседей под блокировкой списка: равные sort_order тоже получают однозначный порядок. */
+    @Transactional
+    public List<StatusView> move(long id, String direction) {
+        if (!"UP".equals(direction) && !"DOWN".equals(direction)) {
+            throw new IllegalArgumentException("Выберите направление: выше или ниже");
+        }
+        lockOrder();
+        List<OrderedStatus> ordered = jdbc.query(
+                "SELECT id, name, sort_order FROM donor_status ORDER BY sort_order, id FOR UPDATE",
+                (rs, i) -> new OrderedStatus(rs.getLong("id"), rs.getString("name"), rs.getInt("sort_order")));
+        int from = -1;
+        for (int i = 0; i < ordered.size(); i++) {
+            if (ordered.get(i).id() == id) from = i;
+        }
+        if (from < 0) throw NotFound.DONOR_STATUS.error(id);
+        int to = from + ("UP".equals(direction) ? -1 : 1);
+        if (to < 0 || to >= ordered.size()) return list();
+        List<OrderedStatus> moved = new ArrayList<>(ordered);
+        Collections.swap(moved, from, to);
+        for (int i = 0; i < moved.size(); i++) {
+            OrderedStatus status = moved.get(i);
+            int position = i + 1;
+            if (status.order() != position) {
+                jdbc.update("UPDATE donor_status SET sort_order = ? WHERE id = ?", position, status.id());
+                journal.changed("donor_status", status.id(),
+                        Map.of("name", status.name(), "sort_order", status.order()),
+                        Map.of("name", status.name(), "sort_order", position));
+            }
+        }
+        return list();
+    }
+
+    private void lockOrder() {
+        // Блокировку берём до чтения порядка: SELECT FOR UPDATE после ожидания может
+        // вернуть новые значения sort_order в порядке, рассчитанном по прежним.
+        jdbc.query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || '.donor_status_order'))",
+                rs -> null);
+    }
+
+    private record OrderedStatus(long id, String name, int order) {
     }
 
     /** Есть ли такой статус — для формы машины. */
