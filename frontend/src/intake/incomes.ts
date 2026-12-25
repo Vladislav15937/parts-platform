@@ -27,6 +27,7 @@ export interface IncomeRow {
   warehouse: string;
   /** Закупочная сумма; пусто — у вошедшего нет права «Смотреть закупочную цену» (part.money.view). */
   amount: number | null;
+  overhead?: number | null;
   note: string | null;
   lines: number;
 }
@@ -53,6 +54,7 @@ export interface IncomeLine {
   condition: string | null;
   qty: number;
   cost: number | null;
+  overhead?: number | null;
 }
 
 export interface IncomeHistoryEntry {
@@ -77,6 +79,7 @@ export interface Income {
   note: string | null;
   /** Закупочная сумма; пусто — у вошедшего нет права «Смотреть закупочную цену» (part.money.view). */
   amount: number | null;
+  overhead?: number | null;
   lines: IncomeLine[];
   history: IncomeHistoryEntry[];
 }
@@ -122,7 +125,9 @@ export function createIncome(body: {
 }
 
 export interface IncomeItem {
-  rawName: string;
+  rawName?: string;
+  partId?: number;
+  overhead?: number;
   quantity: number;
   price: number | null;
   costPrice: number | null;

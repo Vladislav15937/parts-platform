@@ -51,6 +51,15 @@ public class DonorStatusController {
         return statuses.delete(id);
     }
 
+    @PostMapping("/{id}/move")
+    public List<DonorStatusService.StatusView> move(@PathVariable long id,
+                                                   @RequestBody MoveRequest request) {
+        return statuses.move(id, request.direction());
+    }
+
+    public record MoveRequest(String direction) {
+    }
+
     public record NameRequest(String name) {
     }
 }

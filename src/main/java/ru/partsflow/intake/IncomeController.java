@@ -106,7 +106,7 @@ public class IncomeController {
                                                         @Valid @RequestBody ItemRequest request) {
         try {
             intake.addToDraft(id, request.toService(), request.donorId(), CurrentUser.memberId(),
-                    request.requestId());
+                    request.requestId(), request.overhead());
         } catch (org.springframework.dao.DataIntegrityViolationException conflict) {
             if (intake.draftLineAfterConflict(id, request.requestId()) == null) {
                 throw conflict;
@@ -155,7 +155,9 @@ public class IncomeController {
      * Поля формы «Б/У товары» целиком — задача 0362; здесь то, без чего позиции
      * в документе нет.
      */
-    public record ItemRequest(String rawName,
+    public record ItemRequest(Long partId,
+                              BigDecimal overhead,
+                              String rawName,
                               BigDecimal quantity,
                               BigDecimal price,
                               BigDecimal costPrice,
@@ -169,7 +171,7 @@ public class IncomeController {
             return new IntakeService.ItemRequest(rawName,
                     quantity == null ? BigDecimal.ONE : quantity,
                     price, costPrice, null, null, null, null,
-                    IntakeService.conditionOf(condition), null, null, oemNumber, null, note);
+                    IntakeService.conditionOf(condition), null, null, oemNumber, null, note, partId);
         }
     }
 }

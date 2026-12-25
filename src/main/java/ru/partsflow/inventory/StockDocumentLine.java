@@ -27,6 +27,9 @@ public class StockDocumentLine {
     /** Цена операции: для поступления — по чём пришло. */
     private BigDecimal price;
 
+    @Column(nullable = false)
+    private BigDecimal overhead = BigDecimal.ZERO;
+
     @Column(name = "cell_id")
     private Long cellId;
 
@@ -63,6 +66,19 @@ public class StockDocumentLine {
 
     public void setPrice(BigDecimal price) {
         this.price = price;
+    }
+
+    public BigDecimal getOverhead() {
+        return overhead;
+    }
+
+    /** Накладные относятся ко всей строке, как решено в 0361 и 0386. */
+    public void setOverhead(BigDecimal overhead) {
+        BigDecimal value = overhead == null ? BigDecimal.ZERO : overhead;
+        if (value.signum() < 0) {
+            throw new IllegalArgumentException("Накладные расходы не могут быть отрицательными");
+        }
+        this.overhead = value;
     }
 
     public Long getCellId() {

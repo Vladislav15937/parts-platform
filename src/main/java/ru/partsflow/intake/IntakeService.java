@@ -404,16 +404,21 @@ public class IntakeService {
     @Transactional
     public Part addToDraft(Long documentId, ItemRequest item, Long donorId, Long authorId,
                            String requestId) {
+        return addToDraft(documentId, item, donorId, authorId, requestId, BigDecimal.ZERO);
+    }
+
+    @Transactional
+    public Part addToDraft(Long documentId, ItemRequest item, Long donorId, Long authorId,
+                           String requestId, BigDecimal overhead) {
+        if (item.partId() != null) {
+            return addExistingToDraft(documentId, item, overhead);
+        }
         String key = requestId == null || requestId.isBlank() ? null : requestId.strip();
         if (key != null) {
             Part already = parts.findByClientRequestId(key).orElse(null);
             if (already != null) {
                 return lineOfOrRefuse(documentId, already);
             }
-        }
-        if (item.partId() != null) {
-            throw new IllegalArgumentException(
-                    "Приход на заведённую позицию в черновик пока не добавляется — заведите новую");
         }
         if (item.rawName() == null || item.rawName().isBlank()) {
             throw new IllegalArgumentException("Не указано наименование");
@@ -431,6 +436,7 @@ public class IntakeService {
         if (tooLong != null) {
             throw new IllegalArgumentException(tooLong);
         }
+        requireLineMoney(overhead, "Накладные расходы");
         checkChosenVehicles(List.of(item));
         StockDocument document = documents.findDraftIntake(documentId);
         Donor donor = donorId == null ? null : requireDonor(donorId);
@@ -445,9 +451,51 @@ public class IntakeService {
         identity.setBazonVehicle(saved.getId(), item.bazonVehicle());
         fitFromDonor(saved, donor, authorId);
         primaryOem(saved.getId(), item.oemNumber(), item.crossNumbers());
-        documents.addLine(documentId, saved.getId(), item.quantity(), item.cellId());
+        documents.addIntakeLine(documentId, saved.getId(), item.quantity(), item.cellId(),
+                item.costPrice(), overhead);
         publishCreated(saved);
         return saved;
+    }
+
+    /**
+     * Повторная закупка новой детали (0361): документ получает ссылку на карточку.
+     * Номер, фото, цена продажи, происхождение и cost_price карточки не меняются.
+     * Документ блокируется до проверки строки: два одновременных выбора дают
+     * одну строку и один ответ, без нового ключа на самой существующей карточке.
+     */
+    private Part addExistingToDraft(Long documentId, ItemRequest item, BigDecimal overhead) {
+        StockDocument document = documents.findDraftIntakeForUpdate(documentId);
+        Part part = parts.findById(item.partId()).orElseThrow(() -> NotFound.PART.error(item.partId()));
+        if (part.isExpectedOrigin()) {
+            // У ожидаемого товара сначала обещанное покупателям (0170):
+            // его приход проверяет поставку и превращает предзаказ в резерв.
+            throw new IllegalArgumentException(
+                    "Ожидаемую позицию принимайте по её поставке — откройте приёмку и выберите поставку");
+        }
+        if (documents.hasLine(documentId, part.getId())) {
+            return part;
+        }
+        if (part.getCondition() != PartCondition.NEW || !Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT product_line = 'PART' FROM part WHERE id = ?", Boolean.class, part.getId()))) {
+            throw new IllegalArgumentException("В «Новые товары» выберите новую запчасть из справочника");
+        }
+        if (item.quantity() == null || item.quantity().signum() <= 0
+                || item.quantity().stripTrailingZeros().scale() > 3
+                || item.quantity().compareTo(new BigDecimal("1000000000")) >= 0) {
+            throw new IllegalArgumentException("Количество — число больше нуля, не более трёх знаков после запятой");
+        }
+        requireLineMoney(item.costPrice(), "Закупочная цена");
+        requireLineMoney(overhead, "Накладные расходы");
+        documents.addIntakeLine(document.getId(), part.getId(), item.quantity(), null,
+                item.costPrice() == null ? BigDecimal.ZERO : item.costPrice(), overhead);
+        return part;
+    }
+
+    private static void requireLineMoney(BigDecimal value, String name) {
+        if (value != null && (value.signum() < 0 || value.stripTrailingZeros().scale() > 2
+                || value.compareTo(new BigDecimal("1000000000000")) >= 0)) {
+            throw new IllegalArgumentException(name + " — число от нуля, не более двух знаков после запятой");
+        }
     }
 
     /** Позиция по ключу формы — ответ на одновременный повтор «Добавить». */

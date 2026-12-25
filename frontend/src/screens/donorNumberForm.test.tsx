@@ -16,11 +16,13 @@ describe('форма машины: номер донора и общая инф�
   let posted: Record<string, unknown> | null;
   let put: Record<string, unknown> | null;
   let nextNumber: number;
+  let purchaseCost: number | undefined;
 
   beforeEach(() => {
     posted = null;
     put = null;
     nextNumber = 512;
+    purchaseCost = undefined;
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? 'GET';
@@ -46,10 +48,10 @@ describe('форма машины: номер донора и общая инф�
       }
       if (url.endsWith('/api/intake/donors/7') && method === 'PUT') {
         put = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        return json({ ...details(), renamed: 0 });
+        return json({ ...details(), purchaseCost, renamed: 0 });
       }
       if (url.endsWith('/api/intake/donors/7')) {
-        return json(details());
+        return json({ ...details(), purchaseCost });
       }
       if (url.endsWith('/api/intake/donors') && method === 'POST') {
         posted = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -177,6 +179,28 @@ describe('форма машины: номер донора и общая инф�
     expect((screen.getByRole('button', { name: 'Завести машину' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('стоимость в карточке — сумма покупок, между статусом и маркой, сохраняется после правки', async () => {
+    purchaseCost = 185000;
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} canRecordCost />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
+    const note = await screen.findByText('Стоимость — сумма записей «Покупка»');
+    const card = note.closest('.donor-view') as HTMLElement;
+    expect(within(card).getByText(/185\s000 ₽/)).toBeTruthy();
+    const labels = within(card).getAllByRole('term').map((term) => term.textContent);
+    expect(labels.indexOf('Стоимость')).toBe(labels.indexOf('Статус') + 1);
+    expect(labels.indexOf('Стоимость')).toBeLessThan(labels.indexOf('Марка'));
+    fireEvent.click(within(card).getByRole('button', { name: '✎ Изменить' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'Сохранить' }));
+    await within(card).findByText(/185\s000 ₽/);
+  });
+
+  it('ответ карточки без закупки не показывает строку стоимости', async () => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
+    await screen.findByRole('button', { name: '✎ Изменить' });
+    expect(screen.queryByText('Стоимость')).toBeNull();
+  });
+
   it('карточка показывает новые поля, правка отправляет статус и номер', async () => {
     render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
@@ -223,6 +247,12 @@ describe('настройка «Статусы машин»', () => {
         statuses = [...statuses, { id: 9, name, donors: 0 }];
         return json(statuses);
       }
+      if (url.endsWith('/api/intake/donor-statuses/3/move')) {
+        const { direction } = JSON.parse(String(init?.body)) as { direction: string };
+        if (direction === 'UP') statuses = [...statuses].reverse();
+        else statuses = [...statuses].sort((a, b) => a.id - b.id);
+        return json(statuses);
+      }
       if (url.endsWith('/api/intake/donor-statuses/1') && method === 'DELETE') {
         return json({ message: 'Статус «Куплена» выбран у машин: 2. Сначала смените им статус, потом удаляйте' }, 409);
       }
@@ -267,6 +297,19 @@ describe('настройка «Статусы машин»', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Удалить: В порту' }));
     await waitFor(() => expect(screen.queryByText('В порту')).toBeNull());
+  });
+
+  it('выше и ниже показывают сохранённый сервером порядок, который переживает открытие', async () => {
+    const view = render(<DonorStatusesPanel />);
+    await screen.findByText('В Японии');
+    fireEvent.click(screen.getByRole('button', { name: 'Выше: В Японии' }));
+    await waitFor(() => expect(screen.getAllByRole('row')[1]?.textContent).toContain('В Японии'));
+    view.unmount();
+    render(<DonorStatusesPanel />);
+    await screen.findByText('В Японии');
+    expect(screen.getAllByRole('row')[1]?.textContent).toContain('В Японии');
+    fireEvent.click(screen.getByRole('button', { name: 'Ниже: В Японии' }));
+    await waitFor(() => expect(screen.getAllByRole('row')[1]?.textContent).toContain('Куплена'));
   });
 
   it('отказ загрузки не выдаётся за пустой список', async () => {

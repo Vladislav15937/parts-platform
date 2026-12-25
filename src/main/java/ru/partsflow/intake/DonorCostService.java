@@ -53,6 +53,14 @@ public class DonorCostService {
                  ORDER BY incurred_on, id""", COST, donorId);
     }
 
+    /** Стоимость машины — только покупки; доставка и разбор остаются другими строками журнала. */
+    @Transactional(readOnly = true)
+    public BigDecimal purchaseTotal(long donorId) {
+        return jdbc.queryForObject("""
+                SELECT coalesce(sum(amount), 0) FROM donor_cost
+                 WHERE donor_id = ? AND cost_type = 'PURCHASE'""", BigDecimal.class, donorId);
+    }
+
     @Transactional
     public List<Cost> add(long donorId, String type, BigDecimal amount, LocalDate on,
                           String note, Long authorId) {

@@ -285,6 +285,8 @@ export interface DonorFields {
 export interface DonorDetails {
   card: PartDonor;
   form: DonorFields;
+  /** Сумма покупок; отсутствует без donor.costs. */
+  purchaseCost?: number | null;
 }
 
 export function donorCard(id: number): Promise<DonorDetails> {
@@ -388,5 +390,12 @@ export function renameDonorStatus(id: number, name: string): Promise<DonorStatus
 export function removeDonorStatus(id: number): Promise<DonorStatusEntry[]> {
   return request<DonorStatusEntry[]>(`/api/intake/donor-statuses/${id}`, {
     method: 'DELETE',
+  });
+}
+
+/** Сдвиг на одно место; ответом приходит сохранённый порядок списка. */
+export function moveDonorStatus(id: number, direction: 'UP' | 'DOWN'): Promise<DonorStatusEntry[]> {
+  return request<DonorStatusEntry[]>(`/api/intake/donor-statuses/${id}/move`, {
+    method: 'POST', body: { direction },
   });
 }

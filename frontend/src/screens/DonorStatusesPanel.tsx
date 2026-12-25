@@ -3,6 +3,7 @@ import { ApiError } from '../api/client';
 import {
   addDonorStatus,
   listDonorStatuses,
+  moveDonorStatus,
   removeDonorStatus,
   renameDonorStatus,
   type DonorStatusEntry,
@@ -72,7 +73,7 @@ export function DonorStatusesPanel() {
             </tr>
           </thead>
           <tbody>
-            {statuses.map((status) => (
+            {statuses.map((status, index) => (
               <tr key={status.id}>
                 <td>
                   {editing === status.id ? (
@@ -96,6 +97,19 @@ export function DonorStatusesPanel() {
                     </>
                   ) : (
                     <>
+                      <button type="button" className="button--ghost" disabled={busy || index === 0}
+                              aria-label={`Выше: ${status.name}`}
+                              onClick={() => void run(() => moveDonorStatus(status.id, 'UP'),
+                                'Порядок статусов не сохранён')}>
+                        Выше
+                      </button>
+                      <button type="button" className="button--ghost"
+                              disabled={busy || index === statuses.length - 1}
+                              aria-label={`Ниже: ${status.name}`}
+                              onClick={() => void run(() => moveDonorStatus(status.id, 'DOWN'),
+                                'Порядок статусов не сохранён')}>
+                        Ниже
+                      </button>
                       <button type="button" className="button--ghost"
                               aria-label={`Переименовать: ${status.name}`}
                               onClick={() => { setEditing(status.id); setDraft(status.name); }}>

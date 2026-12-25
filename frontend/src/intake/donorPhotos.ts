@@ -37,7 +37,9 @@ export function loadDonorPhotos(donorId: number): Promise<DonorPhoto[]> {
   return request<DonorPhoto[]>(`/api/intake/donors/${donorId}/photos`);
 }
 
-export async function uploadDonorPhoto(donorId: number, file: File): Promise<void> {
+export async function uploadDonorPhoto(
+  donorId: number, file: File, requestId: string = crypto.randomUUID(),
+): Promise<void> {
   // Отказ не-картинке стоит здесь, в слое, который знает, откуда файл:
   // сюда он приходит с диска, выбранный в диалоге, и это может быть что
   // угодно, вплоть до PDF, переименованного в .jpg. То же решение, что
@@ -59,7 +61,7 @@ export async function uploadDonorPhoto(donorId: number, file: File): Promise<voi
     method: 'POST',
     // Ключ клиента: повтор после обрыва вернёт ту же запись и новую ссылку,
     // а не заведёт второй снимок и мусор в хранилище.
-    body: { contentType: resized.contentType, requestId: crypto.randomUUID() },
+    body: { contentType: resized.contentType, requestId },
   });
 
   const put = await fetch(upload.uploadUrl, {
