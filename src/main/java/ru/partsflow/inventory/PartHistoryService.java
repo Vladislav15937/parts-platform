@@ -108,7 +108,7 @@ public class PartHistoryService {
      */
     @Transactional(readOnly = true)
     public History of(long partId, boolean money) {
-        List<Movement> all = new ArrayList<>(movements(partId, PostedDocumentDeletion.allowed()));
+        List<Movement> all = new ArrayList<>(movements(partId, PostedDocumentDeletion.allowed(), money));
         all.addAll(heldByDeals(partId));
         // Свежее сверху: строки двух источников встают в одну ленту по времени.
         all.sort(java.util.Comparator.comparing(Movement::at).reversed());
@@ -397,7 +397,7 @@ public class PartHistoryService {
 
     // --------------------------------------------------------------- движения
 
-    private List<Movement> movements(long partId, boolean mayDelete) {
+    private List<Movement> movements(long partId, boolean mayDelete, boolean money) {
         return jdbc.query("""
                         SELECT m.created_at, m.movement_type, m.qty_delta,
                                -- Причина списания лежит в документе, а не
@@ -420,13 +420,13 @@ public class PartHistoryService {
                                -- на какую.
                                cf.code AS from_cell, ct.code AS to_cell,
                                deal.number AS deal_number, ret.number AS return_number,
-                               -- Цена у продажи — цена строки сделки, как у
-                               -- Bazon в колонке «Цена»; у складских документов
-                               -- цены нет, и клетка пустая, а не ноль.
-                               (SELECT di.price FROM deal_item di
+                               CASE WHEN d.doc_type = 'INTAKE' THEN
+                                 (SELECT l.price FROM stock_document_line l
+                                   WHERE l.document_id = d.id AND l.part_id = m.part_id)
+                               ELSE (SELECT di.price FROM deal_item di
                                  WHERE m.ref_type = 'DEAL' AND di.deal_id = m.ref_id
                                    AND di.part_id = m.part_id
-                                 ORDER BY di.id LIMIT 1) AS price,
+                                 ORDER BY di.id LIMIT 1) END AS price,
                                inv.id AS inventory_id,
                         """
                         // Автор движения — подписью «Имя (логин, ID N)», как в «Изменениях»
@@ -478,7 +478,8 @@ public class PartHistoryService {
                             rs.getString("reason"),
                             rs.getString("author"),
                             false,
-                            rs.getBigDecimal("price"),
+                            "INTAKE".equals(rs.getString("doc_type")) && !money
+                                    ? null : rs.getBigDecimal("price"),
                             deleted,
                             deletable ? (Long) rs.getObject("doc_id") : null,
                             removable && !mayDelete ? PostedDocumentDeletion.NEEDS : null);

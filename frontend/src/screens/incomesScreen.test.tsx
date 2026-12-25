@@ -118,6 +118,7 @@ describe('поступления', () => {
     fireEvent.change(screen.getByLabelText('Склад оприходования'), { target: { value: '3' } });
     fireEvent.click(screen.getByRole('button', { name: 'Создать поступление' }));
     fireEvent.click(await screen.findByRole('button', { name: '+ Добавить' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Б/У товары' }));
     expect(screen.queryByText('Наклад. расх.'), 'плитки денег в документе').toBeNull();
     expect(screen.queryByLabelText('Закупочная цена'), 'поле закупочной цены без права').toBeNull();
     fireEvent.change(screen.getByLabelText('Наименование'), { target: { value: 'фара левая' } });
@@ -164,6 +165,7 @@ describe('поступления', () => {
     expect(screen.queryByRole('button', { name: 'Отменить проводку' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '+ Добавить' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Б/У товары' }));
     fireEvent.change(screen.getByLabelText('Наименование'), { target: { value: 'фара левая' } });
     fireEvent.change(screen.getByLabelText('Закупочная цена'), { target: { value: '1200' } });
     fireEvent.click(screen.getByRole('button', { name: 'Добавить' }));

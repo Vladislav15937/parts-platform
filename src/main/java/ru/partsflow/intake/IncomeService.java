@@ -25,9 +25,9 @@ import java.util.Map;
  * считает отдельный запрос по индексу статуса.
  *
  * <p><b>Сумма — закупочная</b>, тем же выражением, что итоги поставки
- * ({@code SupplySummaryService}): цена строки, а пока её не пишет никто —
- * себестоимость карточки на количество строки. Накладных расходов у нас нет —
- * у ориентира «0+0», у нас одно число и ноль в «Наклад. расх.».
+ * ({@code SupplySummaryService}): цена строки, у прежних строк без цены —
+ * себестоимость карточки на количество строки. Накладные — сумма на всю строку,
+ * итог считается отдельно от количества и закупочной цены (0361).
  *
  * <p><b>Сумма и закупочные цены — только тому, у кого право «Смотреть закупочную
  * цену и себестоимость»</b> ({@code part.money.view}, решение владельца 30.10.2026).
@@ -55,6 +55,10 @@ public class IncomeService {
     private static final String AMOUNT = """
             (SELECT COALESCE(sum(l.qty * COALESCE(l.price, p.cost_price, 0)), 0)
                FROM stock_document_line l JOIN part p ON p.id = l.part_id
+              WHERE l.document_id = d.id)""";
+
+    private static final String OVERHEAD = """
+            (SELECT COALESCE(sum(l.overhead), 0) FROM stock_document_line l
               WHERE l.document_id = d.id)""";
 
     private final JdbcTemplate jdbc;
@@ -86,7 +90,7 @@ public class IncomeService {
                                  WHERE l.document_id = d.id) AS lines,
                         """
                         + "       " + SupplyKinds.sqlLabel("s") + " AS supply,\n"
-                        + "       " + AMOUNT + " AS amount\n"
+                        + "       " + AMOUNT + " AS amount, " + OVERHEAD + " AS overhead\n"
                         + """
                           FROM stock_document d
                           JOIN warehouse w ON w.id = d.warehouse_id
@@ -100,7 +104,7 @@ public class IncomeService {
                         rs.getTimestamp("completed_at") == null ? null
                                 : rs.getTimestamp("completed_at").toInstant(),
                         rs.getString("supply"), rs.getString("warehouse"),
-                        rs.getBigDecimal("amount"), rs.getString("note"), rs.getLong("lines")),
+                        rs.getBigDecimal("amount"), rs.getBigDecimal("overhead"), rs.getString("note"), rs.getLong("lines")),
                 args.toArray());
         boolean more = rows.size() > PAGE;
         return new Page(more ? rows.subList(0, PAGE) : rows, counts(), more);
@@ -126,7 +130,7 @@ public class IncomeService {
                                w.name AS warehouse,
                         """
                         + "       " + SupplyKinds.sqlLabel("s") + " AS supply,\n"
-                        + "       " + AMOUNT + " AS amount\n"
+                        + "       " + AMOUNT + " AS amount, " + OVERHEAD + " AS overhead\n"
                         + """
                           FROM stock_document d
                           JOIN warehouse w ON w.id = d.warehouse_id
@@ -139,7 +143,7 @@ public class IncomeService {
                                 : rs.getTimestamp("completed_at").toInstant(),
                         (Long) rs.getObject("supply_id"), rs.getString("supply"),
                         rs.getLong("warehouse_id"), rs.getString("warehouse"),
-                        rs.getString("note"), rs.getBigDecimal("amount"),
+                        rs.getString("note"), rs.getBigDecimal("amount"), rs.getBigDecimal("overhead"),
                         lines(documentId), history.of(documentId)),
                 documentId);
         if (found.isEmpty()) {
@@ -151,7 +155,7 @@ public class IncomeService {
     private List<Line> lines(long documentId) {
         return jdbc.query("""
                         SELECT p.id, p.number, p.public_code, p.title, p.condition, l.qty,
-                               COALESCE(l.price, p.cost_price) AS cost
+                               COALESCE(l.price, p.cost_price) AS cost, l.overhead
                           FROM stock_document_line l
                           JOIN part p ON p.id = l.part_id
                          WHERE l.document_id = ?
@@ -159,7 +163,7 @@ public class IncomeService {
                 (rs, i) -> new Line(rs.getLong("id"), rs.getLong("number"),
                         rs.getString("public_code"), rs.getString("title"),
                         rs.getString("condition"), rs.getBigDecimal("qty"),
-                        rs.getBigDecimal("cost")),
+                        rs.getBigDecimal("cost"), rs.getBigDecimal("overhead")),
                 documentId);
     }
 
@@ -171,11 +175,11 @@ public class IncomeService {
      */
     public record Row(long id, long number, String status, boolean deleted, Instant createdAt,
                       Instant completedAt, String supply, String warehouse,
-                      BigDecimal amount, String note, long lines) {
+                      BigDecimal amount, BigDecimal overhead, String note, long lines) {
 
         Row withoutMoney() {
             return new Row(id, number, status, deleted, createdAt, completedAt, supply, warehouse,
-                    null, note, lines);
+                    null, null, note, lines);
         }
     }
 
@@ -194,7 +198,7 @@ public class IncomeService {
 
     public record Income(long id, long number, String status, boolean deleted, Instant createdAt,
                          Instant completedAt, Long supplyId, String supply,
-                         long warehouseId, String warehouse, String note, BigDecimal amount,
+                         long warehouseId, String warehouse, String note, BigDecimal amount, BigDecimal overhead,
                          List<Line> lines, List<StockDocumentHistory.Entry> history) {
 
         /**
@@ -203,7 +207,7 @@ public class IncomeService {
          */
         public Income withoutMoney() {
             return new Income(id, number, status, deleted, createdAt, completedAt, supplyId, supply,
-                    warehouseId, warehouse, note, null,
+                    warehouseId, warehouse, note, null, null,
                     lines.stream().map(Line::withoutMoney).toList(), history);
         }
     }
@@ -216,10 +220,10 @@ public class IncomeService {
      * @param cost      закупочная цена; пусто — не указана
      */
     public record Line(long partId, long number, String publicCode, String title,
-                       String condition, BigDecimal qty, BigDecimal cost) {
+                       String condition, BigDecimal qty, BigDecimal cost, BigDecimal overhead) {
 
         Line withoutMoney() {
-            return new Line(partId, number, publicCode, title, condition, qty, null);
+            return new Line(partId, number, publicCode, title, condition, qty, null, null);
         }
     }
 }

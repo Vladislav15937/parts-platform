@@ -250,6 +250,9 @@ class OemBesideConditionTest extends PostgresTestBase {
                     "подпись очереди отправки на приёмке — не список продажи (0327)"),
             Map.entry("frontend/src/inventory/catalog.ts",
                     "сам словарь и таблица склада: у неё свой столбец «Номер производителя»"),
+            Map.entry("frontend/src/screens/NewIncomeGoods.tsx",
+                    "словарь используется для отбора NEW, не для подписи состояния;"
+                            + " у справочника свой столбец «Номер производителя» (0361)"),
             Map.entry("frontend/src/labels/labels.ts",
                     "этикетка 58×40: состояние строкой с ценой, лишней строки нет (0314);"
                             + " владелец назвал списки продажи, не этикетку (0327)"),

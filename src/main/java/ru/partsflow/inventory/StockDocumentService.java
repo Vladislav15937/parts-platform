@@ -258,6 +258,26 @@ public class StockDocumentService {
         return saved;
     }
 
+    /** Закупка партии хранится в строке документа, отдельно от себестоимости карточки. */
+    @Transactional
+    public StockDocument addIntakeLine(Long documentId, Long partId, BigDecimal qty, Long cellId,
+                                       BigDecimal price, BigDecimal overhead) {
+        StockDocument document = findDraftIntakeForUpdate(documentId);
+        StockDocumentLine line = document.addLine(partId, qty, cellId);
+        line.setPrice(price);
+        line.setOverhead(overhead);
+        StockDocument saved = save(document);
+        history.lineAdded(documentId, partId);
+        return saved;
+    }
+
+    /** Блокировка объединяет проверку повтора, добавление и проведение. */
+    @Transactional
+    public StockDocument findDraftIntakeForUpdate(Long documentId) {
+        documents.findByIdForUpdate(documentId).orElseThrow(() -> NotFound.INCOME.error(documentId));
+        return findDraftIntake(documentId);
+    }
+
     /**
      * Поступление, в которое можно добавить позицию: существует, это поступление
      * и оно черновик. Проверяется до заведения карточки — иначе отказ пришёл
