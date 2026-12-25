@@ -374,8 +374,9 @@ selftest() {
     # Состояние окружения (0240): заливка ложится в файлы, листинги читают их.
     # FAKE_GH_DROP — заливка «успешна», но не легла (ровно то, что проверка
     # после заведения обязана заметить); FAKE_GH_VARS_FAIL — GitHub не ответил.
-    printf '  *"secret set"*) [ -n "${FAKE_GH_DROP:-}" ] || echo "$3" >> %s/secrets.state ;;\n' "$base"
+    printf '  *"secret set"*) cat >/dev/null; [ -n "${FAKE_GH_DROP:-}" ] || echo "$3" >> %s/secrets.state ;;\n' "$base"
     printf '  *"variable set"*) for a; do last=$a; done; [ -n "${FAKE_GH_DROP:-}" ] || echo "$3=$last" >> %s/vars.state ;;\n' "$base"
+    printf '  *"-X PUT"*"--input -"*) cat >/dev/null ;;\n'
     printf '  *"-X PUT"*) ;;\n'
     printf '  *environments/prom*protection_rules*) [ -n "${FAKE_GH_NO_REVIEWERS:-}" ] || echo hozyain ;;\n'
     printf '  */secrets*) cat %s/secrets.state 2>/dev/null ;;\n' "$base"
@@ -383,6 +384,32 @@ selftest() {
     printf 'esac\n'
     printf 'exit 0\n'
   } > "$fakegh"; chmod +x "$fakegh"
+
+  printf 'Самопроверка ops/deploy-access.sh\n'
+
+  # Настоящий gh принимает тело до ответа; заглушка без чтения stdin
+  # закрывала pipe раньше printf и случайно роняла cmd_stand под pipefail.
+  # PUT без --input не читает stdin: там тела запроса нет.
+  # Вход больше буфера pipe делает раннее закрытие читающей стороны
+  # воспроизводимым: маленький printf успевал записать и скрывал EPIPE.
+  # Обе команды получают только пробелы, настоящих секретов здесь нет.
+  probe_input() {
+    local title="$1"; shift
+    local codes=()
+    if printf '%1048576s' '' | FAKE_GH_DROP=1 "$fakegh" "$@"; then
+      codes=("${PIPESTATUS[@]}")
+    else
+      codes=("${PIPESTATUS[@]}")
+    fi
+    if [ "${codes[0]}" = 0 ] && [ "${codes[1]}" = 0 ]; then
+      printf '  ✓ подложный gh дочитывает stdin: %s\n' "$title"
+    else
+      red "  ✗ подложный gh не дочитал stdin: $title (писатель ${codes[0]}, gh ${codes[1]})"
+      bad=$((bad+1))
+    fi
+  }
+  probe_input 'secret set' secret set DEPLOY_SMOKE --env ift --repo owner/repo
+  probe_input 'PUT --input -' api -X PUT repos/owner/repo/environments/prom --input -
 
   run()  { env DEPLOY_ACCESS_HOME="$base" DEPLOY_ACCESS_GH="$fakegh" "$SELF" "$@"; }
   runk() { env DEPLOY_ACCESS_HOME="$base" DEPLOY_ACCESS_GH="$fakegh" \
@@ -408,8 +435,6 @@ selftest() {
       *) red "  ✗ $title — отказ есть, но НЕ наш (ждали «${want}»)"; bad=$((bad+1)) ;;
     esac
   }
-
-  printf 'Самопроверка ops/deploy-access.sh\n'
 
   probe "стенд не из трёх — отказ" "не из трёх" run ключ бухгалтерия
   probe "незнакомая команда — отказ" "Не знаю команды" run разложить-всё
