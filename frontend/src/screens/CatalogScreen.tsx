@@ -417,14 +417,14 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
           />
           зарезервированные
         </label>
-        <label>
+        {!archived && <label>
           <input
             type="checkbox"
             checked={query.missing}
             onChange={(e) => change({ missing: e.target.checked })}
           />
           отсутствующие
-        </label>
+        </label>}
         {warehouses.map((warehouse) => (
           <label key={warehouse.id}>
             <input

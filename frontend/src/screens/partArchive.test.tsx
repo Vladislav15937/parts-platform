@@ -3,15 +3,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { PartCard } from './PartCard';
+import { CatalogScreen } from './CatalogScreen';
 import type { CatalogRow, Warehouse } from '../inventory/catalog';
 
 describe('архив позиции', () => {
   let writes: unknown[];
   let fits: unknown[];
+  let catalogQueries: URLSearchParams[];
   beforeEach(() => {
     writes = [];
     fits = [];
+    catalogQueries = [];
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).startsWith('/api/parts/catalog?')) {
+        catalogQueries.push(new URLSearchParams(String(input).split('?')[1]));
+        return json({ total: 0, rows: [], warehouses: [], filterable: [] });
+      }
       if (String(input).endsWith('/archive')) {
         writes.push(JSON.parse(String(init?.body)));
         return new Response(null, { status: 204 });
@@ -48,6 +55,14 @@ describe('архив позиции', () => {
     const remove = await screen.findByRole('button', { name: 'убрать' });
     expect((remove as HTMLButtonElement).disabled).toBe(true);
     expect(writes).toEqual([]);
+  });
+  it('архив включает отсутствующие без неработающего переключателя', async () => {
+    render(<CatalogScreen rights={rightsAs('OWNER')} />);
+    expect(screen.getByLabelText('отсутствующие')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Архив' }));
+    await waitFor(() => expect(catalogQueries.some(q => q.get('archived') === 'true'
+      && q.get('missing') === 'true')).toBe(true));
+    expect(screen.queryByLabelText('отсутствующие')).toBeNull();
   });
   it('сотрудник видит причину и не распоряжается архивом', async () => {
     render(<PartCard {...props(row())} />);
