@@ -217,6 +217,9 @@ public class SalesService {
             // на складе есть.
             PreorderService.Claim claim = preorders.claim(
                     part.getId(), item.quantity(), preordered.get(part.getId()));
+            // Старая корзина могла пережить снятие позиции с продажи. Это новая
+            // сделка; исполнение уже записанных документов здесь не меняется.
+            reservationRepository.requireForNewSale(part.getId());
             if (claim != null) {
                 if (item.warehouseId() == null) {
                     throw new IllegalArgumentException(
@@ -467,11 +470,17 @@ public class SalesService {
         }
         java.util.Map<Long, String> names = partNaming.of(
                 shorts.stream().map(m -> m.item().partId()).toList());
+        java.util.Set<Long> archived = reservationRepository.archivedAmong(
+                shorts.stream().map(m -> m.item().partId()).toList());
         List<String> missing = new ArrayList<>();
         for (Short m : shorts) {
             String name = names.get(m.item().partId());
             if (name == null) {
                 throw NotFound.PART.error(m.item().partId());
+            }
+            if (archived.contains(m.item().partId())) {
+                missing.add("%s — товар в архиве".formatted(name));
+                continue;
             }
             missing.add("%s — нужно %s, свободно %s".formatted(name,
                     m.item().quantity().stripTrailingZeros().toPlainString(),

@@ -83,7 +83,7 @@ public class PreorderService {
                 SELECT p.id FROM part p
                   JOIN supply s ON s.id = p.supply_id
                  WHERE p.id = ANY (?)
-                   AND p.expected_origin AND p.status = 'DRAFT'
+                   AND p.expected_origin AND p.status = 'DRAFT' AND NOT p.is_archived
                    AND s.status IN ('EXPECTED', 'IN_TRANSIT')""",
                 Long.class, (Object) ids.toArray(Long[]::new)));
     }
@@ -274,7 +274,7 @@ public class PreorderService {
     @Transactional
     public void convertOnArrival(Long partId, Long authorId) {
         for (Assignment a : allocate(partId, null, BigDecimal.ZERO)) {
-            reservations.reserve(partId, a.warehouseId(), a.item().getQuantity());
+            reservations.reserveForExistingPreorder(partId, a.warehouseId(), a.item().getQuantity());
             Long promised = a.item().getWarehouseId();
             a.item().confirmPreorder(a.warehouseId());
             if (!a.warehouseId().equals(promised)) {

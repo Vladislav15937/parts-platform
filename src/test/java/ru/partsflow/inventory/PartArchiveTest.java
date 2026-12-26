@@ -1,22 +1,36 @@
 package ru.partsflow.inventory;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import ru.partsflow.support.PostgresTestBase;
 import ru.partsflow.platform.security.Permission;
 
 import java.sql.Timestamp;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.any;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -26,6 +40,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 class PartArchiveTest extends PostgresTestBase {
 
+    private static final ObjectMapper JSON = new ObjectMapper();
     private static final String TENANT = "t_004103";
     private static final String COMPANY = "archive4103";
     private static final String PASSWORD = "пароль-архива";
@@ -39,6 +54,15 @@ class PartArchiveTest extends PostgresTestBase {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private PartService parts;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    @SpyBean
+    private StockReservationRepository reservations;
 
     private long owner;
     private long partId;
@@ -104,6 +128,153 @@ class PartArchiveTest extends PostgresTestBase {
         assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?", Boolean.class, partId)).isTrue();
         archive(session, "{\"archived\":false,\"confirmed\":true}", 204);
         assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?", Boolean.class, partId)).isFalse();
+    }
+
+    @Test
+    void staleBasketCannotMakeANewReserveButExistingDealKeepsItsWorkflow() throws Exception {
+        var session = login("vladelec4103");
+        long warehouse = warehouse(session);
+        partId = receivedPart(session, warehouse);
+        long oldDeal = postJson(session, "/api/deals", dealBody(warehouse, true), 201).path("id").asLong();
+        assertThat(reserved()).isEqualByComparingTo("1");
+        archive(session, "{\"archived\":true}", 204);
+
+        mvc.perform(post("/api/deals").with(csrf()).session(session)
+                        .contentType(MediaType.APPLICATION_JSON).content(dealBody(warehouse, true)))
+                .andExpect(status().isConflict())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.allOf(org.hamcrest.Matchers.containsString("архив"),
+                                org.hamcrest.Matchers.containsString("ARCH-SALE4103"),
+                                org.hamcrest.Matchers.containsString("б/у"))));
+        assertThat(reserved()).isEqualByComparingTo("1");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM " + TENANT + ".deal_item WHERE part_id=?",
+                Integer.class, partId)).isEqualTo(1);
+
+        postJson(session, "/api/deals/" + oldDeal + "/issue", "{}", 200);
+        assertThat(reserved()).isEqualByComparingTo("0");
+        assertThat(jdbc.queryForObject("SELECT qty_on_hand FROM " + TENANT + ".part WHERE id=?",
+                java.math.BigDecimal.class, partId)).isEqualByComparingTo("1");
+        assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?",
+                Boolean.class, partId)).isTrue();
+        archive(session, "{\"archived\":false,\"confirmed\":true}", 204);
+        postJson(session, "/api/deals", dealBody(warehouse, true), 201);
+        assertThat(reserved()).isEqualByComparingTo("1");
+    }
+
+    @Test
+    void archiveCommittedAfterBasketCheckPreventsTheReserve() throws Exception {
+        var session = login("vladelec4103");
+        long warehouse = warehouse(session);
+        partId = receivedPart(session, warehouse);
+        var requiresNew = new TransactionTemplate(transactionManager);
+        requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        var committedArchive = new AtomicBoolean(false);
+        doAnswer(call -> {
+            // Вторая транзакция коммитит архив после проверки корзины,
+            // но до самой инструкции резерва. Убираем именно окно между ними.
+            if (committedArchive.compareAndSet(false, true)) {
+                requiresNew.execute(tx -> {
+                    parts.archive(partId, true, false, owner);
+                    return null;
+                });
+            }
+            return call.callRealMethod();
+        }).when(reservations).reserve(eq(Long.valueOf(partId)), eq(Long.valueOf(warehouse)), any());
+
+        mvc.perform(post("/api/deals").with(csrf()).session(session)
+                        .contentType(MediaType.APPLICATION_JSON).content(dealBody(warehouse, true)))
+                .andExpect(status().isConflict())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.containsString("архив")));
+        assertThat(committedArchive).isTrue();
+        assertThat(reserved()).isEqualByComparingTo("0");
+        assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?",
+                Boolean.class, partId)).isTrue();
+    }
+
+    @Test
+    void marketplaceOrderIsRecordedWithoutANewReserveForArchivedPart() throws Exception {
+        var session = login("vladelec4103");
+        long warehouse = warehouse(session);
+        partId = receivedPart(session, warehouse);
+        archive(session, "{\"archived\":true}", 204);
+        String body = "{\"marketplace\":\"DROM\",\"orderNo\":\"archive-" + partId
+                + "\",\"items\":[{\"partId\":" + partId + ",\"warehouseId\":" + warehouse + ",\"quantity\":1}]}";
+        JsonNode accepted = postJson(session, "/api/deals/orders", body, 201);
+        assertThat(accepted.path("deal").path("status").asText()).isEqualTo("DRAFT");
+        assertThat(accepted.path("deal").path("items").get(0).path("status").asText()).isEqualTo("DRAFT");
+        assertThat(accepted.path("missing").get(0).asText()).contains("архив");
+        assertThat(reserved()).isEqualByComparingTo("0");
+        JsonNode replay = postJson(session, "/api/deals/orders", body, 200);
+        assertThat(replay.path("replayed").asBoolean()).isTrue();
+        assertThat(replay.path("deal").path("id").asLong()).isEqualTo(accepted.path("deal").path("id").asLong());
+        assertThat(reserved()).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void archivedExpectedPartCannotTakeNewPromisesAndOldPreorderStillReceives() throws Exception {
+        var session = login("vladelec4103");
+        long warehouse = warehouse(session);
+        long supply = postJson(session, "/api/intake/supplies",
+                "{\"kind\":\"CONTAINER\",\"number\":\"archive-" + partId + "\"}", 201).path("id").asLong();
+        jdbc.update("UPDATE " + TENANT + ".part SET expected_origin=true, supply_id=?, quantity=2 WHERE id=?",
+                supply, partId);
+        long oldDeal = postJson(session, "/api/deals", dealBody(warehouse, true), 201).path("id").asLong();
+        archive(session, "{\"archived\":true}", 204);
+        for (boolean withTerm : new boolean[]{true, false}) {
+            mvc.perform(post("/api/deals").with(csrf()).session(session)
+                            .contentType(MediaType.APPLICATION_JSON).content(dealBody(warehouse, withTerm)))
+                    .andExpect(status().isConflict())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.message")
+                            .value(org.hamcrest.Matchers.containsString("архив")));
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM " + TENANT + ".deal_item WHERE part_id=?",
+                Integer.class, partId)).isEqualTo(1);
+        postJson(session, "/api/intake/receipts", "{\"warehouseId\":" + warehouse
+                + ",\"supplyId\":" + supply + ",\"requestId\":\"archive-preorder-" + partId
+                + "\",\"items\":[{\"partId\":" + partId
+                + ",\"rawName\":\"Приёмка обещанного\",\"quantity\":1,\"price\":1000,\"condition\":\"USED\"}]}", 201);
+        assertThat(reserved()).isEqualByComparingTo("1");
+        assertThat(jdbc.queryForObject("SELECT status FROM " + TENANT + ".deal_item WHERE deal_id=? AND part_id=?",
+                String.class, oldDeal, partId)).isEqualTo("RESERVED");
+    }
+
+    private long warehouse(MockHttpSession session) throws Exception {
+        JsonNode rows = JSON.readTree(mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/api/organization/warehouses").session(session))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        if (!rows.isEmpty()) return rows.get(0).path("id").asLong();
+        long branch = postJson(session, "/api/organization/branches", "{\"name\":\"Архив4103\"}", 201).path("id").asLong();
+        return postJson(session, "/api/organization/warehouses",
+                "{\"name\":\"Архив4103\",\"branchId\":" + branch + "}", 201).path("id").asLong();
+    }
+
+    private long receivedPart(MockHttpSession session, long warehouse) throws Exception {
+        long found = postJson(session, "/api/intake/receipts", "{\"warehouseId\":" + warehouse
+                + ",\"requestId\":\"archive-stock-" + partId
+                + "\",\"items\":[{\"rawName\":\"Фара для архива\",\"quantity\":2,\"price\":1000,\"condition\":\"USED\"}]}", 201)
+                .path("parts").get(0).path("id").asLong();
+        jdbc.update("INSERT INTO " + TENANT + ".part_oem (part_id, raw_number, normalized, is_primary)"
+                + " VALUES (?, 'ARCH-SALE4103', 'ARCHSALE4103', true)", found);
+        return found;
+    }
+
+    private String dealBody(long warehouse, boolean withTerm) {
+        String term = withTerm ? "\"reservedUntil\":\"" + Instant.now().plus(Duration.ofDays(14)) + "\"," : "";
+        return "{" + term + "\"items\":[{\"partId\":" + partId
+                + ",\"warehouseId\":" + warehouse + ",\"quantity\":1}]}";
+    }
+
+    private java.math.BigDecimal reserved() {
+        return jdbc.queryForObject("SELECT COALESCE(sum(qty_reserved),0) FROM " + TENANT + ".part_stock WHERE part_id=?",
+                java.math.BigDecimal.class, partId);
+    }
+
+    private JsonNode postJson(MockHttpSession session, String path, String body, int expected) throws Exception {
+        String response = mvc.perform(post(path).with(csrf()).session(session)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().is(expected)).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        return JSON.readTree(response);
     }
 
     private void archive(MockHttpSession session, String body, int expected) throws Exception {
