@@ -1,8 +1,8 @@
 ---
 id: 0399
 title: Ускорить сборку образа и подготовку CI безопасным кэшем
-status: новая
-assignee: —
+status: в работе
+assignee: coder (feature/0399-build-cache)
 source: часть поручения владельца 26.12.2026, задача 0395
 pr: —
 ---
