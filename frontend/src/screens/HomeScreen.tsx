@@ -34,6 +34,7 @@ import { IncomesScreen } from './IncomesScreen';
 import { AuditJournalScreen } from './AuditJournalScreen';
 import { AdminVisitBanner } from '../admin/AdminVisitBanner';
 import { ordersAwaitingReply } from '../sales/sales';
+import type { BasketLine } from '../sales/sales';
 import { unmatchedNames } from '../catalog/partNames';
 import { deadLetters } from '../events/deadLetters';
 import { lockedReasonAny, rightsOf, useCatalogTitles, type Rights } from '../access/rights';
@@ -84,6 +85,9 @@ export function HomeScreen() {
   // «N запчастей — Посмотреть» с карточки машины: номер машины едет на склад
   // тем же приёмом, что номер сделки на продажу, — состоянием оболочки.
   const [donorFilter, setDonorFilter] = useState<string | null>(null);
+  // Оба входа в продажу подбирают одну сделку; уход со вкладки не теряет склад.
+  const [basketLines, setBasketLines] = useState<BasketLine[]>([]);
+  useEffect(() => setBasketLines([]), [company]);
   // Почему это общий хук, а не ref с эффектом на месте, — в ui/useMounted.ts.
   const mounted = useMounted();
 
@@ -280,6 +284,8 @@ export function HomeScreen() {
       {!locked && tab === 'sales' &&
         (connected ? (
           <SellerScreen
+            basketLines={basketLines}
+            onBasketChange={setBasketLines}
             canSell={rights.has('deal.sell')}
             rights={rights}
             company={state.me.companySchema}
@@ -337,6 +343,8 @@ export function HomeScreen() {
 
       {!locked && tab === 'catalog' && (
         <CatalogScreen rights={rights} donorFilter={donorFilter}
+                       basketLines={basketLines} onBasketChange={setBasketLines}
+                       onOpenBasket={() => setTab('sales')}
                        onDonorFilterUsed={() => setDonorFilter(null)} />
       )}
 

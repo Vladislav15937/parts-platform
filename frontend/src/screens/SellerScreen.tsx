@@ -87,6 +87,8 @@ import type { CustomerAccount,
  * ничего не резервирует. Нет связи — продавец видит ошибку, а не мнимый успех.
  */
 interface Props {
+  basketLines?: BasketLine[];
+  onBasketChange?: (lines: BasketLine[]) => void;
   canSell: boolean;
   /** Права вошедшего (задача 0044): правку остатка делает тот, у кого право «Исправлять лицевой счёт». */
   rights: Rights;
@@ -107,6 +109,7 @@ interface Props {
 
 export function SellerScreen({
   canSell, rights, company, memberId, openDealId = null, onDealOpened,
+  basketLines, onBasketChange,
 }: Props) {
   const [query, setQuery] = useState('');
   const [rows, setRows] = useState<StockRow[]>([]);
@@ -132,7 +135,9 @@ export function SellerScreen({
   // Склады берутся целиком, а не из найденного: продавец спрашивает
   // «а на Ткацкой есть?» и тогда, когда там ничего не нашлось.
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
-  const [lines, setLines] = useState<BasketLine[]>([]);
+  const [localLines, setLocalLines] = useState<BasketLine[]>([]);
+  const lines = basketLines ?? localLines;
+  const setLines = onBasketChange ?? setLocalLines;
   const [customer, setCustomer] = useState<Customer | null>(null);
   /**
    * Контрагент розничной продажи — тот, что подставлен в поле клиента,
@@ -216,6 +221,12 @@ export function SellerScreen({
   // находок, и добираться до него прокруткой — то самое, ради чего
   // счётчик и заводили.
   const basket = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    // Вход со склада открывает уже выбранный состав, а не второй поиск.
+    if (basketLines && basketLines.length > 0) {
+      basket.current?.scrollIntoView?.({ block: 'start' });
+    }
+  }, []);
 
   useEffect(() => {
     if (openDealId === null) {
@@ -640,7 +651,11 @@ export function SellerScreen({
     if (room < 1) {
       return;
     }
-    setLines([...lines, { row, quantity: 1, price: row.price ?? '' }]);
+    const existing = lines.find((line) => line.row.partId === row.partId
+      && line.row.warehouseId === row.warehouseId);
+    setLines(existing
+      ? lines.map((line) => line === existing ? { ...line, quantity: line.quantity + 1 } : line)
+      : [...lines, { row, quantity: 1, price: row.price ?? '' }]);
   }
 
   function changePrice(index: number, price: string): void {
