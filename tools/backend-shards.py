@@ -3,7 +3,8 @@
 
 plan --shards N --mode ordinary|shifted --output DIR
 run --plan DIR/plan.json --shard N --output NEW_DIR [--java-prefix JSON]
-verify --plan DIR/plan.json --results RESULT_JSON... [--baseline INVENTORY_JSON]
+run-baseline --plan DIR/plan.json --output NEW_DIR [--java-prefix JSON]
+verify --plan DIR/plan.json --results RESULT_JSON... --baseline-receipt BASELINE_RESULT_JSON
 inventory --reports DIR --output FILE
 --selftest
 
@@ -21,7 +22,14 @@ verify; одного зелёного Maven недостаточно. SHA пла
 
 Веса — измерение CI, а не список тестов: новые классы включаются автоматически.
 Полнота назначения выводится из исходников, фактическое исполнение — из XML,
-эквивалентность методов/пропусков — из полного baseline текущего дерева.
+эквивалентность методов/пропусков — из обязательного отдельного полного
+исполнения текущего дерева (run-baseline) на тех же часах. Его цена — ещё
+один полный Maven/PostgreSQL прогон каждого режима; он может идти параллельно
+группам. Обычный baseline не получает фильтра -Dtest, shifted получает только
+прежние два S3-исключения. Простой inventory JSON не является receipt: нужны
+успешный Maven, полный набор классов, завершение и привязка к плану/SHA.
+Сравнивается мультимножество: @RepeatedTest законно повторяет XML-имя,
+поэтому запрещать все одинаковые имена нельзя. Отсутствие oracle закрывает gate.
 """
 import argparse
 from collections import Counter
@@ -188,11 +196,11 @@ def inventory(directory):
 
 def validate_result(plan, result):
     require(result['version'] == 1 and result['plan_digest'] == digest(plan), 'Результат от другого плана/SHA')
-    require(type(result['shard']) is int and 1 <= result['shard'] <= len(plan['shards']), 'Неверная группа результата')
+    require(type(result['shard']) is int and 0 <= result['shard'] <= len(plan['shards']), 'Неверная группа результата')
     require(result['complete'] is True, 'Группа не завершилась')
     require(result['maven_exit'] == 0, 'Maven завершился с отказом')
     inv = result['inventory']
-    expected = set(plan['shards'][result['shard'] - 1]['classes'])
+    expected = (set(plan['classes']) - set(plan['excluded']) if result['shard'] == 0 else set(plan['shards'][result['shard'] - 1]['classes']))
     actual = {s['classname'].split('$')[0] for s in inv['suites']}
     require(actual == expected, 'Неполный или чужой набор XML: ' + str(sorted(expected ^ actual)))
     require(inv['cases'], 'Нет исполненных тестов')
@@ -202,29 +210,31 @@ def validate_result(plan, result):
 
 def verify(plan, results, baseline=None):
     validate_plan(plan)
+    require(baseline is not None, 'Обязательный полный baseline receipt отсутствует')
+    validate_result(plan, baseline)
+    require(baseline['shard'] == 0 and baseline.get('execution_kind') == 'full-baseline', 'Нужен receipt полного нешардированного исполнения')
     ids = [r['shard'] for r in results]
     require(Counter(ids) == Counter(g['id'] for g in plan['shards']), 'Нет результата группы или группа повторена')
     for result in results:
         validate_result(plan, result)
     cases = sorted(c for r in results for c in r['inventory']['cases'])
-    if baseline is not None:
-        expected = sorted(c for c in baseline['cases'] if c[0].split('$')[0] not in plan['excluded'])
-        require(cases == expected, 'Executed/skipped inventory отличается от полного baseline')
+    expected = sorted(baseline['inventory']['cases'])
+    require(cases == expected, 'Executed/skipped inventory отличается от полного baseline')
     return dict(classes=len(plan['classes']) - len(plan['excluded']), suites=sum(len(r['inventory']['suites']) for r in results),
                 tests=len(cases), skipped=sum(c[2] == 'skipped' for c in cases), mode=plan['mode'], revision=plan['revision'])
 
 
 def run(plan, shard, output, prefix, timeout=1800):
     validate_plan(plan, ROOT)
-    require(1 <= shard <= len(plan['shards']), 'Неизвестная группа')
+    require(0 <= shard <= len(plan['shards']), 'Неизвестная группа')
     require(1 <= timeout <= 1800, 'Таймаут группы должен быть от 1 до 1800 секунд')
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     reports = output / 'reports'
+    selection = (['-Dtest=' + ','.join('!' + n for n in plan['excluded'])] if plan['mode'] == 'shifted' else []) if shard == 0 else ['-Dtest=' + ','.join(plan['shards'][shard - 1]['classes'])]
     command = prefix + [str(ROOT / 'mvnw'), '-o', '-B', '-ntp', 'test',
-                        '-Dtest=' + ','.join(plan['shards'][shard - 1]['classes']),
-                        '-Dbackend.reportsDirectory=' + str(reports)]
-    result = dict(version=1, plan_digest=digest(plan), shard=shard, complete=False, maven_exit=None, inventory=None)
+                        '-Dbackend.reportsDirectory=' + str(reports)] + selection
+    result = dict(execution_kind='full-baseline' if shard == 0 else 'shard', version=1, plan_digest=digest(plan), shard=shard, complete=False, maven_exit=None, inventory=None)
     save(output / 'result.json', result)
     start = time.monotonic()
     try:
@@ -272,16 +282,16 @@ def main():
     p.add_argument('--mode', choices=['ordinary', 'shifted'], required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--revision')
-    p = sub.add_parser('run')
+    p = sub.add_parser('run', aliases=['run-baseline'])
     p.add_argument('--plan', required=True)
-    p.add_argument('--shard', type=int, required=True)
+    p.add_argument('--shard', type=int)
     p.add_argument('--output', required=True)
     p.add_argument('--timeout', type=int, default=1800)
     p.add_argument('--java-prefix', default='[]', help='JSON argv только для Maven; календарь проверяет вызывающий')
     p = sub.add_parser('verify')
     p.add_argument('--plan', required=True)
     p.add_argument('--results', nargs='+', required=True)
-    p.add_argument('--baseline')
+    p.add_argument('--baseline-receipt', required=True)
     p = sub.add_parser('inventory')
     p.add_argument('--reports', required=True)
     p.add_argument('--output', required=True)
@@ -301,13 +311,15 @@ def main():
         elif args.action == 'verify':
             validate_plan(load(args.plan), ROOT)
             validate_revision(load(args.plan))
-            print(json.dumps(verify(load(args.plan), [load(p) for p in args.results], load(args.baseline) if args.baseline else None), ensure_ascii=False))
+            print(json.dumps(verify(load(args.plan), [load(p) for p in args.results], load(args.baseline_receipt)), ensure_ascii=False))
         else:
             prefix = json.loads(args.java_prefix)
             require(isinstance(prefix, list) and all(isinstance(s, str) for s in prefix), 'Префикс должен быть argv')
             plan = load(args.plan)
             validate_revision(plan)
-            run(plan, args.shard, args.output, prefix, args.timeout)
+            require(args.action == 'run-baseline' or args.shard is not None, 'Нужен номер группы')
+            require(args.action != 'run-baseline' or args.shard is None, 'Baseline не принимает номер группы')
+            run(plan, 0 if args.action == 'run-baseline' else args.shard, args.output, prefix, args.timeout)
         return 0
     except (ValueError, KeyError, TypeError, ET.ParseError) as error:
         print('Backend inventory: ' + str(error), file=sys.stderr)

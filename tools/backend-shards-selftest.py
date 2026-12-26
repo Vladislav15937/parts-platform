@@ -77,8 +77,23 @@ def main():
                 cases.append([suite, 'nested()' if '$' in suite else 'first()', 'passed'])
             results.append(dict(version=1, plan_digest=m['digest'](plan), shard=group['id'], complete=True,
                                 maven_exit=0, inventory=dict(suites=suites, cases=cases)))
-        baseline = dict(cases=sorted(c for r in results for c in r['inventory']['cases']))
-        require(m['verify'](plan, results, baseline)['tests'] == 3, 'Живая фикстура не прошла')
+        baseline = dict(version=1,plan_digest=m['digest'](plan),shard=0,execution_kind='full-baseline',complete=True,maven_exit=0,inventory=dict(suites=[v for r in results for v in r['inventory']['suites']], cases=sorted(c for r in results for c in r['inventory']['cases'])))
+        original_verify = m['verify']
+        def verify(p, rows, receipt=baseline):
+            return original_verify(p, rows, receipt)
+        rejected(lambda: original_verify(plan,results), 'отсутствие обязательного receipt')
+        for field,value in [('complete',False),('maven_exit',1),('plan_digest','b'*64),('execution_kind','shard')]:
+            bad_receipt=copy.deepcopy(baseline)
+            bad_receipt[field]=value
+            rejected(lambda: original_verify(plan,results,bad_receipt), 'недоказанный baseline '+field)
+        partial_receipt=copy.deepcopy(baseline)
+        partial_receipt['inventory']['suites'].pop()
+        rejected(lambda: original_verify(plan,results,partial_receipt), 'baseline не покрыл класс')
+        extra_receipt=copy.deepcopy(baseline)
+        extra_receipt['inventory']['suites'].append(dict(classname='example.MissedByDiscoveryTest',tests=1,skipped=0,seconds=0))
+        extra_receipt['inventory']['cases'].append(['example.MissedByDiscoveryTest','realMethod()','passed'])
+        rejected(lambda: original_verify(plan,results,extra_receipt),'default Surefire нашёл новый класс вне source plan')
+        require(verify(plan, results, baseline)['tests'] == 3, 'Живая фикстура не прошла')
         checks += 1
         bad = copy.deepcopy(plan)
         bad['shards'][1]['classes'].append(bad['shards'][0]['classes'][0])
@@ -86,28 +101,28 @@ def main():
         bad = copy.deepcopy(plan)
         bad['shards'][1]['classes'].pop()
         rejected(lambda: m['validate_plan'](bad), 'потеря назначения')
-        rejected(lambda: m['verify'](plan, results[:1]), 'нет результата shard')
-        rejected(lambda: m['verify'](plan, results + results[:1]), 'повтор завершённого shard')
+        rejected(lambda: verify(plan, results[:1]), 'нет результата shard')
+        rejected(lambda: verify(plan, results + results[:1]), 'повтор завершённого shard')
         for field, value, reason in [('complete', False, 'прерванная группа'), ('maven_exit', 1, 'Maven отказал'),
                                      ('plan_digest', 'b' * 64, 'другой SHA/план')]:
             bad = copy.deepcopy(results)
             bad[0][field] = value
-            rejected(lambda: m['verify'](plan, bad), reason)
+            rejected(lambda: verify(plan, bad), reason)
         bad = copy.deepcopy(results)
         bad[0]['inventory']['suites'].pop()
-        rejected(lambda: m['verify'](plan, bad), 'пропавший XML класса')
+        rejected(lambda: verify(plan, bad), 'пропавший XML класса')
         bad = copy.deepcopy(results)
         bad[0]['inventory']['cases'][0][2] = 'failure'
-        rejected(lambda: m['verify'](plan, bad), 'красный JUnit при нулевом Maven')
+        rejected(lambda: verify(plan, bad), 'красный JUnit при нулевом Maven')
         bad = copy.deepcopy(results)
         bad[0]['inventory']['cases'][0][2] = 'skipped'
-        rejected(lambda: m['verify'](plan, bad, baseline), 'тест превратился в пропуск')
+        rejected(lambda: verify(plan, bad, baseline), 'тест превратился в пропуск')
         bad = copy.deepcopy(results)
         bad[0]['inventory']['cases'].append(bad[0]['inventory']['cases'][0])
-        rejected(lambda: m['verify'](plan, bad, baseline), 'дублирование testcase')
+        rejected(lambda: verify(plan, bad, baseline), 'дублирование testcase')
         bad = copy.deepcopy(results)
         bad[1]['inventory']['cases'][0][1] = 'другой метод'
-        rejected(lambda: m['verify'](plan, bad, baseline), 'подмена метода')
+        rejected(lambda: verify(plan, bad, baseline), 'подмена метода')
         fixture(root, 'NewTest', 'class NewTest { @RepeatedTest(3) void repeated() {} }')
         rejected(lambda: m['validate_plan'](plan, root), 'новый класс после plan')
         fixture(root, 'QualifiedTest', 'class QualifiedTest { @org.junit.jupiter.api.Test void fullName() {} }')
@@ -129,6 +144,14 @@ def main():
         checks += 1
         (xml / 'TEST-duplicate.xml').write_bytes((xml / 'TEST-one.xml').read_bytes())
         rejected(lambda: m['inventory'](xml), 'одна suite в двух XML')
+        repeated_results=copy.deepcopy(results)
+        repeated_results[0]['inventory']['cases'].append(repeated_results[0]['inventory']['cases'][0])
+        repeated_receipt=copy.deepcopy(baseline)
+        repeated_receipt['inventory']['cases'].append(repeated_results[0]['inventory']['cases'][0])
+        require(original_verify(plan,repeated_results,repeated_receipt)['tests']==4, 'Законная кратность repeated потеряна')
+        repeated_results[0]['inventory']['cases'].pop(0)
+        rejected(lambda: original_verify(plan,repeated_results,repeated_receipt), 'потеря одного одинаково названного repeated/parameterized case')
+        checks+=1
         # Проверяем точку вызова CLI: ненулевой исход не теряется в main.
         plan_path = root / 'plan.json'
         cli_plan = m['make_plan'](ROOT, 2, 'ordinary', m['current_revision'](), {})
@@ -153,7 +176,25 @@ def main():
             p = root / ('result-' + str(i) + '.json')
             m['save'](p, result)
             paths.append(str(p))
-        command = [sys.executable, str(TOOL), 'verify', '--plan', str(plan_path), '--results']
+        receipt_path = root / 'baseline-receipt.json'
+        cli_baseline = dict(version=1,plan_digest=m['digest'](cli_plan),shard=0,execution_kind='full-baseline',complete=True,maven_exit=0,inventory=dict(suites=[v for r in cli_results for v in r['inventory']['suites']],cases=[v for r in cli_results for v in r['inventory']['cases']]))
+        m['save'](receipt_path,cli_baseline)
+        command = [sys.executable, str(TOOL), 'verify', '--plan', str(plan_path), '--baseline-receipt', str(receipt_path), '--results']
+        for mutation in ('loss','duplicate','rename','skip'):
+            broken=copy.deepcopy(cli_results)
+            cases=broken[0]['inventory']['cases']
+            if mutation=='loss': cases.pop(0)
+            elif mutation=='duplicate': cases.append(cases[0])
+            elif mutation=='rename': cases[0][1]='changed()'
+            else: cases[0][2]='skipped'
+            bad_path=root/('broken-'+mutation+'.json')
+            m['save'](bad_path,broken[0])
+            red_inventory=subprocess.run(command+[str(bad_path)]+paths[1:],capture_output=True,text=True)
+            require(red_inventory.returncode==1 and 'Executed/skipped' in red_inventory.stderr, 'CLI принял '+mutation)
+            checks+=1
+        no_receipt=subprocess.run([sys.executable,str(TOOL),'verify','--plan',str(plan_path),'--results']+paths,capture_output=True,text=True)
+        require(no_receipt.returncode==2 and '--baseline-receipt' in no_receipt.stderr,'CLI имеет путь без обязательного oracle')
+        checks+=1
         green = subprocess.run(command + paths, capture_output=True, text=True)
         require(green.returncode == 0, 'CLI живой фикстуры: ' + green.stderr)
         red = subprocess.run(command + paths[:1], capture_output=True, text=True)
@@ -161,6 +202,20 @@ def main():
         unknown = subprocess.run(command + [str(root / 'missing.json')], capture_output=True, text=True)
         require(unknown.returncode == 2 and 'НЕ ПРОВЕРЕН' in unknown.stderr, 'Нет файла превратилось в зелёный')
         checks += 3
+        for mode,baseline_plan in [('ordinary',cli_plan),('shifted',m['make_plan'](ROOT,2,'shifted',m['current_revision'](),{}))]:
+            mode_plan_path=root/(mode+'-baseline-plan.json')
+            m['save'](mode_plan_path,baseline_plan)
+            argv_path=root/(mode+'-argv.json')
+            capture='import json,sys;json.dump(sys.argv[1:],open('+repr(str(argv_path))+',"w"));sys.exit(1)'
+            baseline_attempt=subprocess.run([sys.executable,str(TOOL),'run-baseline','--plan',str(mode_plan_path),
+                '--output',str(root/(mode+'-baseline-run')),'--java-prefix',json.dumps([sys.executable,'-c',capture])],capture_output=True,text=True)
+            require(baseline_attempt.returncode==2,'Отказавший baseline стал зелёным')
+            argv=json.loads(argv_path.read_text())
+            require(argv[0]==str(ROOT/'mvnw') and argv[1:5]==['-o','-B','-ntp','test'],'Baseline не вызывает обычный Maven test')
+            selectors=[a for a in argv if a.startswith('-Dtest=')]
+            expected_selectors=[] if mode=='ordinary' else ['-Dtest='+','.join('!'+n for n in m['S3_EXCLUSIONS'])]
+            require(selectors==expected_selectors,'Baseline использует shard selector вместо default Surefire')
+            checks+=1
         output = root / 'not-executed'
         failed = subprocess.run([sys.executable, str(TOOL), 'run', '--plan', str(plan_path),
             '--shard', '1', '--output', str(output), '--java-prefix', '["/usr/bin/false"]'], capture_output=True, text=True)
