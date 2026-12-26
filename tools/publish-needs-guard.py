@@ -70,6 +70,59 @@ def needs_of(job):
     return [str(x) for x in raw]
 
 
+def graph_problems(workflow):
+    """Имена needs дополняются договором исполнений: матрица сама себя не доказывает."""
+    jobs = (workflow or {}).get('jobs') or {}
+    errors = []
+    matrices = {'clock-selfchecks': {'group':[1,2,3,4]},
+                'backend-shards': {'mode':['ordinary','shifted'], 'shard':[1,2,3]}}
+    for key, matrix in matrices.items():
+        strategy = jobs.get(key, {}).get('strategy', {})
+        if strategy.get('matrix') != matrix or strategy.get('fail-fast') is not False:
+            errors.append(key + ': изменена полная матрица или отменяются соседние группы')
+    for key, job in jobs.items():
+        if job.get('continue-on-error') or any(s.get('continue-on-error') for s in job.get('steps', [])):
+            errors.append(key + ': отказ нельзя игнорировать')
+    required = {
+        'ci-plan': ['python3 tools/clock-shards.py plan --groups 4',
+                    'python3 tools/backend-shards.py plan --shards 3 --mode ordinary',
+                    'python3 tools/backend-shards.py plan --shards 3 --mode shifted'],
+        'clock-frontend': ['./tools/clock-shift-run.sh --days 31 --component frontend'],
+        'clock-selfchecks': ['./tools/clock-shift-run.sh --days 31 --component selfchecks --plan .scratch/ci-plans/clock.json --group ${{ matrix.group }} --output .scratch/clock-${{ matrix.group }}'],
+        'clock-shift': ['python3 tools/clock-shards.py verify --plan .scratch/ci-plans/clock.json --results .scratch/clock-results/*/result.json'],
+        'backend-shards': ['python3 tools/backend-shards.py run --plan .scratch/ci-plans/ordinary/plan.json --shard ${{ matrix.shard }}',
+                           './tools/clock-shift-run.sh --days 31 --component backend --backend-plan .scratch/ci-plans/shifted/plan.json --backend-shard ${{ matrix.shard }}',
+                           './mvnw -B -ntp test -Dtest=OemNumbersTest'],
+        'backend': ['python3 tools/backend-shards.py verify --plan .scratch/ci-plans/ordinary/plan.json --results .scratch/backend-results/ci-backend-ordinary-*/result.json',
+                    'python3 tools/backend-shards.py verify --plan .scratch/ci-plans/shifted/plan.json --results .scratch/backend-results/ci-backend-shifted-*/result.json'],
+        'deployment': ["python3 tools/ci-image.py save '${{ github.sha }}' /tmp/partsflow-image.tar"],
+        'publish': ["python3 tools/ci-image.py load '${{ github.sha }}' /tmp/partsflow-image.tar"],
+    }
+    for key, commands in required.items():
+        text = '\n'.join(s.get('run','') for s in jobs.get(key, {}).get('steps', [])
+                         if key in {'deployment','publish'} or not s.get('if'))
+        for command in commands:
+            if command not in text:
+                errors.append(key + ': потерян обязательный запуск ' + command)
+    publication = jobs.get('publish', {})
+    if publication.get('if') != "github.event_name == 'push' && needs.status-ci.outputs.mode != 'status'":
+        errors.append('publish: условие обходит успешное завершение всех needs')
+    if any('docker build' in s.get('run','') for s in publication.get('steps', [])):
+        errors.append('publish: запрещена пересборка проверенного образа')
+    builds = [s for job in jobs.values() for s in job.get('steps', []) if s.get('uses') == './.github/actions/build-image']
+    if len(builds) != 1 or builds[0].get('with') != {'sha':'${{ github.sha }}'}:
+        errors.append('deployment: нужен один образ с SHA проверяемого дерева')
+    uploads = [s for s in jobs.get('deployment', {}).get('steps', [])
+               if s.get('with',{}).get('name') == 'app-image']
+    if len(uploads) != 1 or set(uploads[0].get('with',{}).get('path','').split()) != {'/tmp/partsflow-image.tar','/tmp/partsflow-image.tar.json'}:
+        errors.append('deployment: передать и образ, и receipt')
+    # YAML 1.1 превращает ключ on в True; оба написания должны означать оба события.
+    events = workflow.get('on', workflow.get(True, {}))
+    if not isinstance(events, dict) or not {'push','pull_request'} <= set(events):
+        errors.append('events: нужны проверки головы push и merge-дерева PR')
+    return errors
+
+
 def check(workflow, exempt=None):
     """Список нарушений. Пусто — правило держится."""
     exempt = EXEMPT if exempt is None else exempt
@@ -103,7 +156,7 @@ def check(workflow, exempt=None):
                 f"«{job_id}» названа в EXEMPT, а задачи с таким именем "
                 f"в файле нет — снимите устаревшее исключение.")
 
-    return problems
+    return problems + graph_problems(workflow)
 
 
 # ────────────────────────────── самопроверка ──────────────────────────────
@@ -189,6 +242,32 @@ def selftest(path=CI):
     del forged["jobs"][PUBLISH]
     if not check(forged):
         failures.append(f"файл без «{PUBLISH}»: сторож промолчал")
+
+    # Возвраты дефектов графа: не только потерянное имя зависимости.
+    import copy
+    for key, value in (('clock-selfchecks', {'group':[1,2,3]}),
+                       ('backend-shards', {'mode':['ordinary'], 'shard':[1,2,3]})):
+        forged = copy.deepcopy(real)
+        forged['jobs'][key]['strategy']['matrix'] = value
+        if not graph_problems(forged):
+            failures.append('потерянная группа принята: ' + key)
+    for key in ('clock-shift','backend'):
+        forged = copy.deepcopy(real)
+        forged['jobs'][key]['steps'] = []
+        if not graph_problems(forged):
+            failures.append('потерян verifier: ' + key)
+    forged = copy.deepcopy(real)
+    forged['jobs']['publish']['if'] = 'always()'
+    if not graph_problems(forged):
+        failures.append('обход красного needs принят')
+    forged = copy.deepcopy(real)
+    forged['jobs']['publish']['steps'].append({'run':'docker build .'})
+    if not graph_problems(forged):
+        failures.append('пересборка publication принята')
+    forged = copy.deepcopy(real)
+    forged.pop('on', None); forged.pop(True, None)
+    if not graph_problems(forged):
+        failures.append('потеря одного проверяемого дерева принята')
 
     return failures
 

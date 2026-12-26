@@ -16,11 +16,12 @@ import subprocess
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).with_name('clock-shift-run.sh')
+SUPPORT = Path(__file__).resolve().parent
+SCRIPT = SUPPORT / 'clock-shift-run.sh'
 
 
 class ClockRun(unittest.TestCase):
-    def run_clock(self, mode='budget', other_check=False):
+    def run_clock(self, mode='budget', other_check=False, component=None, grouped=False, backend=False):
         with tempfile.TemporaryDirectory(prefix='parts-clock-test-') as tmp:
             root = Path(tmp)
 
@@ -37,9 +38,9 @@ class ClockRun(unittest.TestCase):
             executable('frontend/node_modules/.bin/vitest', '#!/bin/sh\necho "Tests 1 passed"\n')
             executable('bin/node', '#!/bin/sh\nexit 0\n')
             executable('mvnw', '#!/bin/sh\necho "BUILD SUCCESS"\n')
-            executable('bin/java', '#!/bin/sh\necho java-real\n')
+            executable('bin/java', '#!/bin/sh\necho 1000\n')
             executable('bin/faketime', '#!/bin/sh\nshift 2\n'
-                       'if [ "$1" = java ]; then echo java-shifted; else exec "$@"; fi\n')
+                       'if [ "$1" = java ]; then if [ "$CLOCK_TEST_MODE" = wrong_calendar ]; then echo 1001; else echo 1031; fi; else exec "$@"; fi\n')
             executable('bin/timeout', '''#!/usr/bin/env python3
 import json, os, subprocess, sys
 shifted = int(subprocess.check_output(['date', '+%s'])) - int(subprocess.check_output(['/bin/date', '+%s'])) > 86400
@@ -64,10 +65,33 @@ os.execv(sys.argv[2], sys.argv[2:])
             log = root / 'calls.jsonl'
             env = dict(os.environ, PATH=str(root / 'bin') + os.pathsep + os.environ['PATH'],
                        CLOCK_TEST_LOG=str(log), CLOCK_TEST_MODE=mode)
-            result = subprocess.run(['bash', 'tools/clock-shift-run.sh', '--java'], cwd=str(root),
+            command = ['bash', 'tools/clock-shift-run.sh', '--java']
+            if component:
+                command += ['--component', component]
+            if backend:
+                (root / 'plan.json').write_text(json.dumps({'mode':'shifted', 'excluded':{'PhotoServiceTest':'MinIO real clock'}}))
+                (root / 'tools/backend-shards.py').write_text("import sys\nprint('backend-ran',sys.argv)\n")
+                command += ['--backend-plan','plan.json','--backend-shard','1','--output','backend-results']
+            if grouped:
+                import shutil
+                for name in ('clock-shards.py','clock-selfcheck-timings.json'):
+                    shutil.copyfile(SUPPORT / name, root / 'tools' / name)
+                for git_args in (['init','-q'], ['add','.'],
+                                 ['-c','user.name=Selftest','-c','user.email=selftest@example.invalid','commit','-qm','fixture']):
+                    subprocess.run(['git']+git_args, cwd=root, check=True, stdout=subprocess.DEVNULL)
+                subprocess.run(['python3','tools/clock-shards.py','plan','--groups','1','--output','plan.json'],
+                               cwd=root, check=True, stdout=subprocess.DEVNULL)
+                command += ['--plan','plan.json','--group','1','--output','results']
+            result = subprocess.run(command, cwd=str(root),
                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     text=True, timeout=20)
-            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+            if grouped:
+                self.assertTrue((root / 'results/result.json').is_file(), result.stdout)
+                saved = json.loads((root / 'results/result.json').read_text())
+                self.assertEqual(saved['complete'], True)
+                self.assertEqual(saved['exit'], result.returncode)
+                self.assertEqual([r['file'] for r in saved['rows']], ['ops/deploy.sh'])
             return result, calls
 
     def test_heavy_check_has_equal_measured_budget_and_still_runs_twice(self):
@@ -98,6 +122,29 @@ os.execv(sys.argv[2], sys.argv[2:])
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertIn('НЕ ПРОВЕРЕНО: ops/deploy.sh', result.stdout)
                 self.assertIn('fixture command interrupted', result.stdout)
+
+    def test_separate_components_do_not_launch_other_components(self):
+        result, calls = self.run_clock(component='frontend')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(calls, [])
+        self.assertNotIn('Бэкенд', result.stdout)
+        result, calls = self.run_clock(component='selfchecks', grouped=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn('Бэкенд', result.stdout)
+        self.assertNotIn('Фронтенд:', result.stdout)
+
+    def test_backend_component_checks_exact_calendar_before_shard(self):
+        result, calls = self.run_clock(component='backend', backend=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('backend-ran', result.stdout)
+        self.assertIn('PhotoServiceTest', result.stdout)
+        self.assertIn('--java-prefix', result.stdout)
+        self.assertEqual(calls, [])
+        result, _ = self.run_clock(mode='wrong_calendar', component='backend', backend=True)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertNotIn('backend-ran', result.stdout)
+        self.assertIn('НЕ ПРОВЕРЕНО', result.stdout)
 
     def test_completed_changed_assertion_still_fails(self):
         result, _ = self.run_clock('changed')
