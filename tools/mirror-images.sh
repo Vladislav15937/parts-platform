@@ -769,7 +769,7 @@ PY
 # ради которой он написан. Сети, docker и реестра для этого не нужно.
 selftest() {
     python3 tools/selftest-batch.py check-parent "$0" || return 1
-    local bad=0 out rc tries want good one_arm src arch tag ref
+    local bad=0 batch_status=1 out rc tries want good one_arm src arch tag ref
     echo "Самопроверка tools/mirror-images.sh"
     # Каталог НЕ local: уборка висит на EXIT, а к тому моменту функция уже
     # вернулась — из её области видимости переменную не достать, и `set -u`
@@ -1403,12 +1403,21 @@ PY
         batch_pid=$!
         wait "$batch_pid" || bad=1
         batch_pid=""
-        python3 tools/selftest-batch.py verify "$tmp/mutants.jsonl" || bad=1
 
         rm -f "$FAKES"/"$FAKE_PREFIX"*.sh
     fi
 
-    return $bad
+    # Последний код selftest гейтит зелёный итог внешнего диспетчера.
+    # Пропуск всего batch-блока сохраняет начальное красное состояние.
+    if [ "$bad" != 0 ]; then return 1; fi
+    if [ -n "${MIRROR_SELFTEST_CHILD:-}" ]; then
+        batch_status=0
+    else
+        if python3 tools/selftest-batch.py verify "$tmp/mutants.jsonl" 4; then
+            batch_status=0
+        fi
+    fi
+    return "$batch_status"
 }
 
 case "${1:---проверить}" in

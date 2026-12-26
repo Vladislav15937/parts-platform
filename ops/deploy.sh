@@ -2102,9 +2102,8 @@ selftest() {
     # «(верхний-уровень)».
     #
     # Нужен многострочный литерал — отступите его «}» хотя бы одним пробелом.
-    local bad=0 dir plan code
+    local bad=0 batch_status=1 dir plan code
     dir=$(mktemp -d)
-    trap 'rm -rf "$dir"' RETURN
     DEPLOY_SELFTEST_TMP="$dir"
     batch_pid=""
     deploy_selftest_cleanup() {
@@ -2118,7 +2117,7 @@ selftest() {
         rm -rf "$DEPLOY_SELFTEST_TMP"
     }
     trap 'exit 1' TERM INT
-    trap deploy_selftest_cleanup EXIT
+    trap deploy_selftest_cleanup RETURN EXIT
 
     local sha=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
     local copy=parts_green_b1b1b1b1b1b1
@@ -3602,15 +3601,27 @@ EOF
         batch_pid=$!
         wait "$batch_pid" || bad=$((bad + 1))
         batch_pid=""
-        python3 tools/selftest-batch.py verify "$dir/mutants.jsonl" || bad=$((bad + 1))
     fi
 
     if [ "$bad" != 0 ]; then
         red "Самопроверка не прошла: $bad"
         return 1
     fi
-    green "Самопроверка пройдена"
-    return 0
+    # Зелёный итог достижим только из подтверждённого runtime-результата.
+    # Начальное состояние остаётся красным и при пропуске всего batch-блока.
+    if [ -n "${DEPLOY_SELFTEST_FAKE:-}" ]; then
+        batch_status=0
+    else
+        if python3 tools/selftest-batch.py verify "$dir/mutants.jsonl" 21; then
+            batch_status=0
+        fi
+    fi
+    if [ "$batch_status" = 0 ]; then
+        green "Самопроверка пройдена"
+    else
+        red "ПОЛНЫЙ ПАКЕТ: итог не подтверждён"
+    fi
+    return "$batch_status"
 }
 
 if [ -n "${selftest_requested:-}" ]; then
