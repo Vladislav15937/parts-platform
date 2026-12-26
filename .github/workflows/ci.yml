@@ -756,6 +756,71 @@ jobs:
       - name: Что лежит в зеркале
         run: ./tools/mirror-images.sh --проверить
 
+  # Временный контрольный граф: full baseline — независимый oracle для shards.
+  # Цена ~77 Spring-контекстов вместо33/режим; эффективность permanent CI не принята.
+  backend-baseline:
+    name: Полный контрольный бэкенд — ${{ matrix.mode }}
+    needs: [status-ci, mirror, ci-plan]
+    if: needs.status-ci.outputs.mode != 'status'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      # Красная группа не отменяет остальные: полноту проверяет агрегатор.
+      fail-fast: false
+      matrix:
+        mode: [ordinary, shifted]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+          cache: maven
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-plans
+          path: .scratch/ci-plans
+      - name: Маркерные свойства в тестах
+        run: |
+          FOUND=$(grep -rn 'properties = "app\.[a-z-]*test' src/test/java || true)
+          if [ -n "$FOUND" ]; then
+            echo "$FOUND"
+            echo "Маркерное свойство поднимает лишний контекст Spring. Нужна настоящая настройка или @Import."
+            exit 1
+          fi
+      - name: Прогреть maven и JUnit provider настоящими часами
+        run: |
+          ./mvnw -B -ntp -DskipTests=true test-compile
+          ./mvnw -B -ntp test -Dtest=OemNumbersTest
+      - name: Контейнеры настоящими часами
+        run: docker compose -f ops/images.yml pull postgres minio
+      - name: faketime для JVM Linux
+        if: matrix.mode == 'shifted'
+        run: sudo apt-get update && sudo apt-get install -y faketime
+      - name: Независимый полный Maven, JVM и PostgreSQL
+        run: |
+          if [ '${{ matrix.mode }}' = shifted ]; then
+            ./tools/clock-shift-run.sh --days 31 --component backend --backend-plan .scratch/ci-plans/shifted/plan.json --backend-shard 0 --output .scratch/full-${{ matrix.mode }}
+          else
+            python3 tools/backend-shards.py run-baseline --plan .scratch/ci-plans/ordinary/plan.json --output .scratch/full-${{ matrix.mode }}
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-full-${{ matrix.mode }}
+          path: .scratch/full-${{ matrix.mode }}/
+          retention-days: 1
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Отчёты упавших тестов
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-full-${{ matrix.mode }}
+          path: .scratch/full-${{ matrix.mode }}/
+          retention-days: 7
+          include-hidden-files: true
+
   backend-shards:
     name: Бэкенд — ${{ matrix.mode }} ${{ matrix.shard }}
     needs: [status-ci, mirror, ci-plan]
@@ -822,7 +887,7 @@ jobs:
 
   backend:
     name: Бэкенд
-    needs: [status-ci, ci-plan, backend-shards]
+    needs: [status-ci, ci-plan, backend-baseline, backend-shards]
     if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -836,12 +901,16 @@ jobs:
         with:
           pattern: ci-backend-*
           path: .scratch/backend-results
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci-full-*
+          path: .scratch/full-results
       - name: Точная полнота обычных и сдвинутых групп
         run: |
-          python3 tools/backend-shards.py verify --plan .scratch/ci-plans/ordinary/plan.json --results .scratch/backend-results/ci-backend-ordinary-*/result.json
-          python3 tools/backend-shards.py verify --plan .scratch/ci-plans/shifted/plan.json --results .scratch/backend-results/ci-backend-shifted-*/result.json
+          python3 tools/backend-shards.py verify --plan .scratch/ci-plans/ordinary/plan.json --results .scratch/backend-results/ci-backend-ordinary-*/result.json --baseline-receipt .scratch/full-results/ci-full-ordinary/result.json
+          python3 tools/backend-shards.py verify --plan .scratch/ci-plans/shifted/plan.json --results .scratch/backend-results/ci-backend-shifted-*/result.json --baseline-receipt .scratch/full-results/ci-full-shifted/result.json
           # Фактические JUnit cases/исходы и elapsed доступны для аудита после cleanup.
-          cat .scratch/backend-results/*/result.json
+          cat .scratch/full-results/*/result.json .scratch/backend-results/*/result.json
 
   frontend:
     name: Фронтенд
@@ -1268,6 +1337,7 @@ jobs:
       - clock-frontend
       - clock-selfchecks
       - clock-shift
+      - backend-baseline
       - backend-shards
       - worktrees
       - recovery-point
@@ -1396,7 +1466,7 @@ jobs:
     #
     # В `needs` у публикации этой задачи нет и быть не должно — причина
     # записана в EXEMPT сторожа tools/publish-needs-guard.py.
-    needs: [status-ci, deployment, publish, ci-plan, clock-selfchecks, clock-shift, backend-shards, backend]
+    needs: [status-ci, deployment, publish, ci-plan, clock-selfchecks, clock-shift, backend-baseline, backend-shards, backend]
     if: always() && needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5

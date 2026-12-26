@@ -21,7 +21,7 @@ SCRIPT = SUPPORT / 'clock-shift-run.sh'
 
 
 class ClockRun(unittest.TestCase):
-    def run_clock(self, mode='budget', other_check=False, component=None, grouped=False, backend=False, loss_check=False):
+    def run_clock(self, mode='budget', other_check=False, component=None, grouped=False, backend=False, loss_check=False, backend_shard=1):
         with tempfile.TemporaryDirectory(prefix='parts-clock-test-') as tmp:
             root = Path(tmp)
 
@@ -73,7 +73,7 @@ os.execv(sys.argv[2], sys.argv[2:])
             if backend:
                 (root / 'plan.json').write_text(json.dumps({'mode':'shifted', 'excluded':{'PhotoServiceTest':'MinIO real clock'}}))
                 (root / 'tools/backend-shards.py').write_text("import sys\nprint('backend-ran',sys.argv)\n")
-                command += ['--backend-plan','plan.json','--backend-shard','1','--output','backend-results']
+                command += ['--backend-plan','plan.json','--backend-shard',str(backend_shard),'--output','backend-results']
             if grouped:
                 import shutil
                 for name in ('clock-shards.py','clock-selfcheck-timings.json'):
@@ -156,6 +156,13 @@ os.execv(sys.argv[2], sys.argv[2:])
         self.assertEqual(result.returncode, 2, result.stdout)
         self.assertNotIn('backend-ran', result.stdout)
         self.assertIn('НЕ ПРОВЕРЕНО', result.stdout)
+
+    def test_shifted_full_baseline_uses_same_checked_calendar_and_shard_zero(self):
+        result, calls = self.run_clock(component='backend', backend=True, backend_shard=0)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("'--shard', '0'", result.stdout)
+        self.assertIn('backend-ran', result.stdout)
+        self.assertEqual(calls, [])
 
     def test_completed_changed_assertion_still_fails(self):
         result, _ = self.run_clock('changed')
