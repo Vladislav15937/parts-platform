@@ -63,10 +63,14 @@ class IncomeEditorTest extends PostgresTestBase {
 
     @Test
     void otherEditorCanReadButCannotAddPostOrCancelEvenWithoutAToken() throws Exception {
-        assertThat(pulse(first, "tab-a").path("editable").asBoolean()).isTrue();
+        JsonNode mine = pulse(first, "tab-a");
+        assertThat(mine.path("editable").asBoolean()).isTrue();
+        long number = jdbc.queryForObject("SELECT number FROM " + TENANT + ".tenant_member WHERE login = 'first'", Long.class);
+        String signature = "Сотрудник А (first, ID " + number + ")";
+        assertThat(mine.path("owner").asText()).isEqualTo(signature);
         JsonNode occupied = pulse(second, "tab-b");
         assertThat(occupied.path("editable").asBoolean()).isFalse();
-        assertThat(occupied.path("owner").asText()).isEqualTo("Сотрудник А");
+        assertThat(occupied.path("owner").asText()).isEqualTo(signature);
         assertThat(occupied.path("device").asText()).isEqualTo("Chrome · Linux");
         assertThat(occupied.has("token")).isFalse();
         assertThat(occupied.toString()).doesNotContain("phone", "address", "memberId", "tab-a");
@@ -76,7 +80,7 @@ class IncomeEditorTest extends PostgresTestBase {
         mvc.perform(get(path("")).session(second)).andExpect(status().isOk());
         for (String action : new String[]{"items", "post", "cancel", "unpost"}) {
             JsonNode refused = send(path("/" + action), action.equals("items") ? item() : "{}", second, 409);
-            assertThat(refused.path("message").asText()).contains("Документ в работе у пользователя Сотрудник А", "Редактирование недоступно");
+            assertThat(refused.path("message").asText()).contains("Документ в работе у пользователя " + signature, "Редактирование недоступно");
         }
         send(path("/items?editorToken=tab-b"), "{\"partId\":" + part + ",\"quantity\":1}", second, 201);
         // Тот же сотрудник в другой вкладке тоже не обходит замок.

@@ -8,7 +8,7 @@ const reference: Reference = { loadedAt: new Date().toISOString(), warehouses: [
 const doc = { id: 41, number: 9001, status: 'DRAFT', deleted: false, createdAt: new Date().toISOString(), completedAt: null,
   supplyId: null, supply: null, warehouseId: 3, warehouse: 'Основной склад', note: null, amount: 0,
   lines: [{ partId: 1, number: 321, publicCode: 'old', title: 'Фара для проверки чтения', condition: 'USED', qty: 1, cost: 0 }],
-  history: [{ at: new Date().toISOString(), author: 'Сотрудник А', text: 'Создано поступление', partId: null, partTitle: null }] };
+  history: [{ at: new Date().toISOString(), author: 'Сотрудник А (first, ID 17)', text: 'Создано поступление', partId: null, partTitle: null }] };
 function json(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }
@@ -28,12 +28,12 @@ it('чужой замок сохраняет чтение, гасит все п�
   vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/editor/release')) return json(null);
-    if (url.endsWith('/editor')) return json({ editable: released, owner: released ? 'Сотрудник Б' : 'Сотрудник А', device: 'Chrome · Linux' });
+    if (url.endsWith('/editor')) return json({ editable: released, owner: released ? 'Сотрудник Б (second, ID 23)' : 'Сотрудник А (first, ID 17)', device: 'Chrome · Linux' });
     if (init?.method === 'POST') writes.push(url);
     return ordinary(url);
   }));
   await open();
-  expect(screen.getByText('Документ в работе у пользователя Сотрудник А', { exact: false })).toBeTruthy();
+  expect(screen.getByText('Документ в работе у пользователя Сотрудник А (first, ID 17)', { exact: false })).toBeTruthy();
   expect(screen.getByText('Редактирование недоступно.', { exact: false })).toBeTruthy();
   expect(screen.getByLabelText('Устройство: Chrome · Linux').title).toBe('Chrome · Linux');
   expect(screen.getByText('Фара для проверки чтения')).toBeTruthy();
@@ -60,7 +60,7 @@ it('потеря пульса закрывает правку и показыв�
     if (url.endsWith('/editor/release')) return json(null);
     if (url.endsWith('/editor')) {
       if (fail) throw new Error('offline');
-      return json({ editable: true, owner: 'Сотрудник А', device: 'Chrome · Linux' });
+      return json({ editable: true, owner: 'Сотрудник А (first, ID 17)', device: 'Chrome · Linux' });
     }
     return ordinary(url);
   }));
@@ -86,6 +86,6 @@ it('уход посреди захвата ждёт ответа и снимае
   expect(finish).toBeDefined();
   cleanup();
   const before = calls.length;
-  await act(async () => { finish!(json({ editable: true, owner: 'Сотрудник А', device: 'Chrome · Linux' })); });
+  await act(async () => { finish!(json({ editable: true, owner: 'Сотрудник А (first, ID 17)', device: 'Chrome · Linux' })); });
   expect(calls.slice(before)).toEqual(['/api/intake/incomes/41/editor/release']);
 });

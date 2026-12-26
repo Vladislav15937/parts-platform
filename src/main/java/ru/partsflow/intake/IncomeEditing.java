@@ -6,6 +6,7 @@ import org.springframework.transaction.annotation.Transactional;
 import ru.partsflow.inventory.StockDocumentService;
 import ru.partsflow.inventory.StockDocumentHistory;
 import ru.partsflow.platform.security.CurrentUser;
+import ru.partsflow.platform.security.MemberSignature;
 import ru.partsflow.shared.NotFound;
 
 import java.util.Objects;
@@ -46,7 +47,8 @@ public class IncomeEditing {
                     UPDATE stock_document SET editor_member_id = ?, editor_token = ?,
                            editor_device = ?, editor_expires_at = clock_timestamp() + interval '60 seconds'
                      WHERE id = ?""", CurrentUser.memberId(), token, shownDevice, id);
-            return new Lease(true, CurrentUser.require().displayName(), shownDevice);
+            return new Lease(true, jdbc.queryForObject("SELECT " + MemberSignature.sql("m")
+                    + " FROM tenant_member m WHERE m.id = ?", String.class, CurrentUser.memberId()), shownDevice);
         }
         return new Lease(false, state.name(), state.device());
     }
@@ -159,19 +161,19 @@ public class IncomeEditing {
         var found = jdbc.query("""
                 SELECT d.status, d.editor_member_id, d.editor_token, d.editor_device,
                        COALESCE(d.editor_expires_at > clock_timestamp(), false) AS active,
-                       m.display_name
+                       """ + MemberSignature.sql("m") + " AS owner_name\n" + """
                   FROM stock_document d LEFT JOIN tenant_member m ON m.id = d.editor_member_id
                  WHERE d.id = ? AND d.doc_type = 'INTAKE'""",
                 (rs, i) -> new State("DRAFT".equals(rs.getString("status")),
                         (Long) rs.getObject("editor_member_id"), rs.getString("editor_token"),
-                        rs.getString("editor_device"), rs.getBoolean("active"), rs.getString("display_name")), id);
+                        rs.getString("editor_device"), rs.getBoolean("active"), rs.getString("owner_name")), id);
         if (found.isEmpty()) {
             throw NotFound.INCOME.error(id);
         }
         return found.get(0);
     }
 
-    /** Имя и устройство, без телефона, адреса, внутренних ключей и чужого токена. */
+    /** Подпись сотрудника и устройство, без контактов, внутренних ключей и чужого токена. */
     public record Lease(boolean editable, String owner, String device) { }
 
     private record State(boolean draft, Long memberId, String token, String device,
