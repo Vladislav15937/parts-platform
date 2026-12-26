@@ -12,6 +12,7 @@ import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import ru.partsflow.support.PostgresTestBase;
+import ru.partsflow.platform.security.Permission;
 
 import java.sql.Timestamp;
 
@@ -54,7 +55,13 @@ class PartArchiveTest extends PostgresTestBase {
                 INSERT INTO public.tenant_registry (tenant_id, schema_name, company_name, code)
                 VALUES (4103, ?, 'Архив', ?)""", TENANT, COMPANY);
         owner = member("vladelec4103", "Пётр Владельцев", "OWNER");
-        member("menedzher4103", "Мария Менеджерова", "MANAGER");
+        long manager = member("menedzher4103", "Мария Менеджерова", "MANAGER");
+        for (Permission permission : Permission.values()) {
+            jdbc.update("INSERT INTO " + TENANT + ".member_permission_override"
+                    + " (member_id, permission, granted) VALUES (?, ?, true)"
+                    + " ON CONFLICT (member_id, permission) DO UPDATE SET granted=true",
+                    manager, permission.key());
+        }
         partId = jdbc.queryForObject("INSERT INTO " + TENANT + ".part"
                 + " (category_id, title, price, note, updated_by, updated_at)"
                 + " VALUES (1, 'Фара', 1000, 'заметка', ?, ?) RETURNING id", Long.class, owner, BEFORE);
@@ -64,9 +71,17 @@ class PartArchiveTest extends PostgresTestBase {
 
     @Test
     void onlyOwnerArchivesAndRestoreNeedsConfirmation() throws Exception {
-        mvc.perform(put("/api/parts/" + partId + "/archive").with(csrf()).session(login("menedzher4103"))
+        var employee = login("menedzher4103");
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/auth/me").session(employee))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.owner").value(false))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.permissions.length()")
+                        .value(Permission.values().length));
+        mvc.perform(put("/api/parts/" + partId + "/archive").with(csrf()).session(employee)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"archived\":true}"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.containsString("владелец разборки")));
         var session = login("vladelec4103");
         archive(session, "{\"archived\":true}", 204);
         assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?", Boolean.class, partId)).isTrue();
