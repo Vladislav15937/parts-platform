@@ -44,6 +44,7 @@ import { CatalogLabelDialog } from './CatalogLabelDialog';
 import { LabelSheet } from '../labels/LabelSheet';
 import { LABEL_SIZE_NOTE, type Label } from '../labels/labels';
 import { plural } from '../ui/plural';
+import { basketTotal, roomFor, type BasketLine, type StockRow } from '../sales/sales';
 
 /**
  * Витрина склада: таблица товаров, как её видит владелец.
@@ -78,8 +79,13 @@ function columnTitle(key: string): string {
   return COLUMNS.find((c) => c.key === key)?.title ?? key;
 }
 
-export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed }: {
+export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed,
+  basketLines, onBasketChange, onOpenBasket,
+}: {
   rights: Rights;
+  basketLines?: BasketLine[];
+  onBasketChange?: (lines: BasketLine[]) => void;
+  onOpenBasket?: () => void;
   /**
    * Открыт с карточки машины («N запчастей — Посмотреть», задача 0364):
    * склад с отбором по её номеру поверх запомненной настройки.
@@ -87,6 +93,10 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed }:
   donorFilter?: string | null;
   onDonorFilterUsed?: () => void;
 }) {
+  const [selling, setSelling] = useState(false);
+  const [localLines, setLocalLines] = useState<BasketLine[]>([]);
+  const lines = basketLines ?? localLines;
+  const setLines = onBasketChange ?? setLocalLines;
   const [page, setPage] = useState<CatalogPage | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -350,6 +360,23 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed }:
         </span>
       </h2>
 
+      <div className="seller-head">
+        <div className="tabs">
+          <button type="button" className={selling ? 'tab tab--active' : 'tab'}
+            onClick={() => { setSelling(true); setSelecting(false); }}>Продажа</button>
+          <button type="button" className={!selling ? 'tab tab--active' : 'tab'}
+            onClick={() => setSelling(false)}>Редактирование</button>
+        </div>
+        <button type="button" className="button--ghost" disabled={lines.length === 0}
+          onClick={onOpenBasket}>
+          {lines.length === 0 ? 'Список пуст'
+            : `В сделку: ${count(lines.length)} ${plural(lines.length, 'позиция', 'позиции', 'позиций')} · ${count(basketTotal(lines, []))} ₽`}
+        </button>
+      </div>
+      {selling && !rights.has('deal.sell') && (
+        <LockedAction permission="deal.sell" label="в сделку" />
+      )}
+
       {error && <p className="note note--error">{error}</p>}
       {notice && <p className="note">{notice}</p>}
 
@@ -487,49 +514,51 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed }:
         <button type="button" className="button--ghost" onClick={() => setSettings(!settings)}>
           Настроить таблицу
         </button>
-        {rights.has('part.edit') ? (
-          <button
-            type="button"
-            className="button--ghost"
-            onClick={() => {
-              setSelecting(!selecting);
-              setChosen([]);
-              setWhole(false);
-              setEditing(false);
-              setMovingBulk(false);
-            }}
-          >
-            {selecting ? 'Выйти из правки' : 'Правка списком'}
-          </button>
-        ) : !rights.has('stock.move') && !canLabel && (
-          <LockedAction permission="part.edit" label="Правка списком" />
-        )}
-        {rights.has('part.edit') ? (
-          <button type="button" className="button--ghost" onClick={() => setFitList(!fitList)}>
-            {fitList ? 'Скрыть применимость' : 'Применимость подробно'}
-          </button>
-        ) : (
-          <LockedAction permission="part.edit" label="Применимость подробно" />
-        )}
-        {fitList && <ApplicabilityList canEdit={rights.has('part.edit')}
-                                       onClose={() => setFitList(false)} />}
-        {/* Без правки карточек, но с перевозкой или печатью этикеток
-            (кладовщик до 0044) — свой вход в тот же режим отметки строк:
-            деталь у него в руках. */}
-        {!rights.has('part.edit') && (rights.has('stock.move') || canLabel) && (
-          <button
-            type="button"
-            className="button--ghost"
-            onClick={() => {
-              setSelecting(!selecting);
-              setChosen([]);
-              setWhole(false);
-              setMovingBulk(false);
-            }}
-          >
-            {selecting ? 'Отменить' : 'Отметить позиции'}
-          </button>
-        )}
+        {!selling && <>
+          {rights.has('part.edit') ? (
+            <button
+              type="button"
+              className="button--ghost"
+              onClick={() => {
+                setSelecting(!selecting);
+                setChosen([]);
+                setWhole(false);
+                setEditing(false);
+                setMovingBulk(false);
+              }}
+            >
+              {selecting ? 'Выйти из правки' : 'Правка списком'}
+            </button>
+          ) : !rights.has('stock.move') && !canLabel && (
+            <LockedAction permission="part.edit" label="Правка списком" />
+          )}
+          {rights.has('part.edit') ? (
+            <button type="button" className="button--ghost" onClick={() => setFitList(!fitList)}>
+              {fitList ? 'Скрыть применимость' : 'Применимость подробно'}
+            </button>
+          ) : (
+            <LockedAction permission="part.edit" label="Применимость подробно" />
+          )}
+          {fitList && <ApplicabilityList canEdit={rights.has('part.edit')}
+                                         onClose={() => setFitList(false)} />}
+          {/* Без правки карточек, но с перевозкой или печатью этикеток
+              (кладовщик до 0044) — свой вход в тот же режим отметки строк:
+              деталь у него в руках. */}
+          {!rights.has('part.edit') && (rights.has('stock.move') || canLabel) && (
+            <button
+              type="button"
+              className="button--ghost"
+              onClick={() => {
+                setSelecting(!selecting);
+                setChosen([]);
+                setWhole(false);
+                setMovingBulk(false);
+              }}
+            >
+              {selecting ? 'Отменить' : 'Отметить позиции'}
+            </button>
+          )}
+        </>}
         {/* Ссылкой, а не кнопкой с запросом: файл на двенадцать мегабайт
             качает браузер, показывая ход, и вкладка при этом жива.
 
@@ -700,7 +729,7 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed }:
         />
       )}
 
-      {editing && (
+      {!selling && editing && (
         <BulkEditForm
           partIds={chosen}
           whole={whole ? query : undefined}
@@ -716,7 +745,7 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed }:
         />
       )}
 
-      {movingBulk && (
+      {!selling && movingBulk && (
         <BulkMoveForm
           rows={(page?.rows ?? []).filter((r) => chosen.includes(r.id))}
           warehouses={warehouses}
@@ -909,11 +938,56 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed }:
                     </td>
                   ))}
                   {warehouses.map((warehouse) => (
-                    <td key={warehouse.id} className="num">
+                    <td key={warehouse.id} className="num" onClick={(event) => {
+                      if (selling) event.stopPropagation();
+                    }}>
                       {/* Прочерк, а не ноль: «на этом складе её нет»
                           и «есть ноль штук» читаются одинаково, но первое
                           понятнее. */}
                       <StockCount stock={row.stock} reserved={row.reserved} warehouseId={warehouse.id} />
+                      {selling && (() => {
+                        const stockRow: StockRow = {
+                          partId: row.id, number: row.number, publicCode: row.code,
+                          title: row.title, condition: row.condition, primaryOem: row.oem,
+                          price: row.price === null ? null : String(row.price), status: '',
+                          warehouseId: warehouse.id, warehouseName: warehouse.name,
+                          // Витрина не несёт адрес отдельно для каждого склада.
+                          cellCode: null, qty: String(row.stock[String(warehouse.id)] ?? 0),
+                          qtyReserved: String(row.reserved?.[String(warehouse.id)] ?? 0),
+                          qtyAvailable: String(Number(row.stock[String(warehouse.id)] ?? 0)
+                            - Number(row.reserved?.[String(warehouse.id)] ?? 0)),
+                          expected: false, expectedOn: null,
+                        };
+                        const selected = lines.find((line) => line.row.partId === row.id
+                          && line.row.warehouseId === warehouse.id);
+                        const quantity = selected?.quantity ?? 0;
+                        const room = roomFor(stockRow, lines);
+                        const changeQuantity = (delta: number) => {
+                          if (!rights.has('deal.sell') || (delta > 0 && room < 1)
+                            || quantity + delta < 0) return;
+                          setLines(selected
+                            ? lines.flatMap((line) => line !== selected ? [line]
+                              : quantity + delta === 0 ? []
+                                : [{ ...line, quantity: quantity + delta }])
+                            : [...lines, { row: stockRow, quantity: 1, price: stockRow.price ?? '' }]);
+                        };
+                        return (
+                          <div className="stock-picker" aria-label={`${row.title} · ${warehouse.name}`}>
+                            <button type="button" className="button--ghost"
+                              aria-label={`Уменьшить: ${row.number} · ${warehouse.name}`}
+                              disabled={!rights.has('deal.sell') || quantity === 0}
+                              onClick={() => changeQuantity(-1)}>−</button>
+                            <span aria-label="Выбрано">{quantity}</span>
+                            <button type="button" className="button--ghost"
+                              aria-label={`Добавить: ${row.number} · ${warehouse.name}`}
+                              disabled={!rights.has('deal.sell') || room < 1}
+                              onClick={() => changeQuantity(1)}>+</button>
+                            {rights.has('deal.sell') && room < 1 && (
+                              <span className="note">{quantity > 0 ? 'уже в сделке' : 'нет свободных'}</span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                   ))}
                 </tr>

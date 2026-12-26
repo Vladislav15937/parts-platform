@@ -11,8 +11,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import ru.partsflow.inventory.StockDocument;
-import ru.partsflow.inventory.StockDocumentService;
 import ru.partsflow.platform.security.CurrentUser;
 import ru.partsflow.platform.security.Permission;
 
@@ -43,13 +43,13 @@ public class IncomeController {
 
     private final IntakeService intake;
     private final IncomeService incomes;
-    private final StockDocumentService documents;
+    private final IncomeEditing editing;
 
     public IncomeController(IntakeService intake, IncomeService incomes,
-                            StockDocumentService documents) {
+                            IncomeEditing editing) {
         this.intake = intake;
         this.incomes = incomes;
-        this.documents = documents;
+        this.editing = editing;
     }
 
     /** Список по вкладке: drafts, done, cancelled, all — страницей от номера {@code before}. */
@@ -103,10 +103,10 @@ public class IncomeController {
     @PostMapping("/{id}/items")
     @PreAuthorize(RECEIVES)
     public ResponseEntity<IncomeService.Income> addItem(@PathVariable Long id,
+                                                        @RequestParam(required = false) String editorToken,
                                                         @Valid @RequestBody ItemRequest request) {
         try {
-            intake.addToDraft(id, request.toService(), request.donorId(), CurrentUser.memberId(),
-                    request.requestId(), request.overhead());
+            editing.add(id, editorToken, request);
         } catch (org.springframework.dao.DataIntegrityViolationException conflict) {
             if (intake.draftLineAfterConflict(id, request.requestId()) == null) {
                 throw conflict;
@@ -118,29 +118,46 @@ public class IncomeController {
     /** «Провести документ»: остаток растёт; повтор отдаёт выполненный. */
     @PostMapping("/{id}/post")
     @PreAuthorize(RECEIVES)
-    public IncomeService.Income post(@PathVariable Long id) {
-        documents.requireIntake(id);
-        documents.post(id);
+    public IncomeService.Income post(@PathVariable Long id,
+                                     @RequestParam(required = false) String editorToken) {
+        editing.act(id, editorToken, "post");
         return shown(id);
     }
 
     /** «Отменить проводку»: документ снова черновик, приход снят; проданное — отказ словами. */
     @PostMapping("/{id}/unpost")
     @PreAuthorize(RECEIVES)
-    public IncomeService.Income unpost(@PathVariable Long id) {
-        documents.requireIntake(id);
-        documents.unpost(id);
+    public IncomeService.Income unpost(@PathVariable Long id,
+                                     @RequestParam(required = false) String editorToken) {
+        editing.act(id, editorToken, "unpost");
         return shown(id);
     }
 
     /** «Отменить поступление»: черновик уходит во вкладку «Отменённые». */
     @PostMapping("/{id}/cancel")
     @PreAuthorize(RECEIVES)
-    public IncomeService.Income cancel(@PathVariable Long id) {
-        documents.requireIntake(id);
-        documents.cancel(id);
+    public IncomeService.Income cancel(@PathVariable Long id,
+                                     @RequestParam(required = false) String editorToken) {
+        editing.act(id, editorToken, "cancel");
         return shown(id);
     }
+
+    /** Открытие документа и пульс; занятость — нормальный ответ с режимом чтения. */
+    @PostMapping("/{id}/editor")
+    @PreAuthorize(RECEIVES)
+    public IncomeEditing.Lease pulse(@PathVariable Long id, @RequestBody EditorRequest request) {
+        return editing.pulse(id, request.token(), request.device());
+    }
+
+    /** Закрытие экрана: снять только замок этой вкладки. */
+    @PostMapping("/{id}/editor/release")
+    @PreAuthorize(RECEIVES)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void release(@PathVariable Long id, @RequestBody EditorRequest request) {
+        editing.release(id, request.token());
+    }
+
+    public record EditorRequest(String token, String device) { }
 
     /**
      * @param warehouseId склад оприходования — обязателен, отказ словами

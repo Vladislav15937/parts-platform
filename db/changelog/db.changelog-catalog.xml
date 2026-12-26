@@ -38,4 +38,6 @@
     <include file="catalog/025-service-admin.sql" relativeToChangelogFile="true"/>
     <include file="catalog/026-bazon-applicability.sql" relativeToChangelogFile="true"/>
 
+    <include file="catalog/027-protect-tenant-registry.sql" relativeToChangelogFile="true"/>
+
 </databaseChangeLog>

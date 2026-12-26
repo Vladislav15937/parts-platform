@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ApiError } from '../api/client';
 import type { Reference } from '../reference/reference';
 import {
   INCOME_TABS, addIncomeItem, addSupply, cancelIncome, createIncome, incomeStatusWord,
   loadIncome, loadIncomes, newRequestId, postIncome, unpostIncome,
+  pulseIncomeEditor, releaseIncomeEditor, type IncomeEditor,
   type Income, type IncomeHistoryEntry, type IncomePage, type IncomeTab,
 } from '../intake/incomes';
 import { count, plural } from '../ui/plural';
@@ -49,7 +50,7 @@ export function IncomesScreen({ reference, onSupplyAdded, seesMoney }: {
     );
   }
   if (view.kind === 'doc') {
-    return <IncomeDocument id={view.id} seesMoney={seesMoney} onBack={() => setView({ kind: 'list' })} />;
+    return <IncomeDocument key={view.id} id={view.id} seesMoney={seesMoney} onBack={() => setView({ kind: 'list' })} />;
   }
   return (
     <IncomeList
@@ -346,6 +347,10 @@ function NewSupplyDialog({ onClose, onAdded }: {
 
 function IncomeDocument({ id, onBack, seesMoney }: { id: number; onBack: () => void; seesMoney: boolean }) {
   const [doc, setDoc] = useState<Income | null>(null);
+  const [editorToken] = useState(newRequestId);
+  const [editor, setEditor] = useState<IncomeEditor | null>(null);
+  const [editorError, setEditorError] = useState('');
+  const editorRequests = useRef<Promise<void>>(Promise.resolve());
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -365,12 +370,50 @@ function IncomeDocument({ id, onBack, seesMoney }: { id: number; onBack: () => v
 
   useEffect(() => { reload(); }, [reload]);
 
-  async function act(action: (id: number) => Promise<Income>, failure: string): Promise<void> {
+  const draftOpen = doc?.status === 'DRAFT';
+  useEffect(() => {
+    if (!draftOpen) return;
+    setEditor(null);
+    setEditorError('');
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const enqueue = (work: () => Promise<void>): void => {
+      editorRequests.current = editorRequests.current.then(work, work).catch(() => undefined);
+    };
+    async function pulse(): Promise<void> {
+      if (!alive) return;
+      try {
+        const next = await pulseIncomeEditor(id, editorToken);
+        if (!alive || !mounted.current) return;
+        setEditor(next);
+        setEditorError('');
+        reload();
+      } catch (cause) {
+        if (!alive || !mounted.current) return;
+        setEditor(null);
+        setEditorError(describe(cause, 'Не удалось узнать, кто редактирует документ'));
+      }
+      if (alive) timer = setTimeout(() => { enqueue(pulse); }, 20_000);
+    }
+    enqueue(pulse);
+    // StrictMode снимает и ставит эффект заново: release обязан идти после
+    // своего захвата и перед следующим пульсом, даже при медленном ответе.
+    const release = (): void => { enqueue(() => releaseIncomeEditor(id, editorToken)); };
+    window.addEventListener('pagehide', release);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      window.removeEventListener('pagehide', release);
+      release();
+    };
+  }, [draftOpen, id, editorToken, mounted, reload]);
+
+  async function act(action: (id: number, editorToken?: string) => Promise<Income>, failure: string): Promise<void> {
     setBusy(true);
     setActionError('');
     setAskCancel(false);
     try {
-      const next = await action(id);
+      const next = await action(id, editorToken);
       if (mounted.current) setDoc(next);
     } catch (cause) {
       if (mounted.current) setActionError(describe(cause, failure));
@@ -392,12 +435,27 @@ function IncomeDocument({ id, onBack, seesMoney }: { id: number; onBack: () => v
 
   const draft = doc.status === 'DRAFT';
   const done = doc.status === 'DONE' && !doc.deleted;
+  const editable = editor?.editable === true;
+  const editingBlocked = busy || !editable;
 
   return (
     <section className="screen screen--wide">
       <div className="row">
         <button type="button" className="button--ghost" onClick={onBack}>К списку</button>
       </div>
+      {draft && !editable && (
+        <div className="income-editor" role="status">
+          {editor?.owner !== null && editor?.owner !== undefined && !editable && (
+            <span>Документ в работе у пользователя {editor.owner}{' '}
+              <span tabIndex={0} title={editor.device ?? 'Устройство не определено'}
+                aria-label={`Устройство: ${editor.device ?? 'не определено'}`}>ⓘ</span>. </span>
+          )}
+          {!editable && <span>Редактирование недоступно. </span>}
+          {editorError !== '' ? <span role="alert">{editorError}</span>
+            : editor === null ? <span>Узнаём, кто редактирует документ…</span>
+              : editable ? <span>Документ открыт для редактирования</span> : null}
+        </div>
+      )}
       <div className="screen-head">
         <div>
           <h2>Поступление № {doc.number}</h2>
@@ -406,11 +464,11 @@ function IncomeDocument({ id, onBack, seesMoney }: { id: number; onBack: () => v
         <div className="row">
           {draft && (
             <>
-              <button type="button" disabled={busy}
+              <button type="button" disabled={editingBlocked}
                 onClick={() => void act(postIncome, 'Провести документ не удалось')}>
                 Провести документ
               </button>
-              <button type="button" className="button--ghost" disabled={busy}
+              <button type="button" className="button--ghost" disabled={editingBlocked}
                 onClick={() => setAskCancel(true)}>
                 Отменить поступление
               </button>
@@ -430,7 +488,7 @@ function IncomeDocument({ id, onBack, seesMoney }: { id: number; onBack: () => v
           <span className="muted">
             Отменить поступление № {doc.number}? Документ уйдёт во вкладку «Отменённые».
           </span>
-          <button type="button" disabled={busy}
+          <button type="button" disabled={editingBlocked}
             onClick={() => void act(cancelIncome, 'Поступление не отменено')}>
             Отменить поступление
           </button>
@@ -458,23 +516,24 @@ function IncomeDocument({ id, onBack, seesMoney }: { id: number; onBack: () => v
           </dl>
 
           {draft && !adding && (
-            <button type="button" className="button--ghost" onClick={() => setAdding(true)}>
+            <button type="button" className="button--ghost" disabled={editingBlocked} onClick={() => setAdding(true)}>
               + Добавить
             </button>
           )}
-          {draft && adding && (
+          {draft && editable && adding && (
             <div className="row">
               <button type="button" className="button--ghost" onClick={() => setUsedGoods(true)}>Б/У товары</button>
               <button type="button" className="button--ghost" onClick={() => { setUsedGoods(false); setNewGoods(true); }}>Новые товары</button>
             </div>
           )}
-          {draft && newGoods && (
-            <NewIncomeGoods incomeId={doc.id} existingIds={doc.lines.map((line) => line.partId)}
+          {draft && editable && newGoods && (
+            <NewIncomeGoods editorToken={editorToken} incomeId={doc.id} existingIds={doc.lines.map((line) => line.partId)}
               seesMoney={seesMoney} onAdded={setDoc} onClose={() => { setNewGoods(false); setAdding(false); }} />
           )}
-          {draft && adding && usedGoods && !newGoods && (
+          {draft && editable && adding && usedGoods && !newGoods && (
             <AddItemForm
               incomeId={doc.id}
+              editorToken={editorToken}
               seesMoney={seesMoney}
               onAdded={(next) => setDoc(next)}
               onClose={() => { setAdding(false); setUsedGoods(false); }}
@@ -544,8 +603,9 @@ function History({ entries }: { entries: IncomeHistoryEntry[] }) {
  * Позиция черновика: то, без чего строки в документе нет. Поля формы «Б/У
  * товары» целиком — задача 0362; здесь наименование, количество, цены, заметка.
  */
-function AddItemForm({ incomeId, onAdded, onClose, seesMoney }: {
+function AddItemForm({ incomeId, editorToken, onAdded, onClose, seesMoney }: {
   incomeId: number;
+  editorToken: string;
   /** Без права закупочную цену не вводят: ввести и не увидеть потом — хуже, чем не ввести. */
   seesMoney: boolean;
   onAdded: (next: Income) => void;
@@ -580,7 +640,7 @@ function AddItemForm({ incomeId, onAdded, onClose, seesMoney }: {
         costPrice: costPrice.trim() === '' ? null : Number(costPrice),
         note: note.trim() === '' ? null : note.trim(),
         requestId,
-      });
+      }, editorToken);
       if (!mounted.current) return;
       onAdded(next);
       setRawName('');

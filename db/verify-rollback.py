@@ -1142,6 +1142,96 @@ def catalog_selftest(cell, failures):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def catalog_data_selftest(cell, failures):
+    """Цена трёх откатов и отказ до потери реестра на непустой базе (0104)."""
+    cell.psql(CATALOG.reset)
+    cell.liquibase(CATALOG_CHANGELOG, None, "update")
+    # Клиентский код намеренно не c7104: иначе потеря кода незаметна.
+    cell.psql("""
+        INSERT INTO public.tenant_registry
+            (tenant_id, schema_name, company_name, code, status, schema_version)
+        VALUES (7104, 't_007104', 'Пробный двор', 'probny-dvor', 'SUSPENDED', '187/test');
+        INSERT INTO public.spring_session
+            (primary_id, session_id, creation_time, last_access_time,
+             max_inactive_interval, expiry_time)
+        VALUES ('01040000-0000-0000-0000-000000000001',
+                '01040000-0000-0000-0000-000000000002', 1, 1, 60, 60001);
+        INSERT INTO public.spring_session_attributes
+            (session_primary_id, attribute_name, attribute_bytes)
+        VALUES ('01040000-0000-0000-0000-000000000001', 'probe', decode('0104','hex'));
+    """)
+    # Не только число клиентов: статус, код, время и журнал миграций тоже
+    # должны остаться прежними после отказа Liquibase.
+    query = """
+        SELECT row_to_json(t) FROM public.tenant_registry t ORDER BY tenant_id;
+        SELECT row_to_json(t) FROM public.spring_session t ORDER BY primary_id;
+        SELECT row_to_json(t) FROM public.spring_session_attributes t ORDER BY attribute_name;
+        SELECT id, md5sum, orderexecuted FROM public.databasechangelog ORDER BY orderexecuted;
+    """
+    before = cell.psql(query, capture=True)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("rollback_cost", os.path.join(DB, "rollback-cost.py"))
+    rc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rc)
+    sets = rc.read(manifest="db.changelog-catalog.xml")
+    registry = next(cs for cs in sets if cs.id == "catalog-050-tenant-registry")
+    shown = subprocess.run([sys.executable, os.path.join(DB, "rollback-cost.py"),
+                            "--group", "catalog", "--from", str(len(sets)),
+                            "--to", str(registry.number - 1)],
+                           capture_output=True, text=True)
+    price = shown.stdout
+    if shown.returncode != 0:
+        failures.append("CLI не напечатал цену общей схемы: " + shown.stderr[-600:])
+        return
+    print(price)
+    for cid in ("catalog-050-tenant-registry", "catalog-008-tenant-login-code", "catalog-021-session-store"):
+        item = next(cs for cs in sets if cs.id == cid)
+        if not item.price() or item.price() not in price:
+            failures.append(f"живой прогон не напечатал цену {cid}")
+    try:
+        cell.liquibase(CATALOG_CHANGELOG, None, "rollback-count",
+                       f"--count={len(sets) - registry.number + 1}")
+        failures.append("откат ниже реестра принят при живом клиенте — список клиентов потерян")
+        return
+    except Failed as err:
+        if ('check constraint "tenant_registry_rollback_requires_empty"' not in str(err)
+                or "is violated by some row" not in str(err)):
+            failures.append("откат остановлен посторонней ошибкой: " + str(err)[-600:])
+            return
+        print("  0104: Liquibase отказал на tenant_registry_rollback_requires_empty до потери реестра")
+    if cell.psql(query, capture=True) != before:
+        failures.append("отказ изменил реестр, коды, сессии либо DATABASECHANGELOG")
+    cell.liquibase(CATALOG_CHANGELOG, None, "update")
+    if cell.psql(query, capture=True) != before:
+        failures.append("повторный накат после отказа изменил данные клиентов")
+
+    # Факт потери у старых откатов проверяется в транзакции, которую тест
+    # сам откатывает: структуру штатного changelog для этого не меняют.
+    login = next(cs for cs in sets if cs.id == "catalog-008-tenant-login-code")
+    forward = ("ALTER TABLE public.tenant_registry ADD COLUMN code text; "
+               "UPDATE public.tenant_registry SET code = 'c' || tenant_id WHERE code IS NULL;")
+    answer = cell.psql("BEGIN; " + " ".join(login.rollback) + forward +
+                       " SELECT code FROM public.tenant_registry; ROLLBACK;", capture=True)
+    if "c7104" not in answer:
+        failures.append("откат и повторный накат кода не показали замену на c7104")
+    session = next(cs for cs in sets if cs.id == "catalog-021-session-store")
+    answer = cell.psql("BEGIN; " + " ".join(session.rollback) +
+                       " SELECT to_regclass('public.spring_session') IS NULL AS sessions_lost; ROLLBACK;",
+                       capture=True)
+    if not re.search(r"\bt\b", answer):
+        failures.append("откат хранилища не показал потерю сессий")
+    print("  0104: прежний код probny-dvor заменяется на c7104; откат021 удаляет живые сессии")
+    if cell.psql(query, capture=True) != before:
+        failures.append("характеризация старых откатов оставила изменения в базе")
+    # Обратный край: пустой реестр не делает полный разворот невозможным.
+    cell.psql("DELETE FROM public.tenant_registry;")
+    cell.liquibase(CATALOG_CHANGELOG, None, "rollback-count", f"--count={len(sets)}")
+    answer = cell.psql("SELECT to_regclass('public.tenant_registry') IS NULL AS registry_removed;", capture=True)
+    if not re.search(r"\bt\b", answer):
+        failures.append("пустой реестр не снялся при полном развороте")
+    print("  0104: пустая ячейка развернулась до нуля")
+
+
 def selftest():
     """Проверка самого сторожа — настоящей базой, а не рассуждением.
 
@@ -1239,6 +1329,7 @@ def selftest():
         # 4. Общая схема ячейки: та же механика на настоящем changelog'е
         #    каталога (задача 0103).
         catalog_selftest(cell, failures)
+        catalog_data_selftest(cell, failures)
 
         return failures
     finally:
