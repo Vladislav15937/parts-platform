@@ -1401,6 +1401,7 @@ public class CatalogService {
      */
     @Transactional
     public boolean addApplicability(long partId, long brandId, Long modelId, Long setBy) {
+        ru.partsflow.platform.tenant.CatalogTableLocks.beforeRead(jdbc);
         return insertApplicability(partId, brandId, modelId, null, null, null, true, setBy) != null;
     }
 
@@ -1415,6 +1416,7 @@ public class CatalogService {
     @Transactional
     public void addApplicability(long partId, long brandId, Long modelId, Long generationId,
                                  List<Long> bodyIds, List<Long> motorIds, Long setBy) {
+        ru.partsflow.platform.tenant.CatalogTableLocks.beforeRead(jdbc);
         if (jdbc.queryForList("SELECT id FROM part WHERE id = ? FOR UPDATE", Long.class, partId).isEmpty()) {
             throw ru.partsflow.shared.NotFound.PART.error(partId);
         }

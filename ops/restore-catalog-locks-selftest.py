@@ -36,6 +36,11 @@ class Contract(unittest.TestCase):
         reader = (ROOT / 'src/main/java/ru/partsflow/inventory/PartService.java').read_text()
         method = reader[reader.index('public StockSearch searchAvailable(String query, int limit, StockFilter filter)'):]
         self.assertLess(method.index('CatalogTableLocks.beforeRead(jdbc)'), method.index('matchFor(query)'))
+        catalog = (ROOT / 'src/main/java/ru/partsflow/inventory/CatalogService.java').read_text()
+        methods = re.findall(r'public (?:boolean|void) addApplicability\([^)]*\) \{([^}]*)', catalog, re.S)
+        self.assertEqual(len(methods), 2)
+        for body in methods:
+            self.assertTrue(body.strip().startswith('ru.partsflow.platform.tenant.CatalogTableLocks.beforeRead(jdbc);'))
         rehearsal = (ROOT / 'ops/rehearse-restore.py').read_text()
         self.assertIn('self.sql_here(support.command(["bash", str(ROOT / "ops/restore-catalog-locks.sh"), self.schema]))', rehearsal)
         self.assertEqual(len(re.findall(r'DROP SCHEMA', rehearsal)), 0)

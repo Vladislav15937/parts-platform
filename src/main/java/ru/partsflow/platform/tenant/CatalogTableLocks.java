@@ -4,12 +4,14 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
- * Общий порядок relation locks поиска и удаления схемы (0093).
+ * Общий порядок relation locks поиска, записи применимости и удаления схемы (0093).
  *
  * <p>DROP снимает внешние ключи арендатора и берёт AccessExclusive на общие
  * таблицы каталога. Без предварительного порядка поиск уже держал model,
  * когда DROP держал bazon_mark: сосед получал HTTP500 от deadlock.
- * Чтение совместимо с чтением; DDL ждёт завершения начатого поиска.
+ * Проверка применимости держала model; после INSERT пересчёт просил brand;
+ * этот обратный порядок тоже воспроизведён настоящим HTTP. AccessShare
+ * совместим с чтением; DDL ждёт завершения начатого обращения к каталогу.
  *
  * <p>SQL совпадает с ops/restore-catalog-locks.sh, кроме режима блокировки.
  * Список спрашивается у базы: новая таблица каталога не требует второго списка.
