@@ -768,6 +768,7 @@ PY
 # положить его не туда или с плавающим тегом повторило бы ровно ту поломку,
 # ради которой он написан. Сети, docker и реестра для этого не нужно.
 selftest() {
+    python3 tools/selftest-batch.py check-parent "$0" || return 1
     local bad=0 out rc tries want good one_arm src arch tag ref
     echo "Самопроверка tools/mirror-images.sh"
     # Каталог НЕ local: уборка висит на EXIT, а к тому моменту функция уже
@@ -782,7 +783,21 @@ selftest() {
     # целилась бы в корень файловой системы), а общий каталог `.scratch/`
     # не трогается вовсе — снимаются только свои файлы по префиксу.
     FAKES=""
-    trap 'rm -rf "${tmp:-}"; [ -z "${FAKES:-}" ] || rm -f "${FAKES}"/mirror-fake-*.sh' EXIT
+    FAKE_PREFIX="mirror-fake-$$-"
+    batch_pid=""
+    mirror_selftest_cleanup() {
+        if [ -n "${batch_pid:-}" ]; then
+            kill -TERM "$batch_pid" 2>/dev/null || true
+            wait "$batch_pid" 2>/dev/null || true
+        fi
+        if [ -f "$tmp/mutants.jsonl" ]; then
+            python3 tools/selftest-batch.py cleanup "$tmp/mutants.jsonl"
+        fi
+        [ -z "${FAKES:-}" ] || rm -f "$FAKES"/"$FAKE_PREFIX"*.sh
+        rm -rf "${tmp:-}"
+    }
+    trap 'exit 1' TERM INT
+    trap mirror_selftest_cleanup EXIT
 
     probe() {  # файл-фрагмент → rc, out
         set +e
@@ -1334,15 +1349,15 @@ PY
     if [ -z "${MIRROR_SELFTEST_CHILD:-}" ]; then
         FAKES="$ROOT/.scratch"
         mkdir -p "$FAKES"
-        python3 - "$SELF" "$FAKES" <<'PY'
+        python3 - "$SELF" "$FAKES" "$FAKE_PREFIX" <<'PY'
 import sys
-source, out = sys.argv[1], sys.argv[2]
+source, out, prefix = sys.argv[1:]
 text = open(source, encoding="utf-8").read()
 
 
 def put(name, old, new):
     assert old in text, "подделка не легла — изменилось место: " + old
-    with open("%s/mirror-fake-%s" % (out, name), "w", encoding="utf-8") as handle:
+    with open("%s/%s%s" % (out, prefix, name), "w", encoding="utf-8") as handle:
         handle.write(text.replace(old, new, 1))
 
 
@@ -1375,7 +1390,7 @@ PY
             'silence-is-absence.sh|молчание реестра обязано остановить перекладку' \
             'config-is-incomplete.sh|отказ настройки обязан давать код 2' \
             'call-check-off.sh|обязана валить проверку словами'; do
-            name_one="mirror-fake-${pair%%|*}"; want_say="${pair##*|}"
+            name_one="${FAKE_PREFIX}${pair%%|*}"; want_say="${pair##*|}"
             chmod +x "$FAKES/$name_one"
             # Целость копии проверяется ДО запуска: красное от сломанного
             # синтаксиса говорило бы о подделке, а не о стороже (урок 0198).
@@ -1384,9 +1399,13 @@ PY
                 "$FAKES/$name_one" "$name_one" "$want_say" \
                 'настоящий ops/images.yml не принимается'
         done
-        python3 tools/selftest-batch.py run "$tmp/mutants.jsonl" MIRROR_SELFTEST_CHILD || bad=1
+        python3 tools/selftest-batch.py run "$tmp/mutants.jsonl" MIRROR_SELFTEST_CHILD &
+        batch_pid=$!
+        wait "$batch_pid" || bad=1
+        batch_pid=""
+        python3 tools/selftest-batch.py verify "$tmp/mutants.jsonl" || bad=1
 
-        rm -f "$FAKES"/mirror-fake-*.sh
+        rm -f "$FAKES"/"$FAKE_PREFIX"*.sh
     fi
 
     return $bad
