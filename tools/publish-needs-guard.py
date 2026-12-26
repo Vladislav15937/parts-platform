@@ -74,7 +74,8 @@ def graph_problems(workflow):
     """Имена needs дополняются договором исполнений: матрица сама себя не доказывает."""
     jobs = (workflow or {}).get('jobs') or {}
     errors = []
-    matrices = {'clock-selfchecks': {'group':[1,2,3,4]},
+    matrices = {'backend-baseline': {'mode':['ordinary','shifted']},
+                'clock-selfchecks': {'group':[1,2,3,4]},
                 'backend-shards': {'mode':['ordinary','shifted'], 'shard':[1,2,3]}}
     for key, matrix in matrices.items():
         strategy = jobs.get(key, {}).get('strategy', {})
@@ -90,11 +91,13 @@ def graph_problems(workflow):
         'clock-frontend': ['./tools/clock-shift-run.sh --days 31 --component frontend'],
         'clock-selfchecks': ['./tools/clock-shift-run.sh --days 31 --component selfchecks --plan .scratch/ci-plans/clock.json --group ${{ matrix.group }} --output .scratch/clock-${{ matrix.group }}'],
         'clock-shift': ['python3 tools/clock-shards.py verify --plan .scratch/ci-plans/clock.json --results .scratch/clock-results/*/result.json'],
+        'backend-baseline': ['python3 tools/backend-shards.py run-baseline --plan .scratch/ci-plans/ordinary/plan.json',
+                             './tools/clock-shift-run.sh --days 31 --component backend --backend-plan .scratch/ci-plans/shifted/plan.json --backend-shard 0'],
         'backend-shards': ['python3 tools/backend-shards.py run --plan .scratch/ci-plans/ordinary/plan.json --shard ${{ matrix.shard }}',
                            './tools/clock-shift-run.sh --days 31 --component backend --backend-plan .scratch/ci-plans/shifted/plan.json --backend-shard ${{ matrix.shard }}',
                            './mvnw -B -ntp test -Dtest=OemNumbersTest'],
-        'backend': ['python3 tools/backend-shards.py verify --plan .scratch/ci-plans/ordinary/plan.json --results .scratch/backend-results/ci-backend-ordinary-*/result.json',
-                    'python3 tools/backend-shards.py verify --plan .scratch/ci-plans/shifted/plan.json --results .scratch/backend-results/ci-backend-shifted-*/result.json'],
+        'backend': ['python3 tools/backend-shards.py verify --plan .scratch/ci-plans/ordinary/plan.json --results .scratch/backend-results/ci-backend-ordinary-*/result.json --baseline-receipt .scratch/full-results/ci-full-ordinary/result.json',
+                    'python3 tools/backend-shards.py verify --plan .scratch/ci-plans/shifted/plan.json --results .scratch/backend-results/ci-backend-shifted-*/result.json --baseline-receipt .scratch/full-results/ci-full-shifted/result.json'],
         'deployment': ["python3 tools/ci-image.py save '${{ github.sha }}' /tmp/partsflow-image.tar"],
         'publish': ["python3 tools/ci-image.py load '${{ github.sha }}' /tmp/partsflow-image.tar"],
     }
@@ -104,6 +107,12 @@ def graph_problems(workflow):
         for command in commands:
             if command not in text:
                 errors.append(key + ': потерян обязательный запуск ' + command)
+    if set(needs_of(jobs.get('backend'))) != {'status-ci','ci-plan','backend-baseline','backend-shards'}:
+        errors.append('backend: обязательны full baseline и shards перед сверкой')
+    downloads = [step.get('with', {}) for step in jobs.get('backend', {}).get('steps', [])
+                 if step.get('uses', '').startswith('actions/download-artifact@')]
+    if {'pattern':'ci-full-*','path':'.scratch/full-results'} not in downloads:
+        errors.append('backend: потеряна передача receipt полного oracle')
     publication = jobs.get('publish', {})
     if publication.get('if') != "github.event_name == 'push' && needs.status-ci.outputs.mode != 'status'":
         errors.append('publish: условие обходит успешное завершение всех needs')
@@ -246,7 +255,8 @@ def selftest(path=CI):
     # Возвраты дефектов графа: не только потерянное имя зависимости.
     import copy
     for key, value in (('clock-selfchecks', {'group':[1,2,3]}),
-                       ('backend-shards', {'mode':['ordinary'], 'shard':[1,2,3]})):
+                       ('backend-shards', {'mode':['ordinary'], 'shard':[1,2,3]}),
+                       ('backend-baseline', {'mode':['ordinary']})):
         forged = copy.deepcopy(real)
         forged['jobs'][key]['strategy']['matrix'] = value
         if not graph_problems(forged):
@@ -268,6 +278,18 @@ def selftest(path=CI):
     forged.pop('on', None); forged.pop(True, None)
     if not graph_problems(forged):
         failures.append('потеря одного проверяемого дерева принята')
+
+    for defect in ('receipt','dependency','download'):
+        forged = copy.deepcopy(real)
+        backend = forged['jobs']['backend']
+        if defect == 'dependency': backend['needs'].remove('backend-baseline')
+        elif defect == 'download':
+            backend['steps'] = [step for step in backend['steps'] if step.get('with',{}).get('pattern') != 'ci-full-*']
+        else:
+            for step in backend['steps']:
+                step['run'] = re.sub(r' --baseline-receipt [^\s]+', '', step.get('run',''))
+        if not graph_problems(forged):
+            failures.append('обход обязательного full baseline принят: ' + defect)
 
     return failures
 

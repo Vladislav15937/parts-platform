@@ -405,6 +405,10 @@ for file in ops/*.sh tools/*.sh tools/*.py db/*.py; do
     flag=""
     grep -q -- '--selftest' "$file" && flag="--selftest"
     grep -q -- '--самопроверка' "$file" && flag="--самопроверка"
+    if [ "$file" = tools/deploy-loss-check.py ]; then
+        flag="$(python3 tools/clock-shards.py flag --file "$file")" || exit 2
+        warn "  ~ $file: только прежний unit-набор на двух датах; полный live0120 требует --image и без образа не покрыт"
+    fi
     [ -n "$flag" ] || continue
     [ -x "$file" ] || continue
 

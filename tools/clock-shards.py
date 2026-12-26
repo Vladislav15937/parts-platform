@@ -18,6 +18,18 @@ ROOT = Path(__file__).resolve().parent.parent
 SKIP = {'db/verify-rollback.py': 'Postgres/Liquibase по каждому changeset; без календарных дат, полный rollback job сохранён'}
 PATTERNS = ('ops/*.sh', 'tools/*.sh', 'tools/*.py', 'db/*.py')
 
+ADAPTERS = {'tools/deploy-loss-check.py': {
+    'flag': '--unit-test',
+    'reason': 'Прежний --selftest без --image выполнял unit_test(), затем argparse exit2. '
+              'Сохраняем этот unit-набор на обеих датах. Полный live0120 требует образа; '
+              'без образа раньше не выполнялся и здесь не покрыт.'}}
+
+
+def flag_for(name, text):
+    if name in ADAPTERS:
+        return ADAPTERS[name]['flag']
+    return '--самопроверка' if '--самопроверка' in text else '--selftest' if '--selftest' in text else None
+
 
 def inventory(root=ROOT):
     found = []
@@ -31,7 +43,7 @@ def inventory(root=ROOT):
             if name == 'tools/clock-shift-run.sh' or name in SKIP or not os.access(path, os.X_OK):
                 continue
             text = path.read_text()
-            flag = '--самопроверка' if '--самопроверка' in text else '--selftest' if '--selftest' in text else None
+            flag = flag_for(name, text)
             if flag:
                 found.append({'file': name, 'flag': flag, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
     return found
@@ -63,7 +75,7 @@ def plan(groups):
     for group in bins:
         group.sort(key=lambda item: order[item['file']])
     body = {'version': 1, 'sha': revision(), 'days': 31, 'inventory': items,
-            'groups': bins, 'estimated_seconds': totals, 'timing_source': weights['source'], 'skip': SKIP}
+            'groups': bins, 'estimated_seconds': totals, 'timing_source': weights['source'], 'skip': SKIP, 'adapters': ADAPTERS}
     body['digest'] = digest(body)
     return body
 
@@ -79,7 +91,7 @@ def validate_plan(value, current=True):
         raise ValueError('потеря или дубль назначения самопроверки')
     if not value['groups'] or any(not group for group in value['groups']):
         raise ValueError('пустая группа')
-    if value['days'] != 31 or value['skip'] != SKIP:
+    if value['days'] != 31 or value['skip'] != SKIP or value.get('adapters') != ADAPTERS:
         raise ValueError('изменён сдвиг или исключения')
     if current and (value['sha'] != revision() or value['inventory'] != inventory()):
         raise ValueError('план другого SHA или инвентаря')
@@ -125,6 +137,7 @@ def verify(value, results, current=True):
 
 def selftest():
     import copy
+    assert flag_for('tools/deploy-loss-check.py', '--selftest --unit-test') == '--unit-test', 'потерян адаптер unit-набора deploy-loss'
     value = plan(4)
     validate_plan(value)
     results = [{'group': n+1, 'sha': value['sha'], 'plan_digest': value['digest'], 'complete': True, 'exit': 0,
@@ -173,7 +186,8 @@ def selftest():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--selftest', '--самопроверка', action='store_true')
-    parser.add_argument('command', nargs='?', choices=['plan','select','verify','result'])
+    parser.add_argument('command', nargs='?', choices=['plan','select','verify','result','flag'])
+    parser.add_argument('--file')
     parser.add_argument('--groups', type=int, default=4)
     parser.add_argument('--group', type=int)
     parser.add_argument('--plan', type=Path)
@@ -185,6 +199,10 @@ def main():
     try:
         if args.selftest:
             selftest(); return 0
+        if args.command == 'flag':
+            if args.file not in ADAPTERS:
+                raise ValueError('нет адаптера для файла')
+            print(ADAPTERS[args.file]['flag']); return 0
         if args.command == 'plan':
             value = plan(args.groups)
             args.output.write_text(json.dumps(value, ensure_ascii=False, indent=2)+'\n')

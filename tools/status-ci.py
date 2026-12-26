@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CI = '.github/workflows/ci.yml'
 FULL_ONLY = {'changelog', 'migration-compat', 'endpoints', 'test-output-filter',
              'test-schemas', 'date-mines', 'md-headings', 'recovery-point',
-             'ci-plan', 'clock-frontend', 'clock-selfchecks', 'backend-shards', 'clock-shift', 'migrations', 'rollback', 'mirror', 'backend', 'frontend', 'deployment'}
+             'ci-plan', 'clock-frontend', 'clock-selfchecks', 'backend-baseline', 'backend-shards', 'clock-shift', 'migrations', 'rollback', 'mirror', 'backend', 'frontend', 'deployment'}
 SHORT = {'status-ci', 'fakes', 'agent-contracts', 'worktrees'}
 MODE_IF = "needs.status-ci.outputs.mode != 'status'"
 PUSH_IF = "github.event_name == 'push'"
@@ -260,7 +260,8 @@ def check_workflow(workflow):
         graph_needs = {'migrations':['mirror'], 'rollback':['mirror'],
                        'clock-selfchecks':['ci-plan'],
                        'backend-shards':['mirror','ci-plan'],
-                       'backend':['ci-plan','backend-shards'],
+                       'backend-baseline':['mirror','ci-plan'],
+                       'backend':['ci-plan','backend-baseline','backend-shards'],
                        'clock-shift':['ci-plan','clock-frontend','clock-selfchecks','backend']}
         if expected != graph_needs.get(key, []):
             errors.append(key + ': изменён точный набор needs полного пути')
@@ -450,6 +451,14 @@ def selftest():
         forged_jobs = copy.deepcopy(matrix_jobs)
         forged_jobs[0]['conclusion'] = state
         assert proof('a'*40, matrix_workflow, [matrix_run], {99:forged_jobs}) != 0
+    actual_jobs = [{'name':name,'status':'completed','conclusion':'success'}
+                   for name in sorted(required_job_names(actual))]
+    assert proof('a'*40, actual, [matrix_run], {99:actual_jobs}) == 0
+    for mode in ('ordinary','shifted'):
+        name = 'Полный контрольный бэкенд — ' + mode
+        assert name in {job['name'] for job in actual_jobs}
+        incomplete = [job for job in actual_jobs if job['name'] != name]
+        assert proof('a'*40, actual, [matrix_run], {99:incomplete}) == 2, 'потерян full baseline ' + mode
     for key in FULL_ONLY:
         forged = copy.deepcopy(actual)
         del forged['jobs'][key]['if']
