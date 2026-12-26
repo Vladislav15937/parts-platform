@@ -45,29 +45,13 @@ Liquibase такую строку не читает как откат — про
 сюда новое **нельзя**: новый changeset обязан нести пометку внутри, и сторож
 этого требует отдельно.
 
-ЧЕГО ПРОВЕРКА НЕ СМОТРИТ — и это названо, а не умолчано. Только схема
-арендатора. В общей схеме `catalog` рискованных откатов ещё 28, список для них
-не написан, и молчание тут читалось бы как «там терять нечего».
-
-Двадцать шесть из них — справочники: марки, модели, поколения, виды деталей,
-написания. Их и правда собирают заново из `db/seed`, то есть цена отката
-там — время пересборки, а не потеря.
-
-**Но два оставшихся под это не подпадают, и обобщать на все 28 неверно:**
-
-  • `catalog-050-tenant-registry` — `DROP TABLE public.tenant_registry`.
-    Это единственное место, где вообще записано, какие арендаторы есть
-    в ячейке: номер, имя схемы, название компании, статус, версия схемы.
-    В `db/seed` про реестр нет ни строки, и собрать его заново неоткуда —
-    теряется знание о клиентах всей ячейки разом.
-
-  • `catalog-008-tenant-login-code` — откат снимает `tenant_registry.code`,
-    а повторный накат проставляет `'c' || tenant_id` всем, у кого он пуст.
-    Код входа не сеется: его присваивает провижининг индивидуально
-    (`TenantProvisioning.reserve`), и клиент его набирает руками, а позже
-    он станет поддоменом. То есть болезнь ровно та же, что у
-    `066-company-settings`: внешне всё цело, а значение молча заменено
-    на выведенное из номера.
+ОБЩАЯ СХЕМА (0104). Сторож без флагов проверяет оба набора. Печать
+отдельной цепочки: --group catalog --from 42 --to 14. Это порядковые
+версии из манифеста, не числа в идентификаторах: catalog-050 стоит 15-м.
+Справочники названы отдельно от живых сессий, почтовых очередей, реестра
+клиентов и кодов входа. Пробел общей схемы нельзя оправдывать словом seed.
+Выпущенные SQL остаются неизменными: их цена в ПОТЕРИ. Новые миграции обоих
+наборов обязаны нести цену рядом с откатом.
 """
 import argparse
 import os
@@ -92,6 +76,7 @@ import rollback_floor  # noqa: E402  — после правки sys.path, см.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHANGELOG = os.path.join(ROOT, "db", "changelog")
 MANIFEST = "db.changelog-tenant.xml"
+MANIFESTS = {"tenant": MANIFEST, "catalog": "db.changelog-catalog.xml"}
 
 # Что считается подозрительным откатом. Список ровно из задачи 0082: операции,
 # после которых данных может не стать. Проверка не решает, есть потеря или нет,
@@ -295,6 +280,45 @@ MANIFEST = "db.changelog-tenant.xml"
 }
 
 
+# Выпущенный catalog также неизменяем. Имена перечислены по changeset,
+# чтобы новый опасный откат не получил разрешение только за имя каталога.
+ПОТЕРИ.update({
+    "catalog-002-schema": "общий справочник машин и видов деталей целиком; исходное наполнение возвращается повторным накатом, изменения сверх него — нет",
+    "catalog-010-brand": "справочник марок; исходное наполнение возвращается повторным накатом",
+    "catalog-011-model": "справочник моделей; исходное наполнение возвращается повторным накатом",
+    "catalog-012-generation": "справочник поколений машин; исходное наполнение возвращается повторным накатом",
+    "catalog-013-body-type": "справочник типов кузова; исходное наполнение возвращается повторным накатом",
+    "catalog-014-modification": "справочник модификаций машин; исходное наполнение возвращается повторным накатом",
+    "catalog-020-part-category": "разделы деталей; исходное наполнение возвращается повторным накатом",
+    "catalog-021-part-kind": "виды деталей и их написания; исходное наполнение возвращается повторным накатом",
+    "catalog-030-oem-number": "справочник номеров производителя; данные сверх исходного наполнения повторный накат не восстановит",
+    "catalog-031-oem-cross": "сопоставления номеров производителя; данные сверх исходного наполнения повторный накат не восстановит",
+    "catalog-040-marketplace-mapping": "сопоставления видов деталей с рубриками площадок; данные сверх исходного наполнения повторный накат не восстановит",
+    "catalog-050-tenant-registry": "реестр арендаторов — список клиентов ячейки, их схемы, названия, статусы и версии; в db/seed его нет, повторный накат создаст пустой реестр",
+    "catalog-060-shedlock": "текущие замки фоновых заданий; откат допустим только при остановленных процессах, повторный накат создаст пустые замки",
+    "catalog-008-tenant-login-code": "коды входа компаний: повторный накат заменит их на c<номер компании>, сотрудники не войдут по прежнему коду",
+    "catalog-020-generation-source": "ссылки поколений на источник; исходное наполнение возвращается повторным накатом",
+    "catalog-021-brand-alias": "русские написания марок; исходное наполнение возвращается повторным накатом",
+    "catalog-022-seed-brands": "наполнение марок; восстановление из db/seed требует повторного наката",
+    "catalog-023-seed-models": "наполнение моделей; восстановление из db/seed требует повторного наката",
+    "catalog-024-seed-generations": "наполнение поколений; восстановление из db/seed требует повторного наката",
+    "catalog-040-seed-part-categories": "наполнение разделов деталей; восстановление из db/seed требует повторного наката",
+    "catalog-041-seed-part-kinds": "наполнение видов деталей; восстановление из db/seed требует повторного наката",
+    "catalog-012-part-kinds-live": "добавленные виды деталей; повторный накат возвращает исходное наполнение",
+    "catalog-013-part-kinds-live2": "добавленные виды деталей; повторный накат возвращает исходное наполнение",
+    "catalog-015-part-kinds-live3": "добавленные виды деталей; повторный накат возвращает исходное наполнение",
+    "catalog-016-roof-molding-synonym": "ничего: откат возвращает синонимы молдинга, снятые прямым ходом",
+    "catalog-018-vehicle-aliases": "сопоставления написаний марок и моделей; повторный накат вернёт исходное наполнение, добавленное сверх него — нет",
+    "catalog-019-tyre-brand-aliases": "сопоставления написаний марок шин; повторный накат вернёт исходное наполнение, добавленное сверх него — нет",
+    "catalog-020-uncategorized-category": "раздел Прочее; при использовании его позициями откат откажет по внешнему ключу",
+    "catalog-021-session-store": "все живые сессии: вошедшие сотрудники выйдут из кабинета и должны будут войти заново; повторный накат сессии не восстановит",
+    "catalog-022-mail-message": "очередь писем, состояние отправок и ссылки регистрации; повторный накат письма не восстановит",
+    "catalog-023-mail-event-pending": "события, ожидающие отправки писем; повторный накат их не восстановит",
+    "catalog-026-bazon-applicability": "справочник применимости Bazon; восстановление из db/seed требует повторного наката",
+    "catalog-026-bazon-applicability-seed": "наполнение применимости Bazon; восстановление из db/seed требует повторного наката",
+})
+
+
 # ───────────────────────────── разбор changelog'а ─────────────────────────────
 
 class Changeset:
@@ -450,9 +474,8 @@ def cost(sets, frm, to, out=print, floor=None):
     «вот чем обойдётся, решайте», то есть как разрешение. Ниже границы решать
     нечего — такой откат не делается, потому что схему он не возвращает.
     """
-    if to > frm:
-        raise SystemExit(f"откат идёт вниз: версия «до» ({to}) не может быть "
-                         f"больше версии «с» ({frm})")
+    if not 0 <= to <= frm <= len(sets):
+        raise SystemExit(f"версии вне набора: нужно 0 <= до <= с <= {len(sets)}")
     if floor and to < floor[0]:
         out(rollback_floor.refusal(to, floor[0], floor[1]))
         return None
@@ -463,8 +486,8 @@ def cost(sets, frm, to, out=print, floor=None):
         return []
     losing = [cs for cs in steps if cs.risky]
     out(f"Откат с версии {frm} до версии {to}: {plural(len(steps))}, "
-        + (f"из них теряют данные {len(losing)}."
-           if losing else "и ни один из них не теряет данных."))
+        + (f"из них с рискованными операциями {len(losing)}."
+           if losing else "рискованных операций в откатах нет."))
     out("")
     unnamed = []
     for cs in steps:
@@ -481,8 +504,10 @@ def cost(sets, frm, to, out=print, floor=None):
             out(f"      теряется: ЦЕНА НЕ НАЗВАНА — смотрите `--rollback` "
                 f"самого changeset'а")
     out("")
-    out("Решение об откате остаётся за человеком; неизвестной цены у него "
-        "больше нет.")
+    if unnamed:
+        out("Цена не названа полностью — решение об откате принимать рано.")
+    else:
+        out("Решение об откате остаётся за человеком; цена всех шагов названа.")
     out("На ПРОМ откат вниз делается ВОЗВРАТОМ ПАРНОГО СЛЕПКА, а не миграцией "
         "(docs/deployment.md).")
     return unnamed
@@ -628,6 +653,36 @@ def selftest():
         failures.append("файл не грузится модулем из корня репозитория, "
                         "а план выкладки берёт его именно так: " + tail)
 
+    # Общий набор читается настоящим манифестом: выдуманный tenant-набор
+    # не замечал, что catalog вообще не попадал под правило (0104).
+    catalog = read(manifest="db.changelog-catalog.xml")
+    problems = check(catalog, {s.path for s in catalog})
+    if problems:
+        failures.append("цена общей схемы не объявлена: " + "; ".join(problems))
+
+    for cid in ("catalog-021-session-store", "catalog-050-tenant-registry",
+                "catalog-008-tenant-login-code"):
+        item = next(cs for cs in catalog if cs.id == cid)
+        without = dict(ПОТЕРИ)
+        without.pop(cid, None)
+        problems = check([item], {item.path}, registry=without)
+        if not problems or cid not in " ".join(problems):
+            failures.append(f"снятая цена {cid} не краснит сторожа")
+        lines = []
+        cost(catalog, item.number, item.number - 1, out=lines.append)
+        if not item.price() or item.price() not in "\n".join(lines):
+            failures.append(f"цена {cid} не доходит до печати")
+    problems = check([cs(1, "catalog-new", ["DROP TABLE public.x;"],
+                         path="catalog/999-new.sql")], set(), registry={})
+    if not problems:
+        failures.append("новый откат catalog без пометки принят")
+    # Проверяется точка вызова: read(catalog) внутри самопроверки не
+    # доказывает, что обычный запуск сторожа тоже проверяет этот набор.
+    done = subprocess.run([sys.executable, os.path.abspath(__file__)],
+                          cwd=ROOT, capture_output=True, text=True)
+    if done.returncode != 0 or "catalog:" not in done.stdout:
+        failures.append("обычный запуск не проверяет общую схему: " + done.stdout[-600:])
+
     return failures
 
 
@@ -635,6 +690,8 @@ def selftest():
 
 def main():
     ap = argparse.ArgumentParser(add_help=True)
+    ap.add_argument("--group", choices=MANIFESTS,
+                    help="набор для печати цены; без флагов сторож проверяет оба")
     ap.add_argument("--from", dest="frm", help="версия, с которой откатывают")
     ap.add_argument("--to", help="версия, до которой откатывают")
     ap.add_argument("--count", type=int, help="на сколько changeset'ов вниз")
@@ -659,16 +716,16 @@ def main():
               "берёт его\nименно так, и свои зависимости он тянет сам.")
         return 0
 
-    sets = read()
+    sets = read(manifest=MANIFESTS[args.group or "tenant"])
 
     # Граница отката разбирается здесь же, а не только в verify-rollback:
     # эта задача CI идёт без Docker и за секунды, и разъехавшееся объявление
     # обязано краснеть в ней, а не через две минуты наката.
     try:
-        floor = rollback_floor.resolve()
+        floor = rollback_floor.resolve() if args.group != "catalog" else None
         # Своя нумерация против нумерации границы: два разбора одного
         # манифеста, разойдясь, дали бы границу не на том changeset'е.
-        if parse_version(floor[1], sets) != floor[0]:
+        if floor and parse_version(floor[1], sets) != floor[0]:
             raise rollback_floor.FloorMismatch(
                 f"граница {floor[0]}/{floor[1]}: этот сторож считает "
                 f"«{floor[1]}» {parse_version(floor[1], sets)}-м changeset'ом")
@@ -678,35 +735,53 @@ def main():
               "довод — в db/CLAUDE.md.")
         return 1
 
-    if args.count or args.to or args.frm:
+    if args.count is not None or args.to is not None or args.frm is not None:
+        if args.count is not None and (args.count < 0 or args.to is not None):
+            ap.error("--count должен быть неотрицательным и не совмещается с --to")
+        if args.count is None and args.to is None:
+            ap.error("для печати цены нужен --to либо --count")
         frm = parse_version(args.frm, sets) if args.frm else len(sets)
-        to = (frm - args.count) if args.count else parse_version(args.to, sets)
+        to = (frm - args.count) if args.count is not None else parse_version(args.to, sets)
         # None означает отказ: ниже границы у отката нет цены, а есть ответ
         # «так не делается». Код возврата ненулевой — шаг выкладки читает его.
-        return 1 if cost(sets, frm, max(to, 0), floor=floor) is None else 0
+        if args.group == "catalog":
+            print("Общая схема ячейки (catalog и public).")
+            guard = next((cs for cs in sets if cs.id == "catalog-027-protect-tenant-registry"), None)
+            if guard and frm < guard.number:
+                print("ВНИМАНИЕ: версия «с» ниже защиты 027 — этот откат "
+                      "может потерять реестр и коды входа.")
+            if guard and to < guard.number <= frm:
+                print("ВНИМАНИЕ: при непустом реестре арендаторов откат остановится "
+                      "на защите 027 до снятия реестра и кодов входа. Ниже перечислена цена "
+                      "для пустой ячейки при остановленных процессах; старые версии без 027 этой защиты не имеют.")
+        answer = cost(sets, frm, to, floor=floor)
+        return 1 if answer is None or answer else 0
 
-    old, compared = released({cs.path for cs in sets})
-    problems = check(sets, old)
-    if problems:
-        print("Цена отката названа не везде:\n")
-        for p in problems:
-            print("  •", p)
-        print(f"\nПравило — в db/CLAUDE.md: откат, который теряет данные, "
-              f"обязан это объявлять.")
-        return 1
-    risky = [cs for cs in sets if cs.risky]
-    inline = [cs for cs in risky if cs.mark]
-    print(f"Схема арендатора: цена отката названа у всех {len(risky)} "
-          f"changeset'ов из {len(sets)}, чей откат теряет данные\n"
-          f"({len(inline)} пометкой в самом changeset'е, "
-          f"{len(risky) - len(inline)} — списком выпущенных).")
-    print(f"Нижняя граница отката: версия {floor[0]} ({floor[1]}) — "
-          f"ниже неё цена не печатается,\nпотому что такой откат не делается: "
-          f"схему он не возвращает (db/CLAUDE.md).")
+    groups = [args.group] if args.group else list(MANIFESTS)
+    compared = True
+    for group in groups:
+        sets = read(manifest=MANIFESTS[group])
+        old, complete = released({cs.path for cs in sets})
+        compared = compared and complete
+        problems = check(sets, old)
+        if problems:
+            print(f"Цена отката {group} названа не везде:\n")
+            for p in problems:
+                print("  •", p)
+            print("Правило — в db/CLAUDE.md: откат, который теряет данные, "
+                  "обязан это объявлять.")
+            return 1
+        risky = [cs for cs in sets if cs.risky]
+        inline = [cs for cs in risky if cs.mark]
+        print(f"{group}: цена отката названа у всех {len(risky)} "
+              f"changeset'ов из {len(sets)} с рискованным откатом "
+              f"({len(inline)} пометкой внутри, "
+              f"{len(risky) - len(inline)} — списком выпущенных).")
+    if floor:
+        print(f"Нижняя граница отката арендатора: {floor[0]}/{floor[1]}.")
     if not compared:
-        print("  origin/main недоступен — новые changeset'ы от выпущенных "
-              "не отличались, требование\n  «пометка рядом с откатом» "
-              "не проверено.")
+        print("origin/main недоступен — новые changeset'ы от выпущенных "
+              "не отличались, требование «пометка рядом с откатом» не проверено.")
     return 0
 
 
