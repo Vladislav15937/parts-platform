@@ -1,8 +1,8 @@
 ---
 id: 0396
 title: Распараллелить полный CI и Часы вперёд с доказательством полноты
-status: новая
-assignee: —
+status: в работе
+assignee: coder (feature/0396-ci-parallel)
 source: часть поручения владельца 26.12.2026, задача 0395
 pr: —
 ---

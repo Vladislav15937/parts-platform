@@ -66,6 +66,8 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 # Копии, которые НЕ снимаются в том же прогоне, — с причиной у каждой.
 # Пометка без причины не принимается: иначе её начнут писать не думая.
 ALLOWED = {
+    "surefire-reports-${{ matrix.mode }}-${{ matrix.shard }}":
+        "отчёты каждого упавшего shard нужны человеку после прогона; семь дней, просроченные снимает уборщик",
     "surefire-reports":
         "выгружается только при падении и нужна человеку ПОСЛЕ прогона: "
         "в логе job видно имя теста, а причина — в отчёте. Снять её в том же "
@@ -167,12 +169,14 @@ def check(workflows):
                         f"{where}: в ALLOWED пустая причина — пометка без "
                         f"причины не принимается.")
                 continue
-            if not any(name in text for _id, _if, text in cleaners):
+            def removes(text):
+                return name in text or (name.startswith('ci-') and 'startswith("ci-")' in text.replace('\\"', '"'))
+            if not any(removes(text) for _id, _if, text in cleaners):
                 problems.append(
                     f"{where}: снять её в этом прогоне некому. Либо уборка "
                     f"удаляет её через API, либо имя стоит в ALLOWED "
                     f"с причиной, почему копия обязана пережить прогон.")
-            elif not any(name in text for _id, _if, text in always):
+            elif not any(removes(text) for _id, _if, text in always):
                 problems.append(
                     f"{where}: уборка снимает её не при любом исходе — нет "
                     f"`if: always()`. Копия выгружена ДО того, как покраснела "

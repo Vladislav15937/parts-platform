@@ -23,15 +23,13 @@
 # цена полного прогона на каждый PR принята сознательно. Сокращать объём
 # «чтобы было дешевле» значит отменять это решение, а не исполнять его.
 #
-# Замеры: статический сторож tools/date-mine-guard.py — секунды; фронтенд
-# со сдвигом — 14 с, столько же, сколько обычный прогон; удвоенные
-# самопроверки ops/, tools/, db/ — около двух минут; бэкенд — 4 мин 09 с
-# на 1101 тест локально, а на раннере дольше: холодные ~/.m2 и выкачка
-# образов. На раннере замерено (прогон 36404408456, 28 сентября 2026): задача
-# целиком 7 мин 39 с, сам сдвинутый прогон 6 мин 48 с — фронтенд 55 с,
-# удвоенные самопроверки 55 с, бэкенд 5 мин. То же число печатает последний
-# шаг задачи, и оно же стоит у неё в комментарии; переписанному локальному
-# числу тут верить нельзя, машины разные.
+# CI a422/run51963057447 (26 декабря 2026): фронтенд 165 с,
+# самопроверки 1063 с, backend 1057 с; последовательная сумма 2285 с.
+# Теперь независимые компоненты и группы идут на отдельных runner.
+# Веса — прогноз баланса, фактическое ускорение измеряет новый CI.
+#   --component frontend|selfchecks|backend  # независимый полный компонент
+#   --plan FILE --group N --output DIR     # группа двух дат самопроверок
+#   --backend-plan FILE --backend-shard N  # backend на отдельном runner
 #
 # Три исхода, различимые кодом, — как у tools/head-green.sh:
 #   0 — сдвиг ничего не поменял: всё, что прогнано, ответило как и без сдвига;
@@ -64,8 +62,20 @@ set -u
 DAYS=31
 WITH_JAVA=0
 SELFTEST=0
+COMPONENT=all
+PLAN=""
+GROUP=""
+OUTPUT=""
+BACKEND_PLAN=""
+BACKEND_SHARD=""
 while [ $# -gt 0 ]; do
     case "$1" in
+        --component) COMPONENT="$2"; shift 2 ;;
+        --plan) PLAN="$2"; shift 2 ;;
+        --group) GROUP="$2"; shift 2 ;;
+        --output) OUTPUT="$2"; shift 2 ;;
+        --backend-plan) BACKEND_PLAN="$2"; shift 2 ;;
+        --backend-shard) BACKEND_SHARD="$2"; shift 2 ;;
         --days) DAYS="$2"; shift 2 ;;
         --java) WITH_JAVA=1; shift ;;
         --selftest) SELFTEST=1; shift ;;
@@ -84,6 +94,15 @@ done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+case "$COMPONENT" in all|frontend|selfchecks|backend) ;; *) echo 'Неизвестный компонент' >&2; exit 2 ;; esac
+if [ -n "$PLAN" ]; then
+    [ "$COMPONENT" = selfchecks ] && [ "$DAYS" = 31 ] && [ -n "$GROUP" ] && [ -n "$OUTPUT" ] || exit 2
+    SELECTED="$(python3 tools/clock-shards.py select --plan "$PLAN" --group "$GROUP")" || exit 2
+    [ ! -e "$OUTPUT" ] || { echo 'Каталог результата уже существует' >&2; exit 2; }
+    mkdir -p "$OUTPUT" || exit 2
+    OUTPUT="$(cd "$OUTPUT" && pwd)"
+    : > "$OUTPUT/rows.jsonl"
+fi
 
 green() { printf '\033[1;32m%s\033[0m\n' "$1"; }
 red()   { printf '\033[1;31m%s\033[0m\n' "$1"; }
@@ -300,6 +319,7 @@ check_shim "$SHIM" || exit 2
 
 # ───────────────────────────────── фронтенд ──────────────────────────────────
 #
+if [ "$COMPONENT" = all ] || [ "$COMPONENT" = frontend ]; then
 # node в PATH есть не всегда: локально он из nvm, а версия закреплена
 # в `frontend/.nvmrc` — той же, которую берёт CI. Не нашёлся — прогон
 # называется непроверенным, а не пропускается молча.
@@ -332,6 +352,8 @@ else
     red "    держится на календаре. Упавшее:"
     grep -E '^ *(FAIL|✗|×)' "$SHIM/front.log" | head -20 | sed 's/^/      /'
     CHANGED=1
+fi
+
 fi
 
 # ────────────────────────── проверки ячейки и сторожа ────────────────────────
@@ -367,9 +389,13 @@ incomplete_selfcheck() {
     esac
 }
 
+if [ "$COMPONENT" = all ] || [ "$COMPONENT" = selfchecks ]; then
 step "Проверки и сторожа: свои самопроверки со сдвинутыми часами"
 for file in ops/*.sh tools/*.sh tools/*.py db/*.py; do
     [ -f "$file" ] || continue
+    if [ -n "$PLAN" ]; then
+        printf '%s\n' "$SELECTED" | grep -Fxq "$file" || continue
+    fi
     [ "$file" = "tools/clock-shift-run.sh" ] && continue
     why="$(skip_why "$file")"
     if [ -n "$why" ]; then
@@ -399,11 +425,20 @@ for file in ops/*.sh tools/*.sh tools/*.py db/*.py; do
     started=$(/bin/date +%s)
     PATH="$SHIM:$PATH" $LIMIT "./$file" "$flag" > "$SHIM/shifted.log" 2>&1; shifted=$?
     shifted_seconds=$(( $(/bin/date +%s) - started ))
+    if [ -n "$PLAN" ]; then
+        python3 - "$file" "$plain" "$shifted" "$plain_seconds" "$shifted_seconds" "$budget" >> "$OUTPUT/rows.jsonl" <<'ROW'
+import json, sys
+print(json.dumps(dict(zip(('file','plain','shifted','plain_seconds','shifted_seconds','budget'),
+                         [sys.argv[1]] + list(map(int, sys.argv[2:]))))))
+ROW
+        cp "$SHIM/plain.log" "$OUTPUT/${file//\//_}.plain.log"
+        cp "$SHIM/shifted.log" "$OUTPUT/${file//\//_}.shifted.log"
+    fi
     measured="без сдвига $plain_seconds с, со сдвигом $shifted_seconds с; $limit_text"
 
     # Два таймаута — два незавершённых прогона, даже если коды совпали.
     # Их сравнение не доказывает ни совпадения исходов, ни календарной мины.
-    if incomplete_selfcheck "$plain" || incomplete_selfcheck "$shifted"; then
+    if incomplete_selfcheck "$plain" || incomplete_selfcheck "$shifted" || [ "$plain" = 2 ] || [ "$shifted" = 2 ]; then
         warn "  НЕ ПРОВЕРЕНО: $file — самопроверка не завершена (коды $plain/$shifted; $measured)"
         warn "    124 — таймаут, 125–127 — отказ запуска, от 128 — завершение сигналом. Последние строки:"
         warn "    Без сдвига:"
@@ -418,7 +453,9 @@ for file in ops/*.sh tools/*.sh tools/*.py db/*.py; do
         if [ "$plain" = 0 ]; then
             green "  ✓ $file — исход тот же ($measured)"
         else
-            warn  "  ~ $file — падает и без сдвига (код $plain), к часам отношения не имеет"
+            red "  ✗ $file — падает и без сдвига (код $plain); отказ проверки"
+            tail -12 "$SHIM/plain.log"
+            CHANGED=1
         fi
         continue
     fi
@@ -426,18 +463,23 @@ for file in ops/*.sh tools/*.sh tools/*.py db/*.py; do
     diff "$SHIM/plain.log" "$SHIM/shifted.log" | head -12 | sed 's/^/      /'
     CHANGED=1
 done
+fi
 
 # ────────────────────────────────── бэкенд ──────────────────────────────────
+if [ "$COMPONENT" = all ] || [ "$COMPONENT" = backend ]; then
 step "Бэкенд"
 JVM_SHIFTS=0
 if command -v faketime > /dev/null 2>&1; then
     probe="$(mktemp -d)"
-    printf 'public class T { public static void main(String[] a){ System.out.println(java.time.LocalDate.now()); } }\n' \
+    printf 'public class T { public static void main(String[] a){ System.out.println(java.time.LocalDate.now().toEpochDay()); } }\n' \
         > "$probe/T.java"
     real_day="$(java "$probe/T.java" 2>/dev/null)"
     fake_day="$(faketime -f "+${DAYS}d" java "$probe/T.java" 2>/dev/null)"
     rm -rf "$probe"
-    [ -n "$fake_day" ] && [ "$real_day" != "$fake_day" ] && JVM_SHIFTS=1
+    case "$real_day:$fake_day" in
+        *[!0-9:]*|:|*:|:*) ;;
+        *) [ "$(( fake_day - real_day ))" = "$DAYS" ] && JVM_SHIFTS=1 ;;
+    esac
 fi
 
 if [ "$JVM_SHIFTS" = 0 ]; then
@@ -446,6 +488,24 @@ if [ "$JVM_SHIFTS" = 0 ]; then
     warn "  свойство машины, а не прогона; на linux-раннере сдвиг работает."
     warn "  Статически бэкенд проверен: ./tools/date-mine-guard.py."
     UNCHECKED=1
+elif [ -n "$BACKEND_PLAN" ]; then
+    [ "$DAYS" = 31 ] && [ -n "$BACKEND_SHARD" ] && [ -n "$OUTPUT" ] || exit 2
+    python3 - "$BACKEND_PLAN" <<'BACKEND_PLAN_CHECK'
+import json, sys
+plan = json.load(open(sys.argv[1]))
+if plan.get('mode') != 'shifted':
+    print('НЕ ПРОВЕРЕНО: backend-план других часов', file=sys.stderr)
+    sys.exit(2)
+for name, reason in plan['excluded'].items():
+    print('  ~ из сдвинутого прогона исключён ' + name + ': ' + reason)
+print('  Их зависимость от календаря не проверена: MinIO живёт по настоящим часам.')
+BACKEND_PLAN_CHECK
+    [ "$?" = 0 ] || exit 2
+    python3 tools/backend-shards.py run --plan "$BACKEND_PLAN" --shard "$BACKEND_SHARD" \
+        --output "$OUTPUT" --java-prefix "[\"faketime\",\"-f\",\"+${DAYS}d\"]"
+    backend_rc=$?
+    [ "$backend_rc" = 1 ] && CHANGED=1
+    [ "$backend_rc" = 0 ] || [ "$backend_rc" = 1 ] || UNCHECKED=1
 elif [ "$WITH_JAVA" = 0 ]; then
     warn "  не запускалось: нужен --java (полный прогон это ~20 минут)"
     UNCHECKED=1
@@ -518,6 +578,15 @@ else
     fi
 fi
 
+fi
+
+result_code=0
+[ "$UNCHECKED" = 1 ] && result_code=2
+[ "$CHANGED" = 1 ] && result_code=1
+if [ -n "$PLAN" ]; then
+    python3 tools/clock-shards.py result --plan "$PLAN" --group "$GROUP" \
+        --rows "$OUTPUT/rows.jsonl" --exit "$result_code" --output "$OUTPUT/result.json" || exit 2
+fi
 step "Итог"
 if [ "$CHANGED" = 1 ]; then
     red "Сдвиг часов поменял исход: в проверках есть календарная мина (см. выше)."
