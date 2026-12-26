@@ -2084,6 +2084,7 @@ record() {  # что делали, чем кончилось
 # отказ до этого возвращает всё — и не открывает запись в копии, которую
 # удаляет.
 selftest() {
+    python3 tools/selftest-batch.py check-parent "$0" || return 1
     # ЗДЕСЬ НЕЛЬЗЯ СТАВИТЬ «}» В НУЛЕВОЙ КОЛОНКЕ — ни heredoc'ом, ни
     # многострочной строкой, ни образцом JSON. На такой строке covers_callers
     # возобновляет разбор файла: тело самопроверки он пропускает намеренно
@@ -2101,9 +2102,22 @@ selftest() {
     # «(верхний-уровень)».
     #
     # Нужен многострочный литерал — отступите его «}» хотя бы одним пробелом.
-    local bad=0 dir plan code
+    local bad=0 batch_status=1 dir plan code
     dir=$(mktemp -d)
-    trap 'rm -rf "$dir"' RETURN
+    DEPLOY_SELFTEST_TMP="$dir"
+    batch_pid=""
+    deploy_selftest_cleanup() {
+        if [ -n "${batch_pid:-}" ]; then
+            kill -TERM "$batch_pid" 2>/dev/null || true
+            wait "$batch_pid" 2>/dev/null || true
+        fi
+        if [ -f "$DEPLOY_SELFTEST_TMP/mutants.jsonl" ]; then
+            python3 tools/selftest-batch.py cleanup "$DEPLOY_SELFTEST_TMP/mutants.jsonl"
+        fi
+        rm -rf "$DEPLOY_SELFTEST_TMP"
+    }
+    trap 'exit 1' TERM INT
+    trap deploy_selftest_cleanup RETURN EXIT
 
     local sha=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
     local copy=parts_green_b1b1b1b1b1b1
@@ -2133,10 +2147,19 @@ selftest() {
     # это ШАГ целиком: «снять метку» (set_env DEPLOY_COPY_DB с пустым
     # значением) иначе совпал бы с «поставить метку», стоящей раньше.
     line_of() {  # образец
-        case "$1" in
-            =*) printf '%s\n' "$plan" | grep -n -x -F -- "ШАГ: ${1#=}" | head -n1 | cut -d: -f1 ;;
-            *)  printf '%s\n' "$plan" | grep -n -F -- "$1" | head -n1 | cut -d: -f1 ;;
-        esac
+        # Этот поиск повторяется во всех испорченных копиях. Встроенный read
+        # сохраняет номера и точное/частичное совпадение без четырёх процессов
+        # grep/head/cut на каждое утверждение.
+        local row number=0 pattern="$1"
+        while IFS= read -r row; do
+            number=$((number + 1))
+            case "$pattern" in
+                =*) [ "$row" = "ШАГ: ${pattern#=}" ] || continue ;;
+                *) case "$row" in *"$pattern"*) ;; *) continue ;; esac ;;
+            esac
+            printf '%s\n' "$number"
+            return 0
+        done <<< "$plan"
     }
 
     # План выкладки: переменные оболочки про базы снимаются — у compose они
@@ -2953,7 +2976,8 @@ EOF
     else
         returns_defect() {  # имя случая, программа sed, образец подделки, образец красного
             local f out rc
-            f=$(mktemp ops/.deploy-0214-XXXXXX 2>/dev/null) || f=""
+            mkdir -p .scratch
+            f=$(mktemp .scratch/.deploy-0214-XXXXXX 2>/dev/null) || f=""
             if [ -z "$f" ]; then nope "$1: подделку некуда положить — возврат дефекта не проверен"; return; fi
             sed "$2" "$0" > "$f"
             if ! grep -q -- "$3" "$f"; then
@@ -2964,17 +2988,9 @@ EOF
                 nope "$1: подделка синтаксически сломана — её красное говорило бы не о том"
                 rm -f "$f"; return
             fi
-            out=$(DEPLOY_SELFTEST_FAKE=yes bash "$f" --selftest 2>&1)
-            rc=$?
-            rm -f "$f"
-            if [ "$rc" = 0 ]; then
-                nope "ВОЗВРАТ ДЕФЕКТА, $1: подделка самопроверку ПРОШЛА"
-                return
-            fi
-            case "$out" in
-                *"$4"*) say "ВОЗВРАТ ДЕФЕКТА, $1: подделка валит самопроверку — и валит на «$4»" ;;
-                *) nope "ВОЗВРАТ ДЕФЕКТА, $1: подделка покраснела не тем местом: $(printf '%s\n' "$out" | grep '✗' | head -2 | tr '\n' ' ')" ;;
-            esac
+            python3 tools/selftest-batch.py add "$dir/mutants.jsonl" "$f" "$1" "$4" \
+                || { nope "$1: не удалось поставить подделку в очередь"; rm -f "$f"; }
+
         }
         # 18а. Прежнее условие обратно: базовая копия старше дампа снова запирает
         #      удаление. Это состояние ячейки шесть суток из семи — то есть
@@ -3580,12 +3596,32 @@ EOF
             'podelka-0127g$' "БАЗА КЛАСТЕРА С ХВОСТОМ _2"
     fi
 
+    if [ -f "$dir/mutants.jsonl" ]; then
+        python3 tools/selftest-batch.py run "$dir/mutants.jsonl" DEPLOY_SELFTEST_FAKE &
+        batch_pid=$!
+        wait "$batch_pid" || bad=$((bad + 1))
+        batch_pid=""
+    fi
+
     if [ "$bad" != 0 ]; then
         red "Самопроверка не прошла: $bad"
         return 1
     fi
-    green "Самопроверка пройдена"
-    return 0
+    # Зелёный итог достижим только из подтверждённого runtime-результата.
+    # Начальное состояние остаётся красным и при пропуске всего batch-блока.
+    if [ -n "${DEPLOY_SELFTEST_FAKE:-}" ]; then
+        batch_status=0
+    else
+        if python3 tools/selftest-batch.py verify "$dir/mutants.jsonl" 21; then
+            batch_status=0
+        fi
+    fi
+    if [ "$batch_status" = 0 ]; then
+        green "Самопроверка пройдена"
+    else
+        red "ПОЛНЫЙ ПАКЕТ: итог не подтверждён"
+    fi
+    return "$batch_status"
 }
 
 if [ -n "${selftest_requested:-}" ]; then

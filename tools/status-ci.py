@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CI = '.github/workflows/ci.yml'
 FULL_ONLY = {'changelog', 'migration-compat', 'endpoints', 'test-output-filter',
              'test-schemas', 'date-mines', 'md-headings', 'recovery-point',
-             'clock-shift', 'migrations', 'rollback', 'mirror', 'backend', 'frontend', 'deployment'}
+             'ci-plan', 'clock-frontend', 'clock-selfchecks', 'backend-full', 'clock-shift', 'migrations', 'rollback', 'mirror', 'backend', 'frontend', 'deployment'}
 SHORT = {'status-ci', 'fakes', 'agent-contracts', 'worktrees'}
 MODE_IF = "needs.status-ci.outputs.mode != 'status'"
 PUSH_IF = "github.event_name == 'push'"
@@ -136,6 +136,30 @@ def items(pages, key):
     return result
 
 
+def required_job_names(workflow):
+    """GitHub возвращает уже развёрнутые имена статической матрицы."""
+    import itertools
+    result = set()
+    for key, job in workflow['jobs'].items():
+        if key in {'publish', 'image-cleanup'}:
+            continue
+        name = job.get('name', key)
+        matrix = job.get('strategy', {}).get('matrix', {})
+        if not isinstance(matrix, dict) or set(matrix) & {'include','exclude'}:
+            raise ValueError('динамическая матрица не доказана')
+        if any(not isinstance(values, list) or not values for values in matrix.values()):
+            raise ValueError('пустая или динамическая ось')
+        for values in itertools.product(*matrix.values()):
+            expanded = name
+            for axis, value in zip(matrix, values):
+                expanded = re.sub(r'\$\{\{\s*matrix\.' + re.escape(axis) + r'\s*\}\}',
+                                  lambda _match: str(value), expanded)
+            if '${{' in expanded or expanded in result:
+                raise ValueError('неразрешённое или повторное имя job')
+            result.add(expanded)
+    return result
+
+
 def proof(sha, workflow, runs, jobs_by_run):
     """Проверяем все CI прогоны головы и наличие полного push main.
 
@@ -143,8 +167,7 @@ def proof(sha, workflow, runs, jobs_by_run):
     jobs пропущены, поэтому полный прогон доказывается поимённо.
     """
     try:
-        required = {job.get('name', key) for key, job in workflow['jobs'].items()
-                    if key not in {'publish', 'image-cleanup'}}
+        required = required_job_names(workflow)
         if not {'Бэкенд', 'Фронтенд', 'Развёртывание'} <= required:
             return 2
         matching = [r for r in runs if r['head_sha'] == sha and r['path'] == CI]
@@ -234,7 +257,12 @@ def check_workflow(workflow):
         expected = [n for n in needs(job) if n != 'status-ci']
         if 'status-ci' not in needs(job) or job.get('if') != MODE_IF or job.get('continue-on-error'):
             errors.append(key + ': полный путь обязан зависеть от status-ci и mode')
-        if expected != (['mirror'] if key in {'clock-shift', 'migrations', 'rollback', 'backend'} else []):
+        graph_needs = {'migrations':['mirror'], 'rollback':['mirror'],
+                       'clock-selfchecks':['ci-plan'],
+                       'backend-full':['mirror','ci-plan'],
+                       'backend':['ci-plan','backend-full'],
+                       'clock-shift':['ci-plan','clock-frontend','clock-selfchecks','backend']}
+        if expected != graph_needs.get(key, []):
             errors.append(key + ': изменён точный набор needs полного пути')
     for key in SHORT - {'status-ci'}:
         if key not in jobs or jobs[key].get('if') or jobs[key].get('needs') or jobs[key].get('continue-on-error'):
@@ -243,7 +271,7 @@ def check_workflow(workflow):
     if 'status-ci' not in needs(publish) or publish.get('if') != PUSH_IF + ' && ' + MODE_IF:
         errors.append('publish: status-ci обязателен в needs и условии')
     cleanup = jobs.get('image-cleanup', {})
-    if 'status-ci' not in needs(cleanup) or cleanup.get('if') != 'always() && ' + PUSH_IF + ' && ' + MODE_IF:
+    if 'status-ci' not in needs(cleanup) or cleanup.get('if') != 'always() && ' + MODE_IF:
         errors.append('image-cleanup: короткий путь не меняет образы/копии')
     return errors
 
@@ -405,6 +433,31 @@ def selftest():
                 assert result.returncode == 0 and output.read_text() == 'mode=full\n', 'ошибка event разрешила skip'
     actual = yaml.safe_load((ROOT / CI).read_text())
     assert not check_workflow(actual), check_workflow(actual)
+    matrix_workflow = {'jobs': {
+        'backend': {'name':'Бэкенд'}, 'frontend': {'name':'Фронтенд'},
+        'deployment': {'name':'Развёртывание'},
+        'shards': {'name':'Группа ${{ matrix.mode }} ${{ matrix.shard }}',
+                   'strategy':{'matrix':{'mode':['ordinary','shifted'], 'shard':[1,2,3]}}}}}
+    matrix_names = required_job_names(matrix_workflow)
+    assert len(matrix_names) == 9
+    matrix_run = {'id':99, 'head_sha':'a'*40, 'path':CI, 'status':'completed',
+                  'conclusion':'success', 'event':'push', 'head_branch':'main'}
+    matrix_jobs = [{'name':name, 'status':'completed', 'conclusion':'success'} for name in sorted(matrix_names)]
+    assert proof('a'*40, matrix_workflow, [matrix_run], {99:matrix_jobs}) == 0
+    assert proof('a'*40, matrix_workflow, [matrix_run], {99:matrix_jobs[:-1]}) == 2
+    assert proof('a'*40, matrix_workflow, [matrix_run], {99:matrix_jobs+[matrix_jobs[0]]}) == 2
+    for state in ('failure','skipped','cancelled',None):
+        forged_jobs = copy.deepcopy(matrix_jobs)
+        forged_jobs[0]['conclusion'] = state
+        assert proof('a'*40, matrix_workflow, [matrix_run], {99:forged_jobs}) != 0
+    actual_jobs = [{'name':name,'status':'completed','conclusion':'success'}
+                   for name in sorted(required_job_names(actual))]
+    assert proof('a'*40, actual, [matrix_run], {99:actual_jobs}) == 0
+    for mode in ('ordinary','shifted'):
+        name = 'Полный бэкенд — ' + mode
+        assert name in {job['name'] for job in actual_jobs}
+        incomplete = [job for job in actual_jobs if job['name'] != name]
+        assert proof('a'*40, actual, [matrix_run], {99:incomplete}) == 2, 'потерян full baseline ' + mode
     for key in FULL_ONLY:
         forged = copy.deepcopy(actual)
         del forged['jobs'][key]['if']

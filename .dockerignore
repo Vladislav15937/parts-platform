@@ -1,0 +1,24 @@
+# В контекст сборки не должны попадать локальные зависимости, результаты
+# прежней сборки и секреты ячейки. Исходники и тесты остаются входами Dockerfile.
+.git
+.claude
+.agents
+.codex
+.scratch
+**/node_modules
+**/target
+frontend/dist
+frontend/.vite
+.env
+.env.*
+**/.env
+**/.env.*
+ops/secrets
+backups
+logs
+.deploy-feeds
+.deploy-smoke
+*.log
+.idea
+.vscode
+**/.DS_Store
