@@ -1,8 +1,8 @@
 ---
 id: 0398
 title: Ускорить backend-тесты и подготовку Spring/PostgreSQL с прежней изоляцией
-status: новая
-assignee: —
+status: в работе
+assignee: coder (feature/0398-backend-fast)
 source: часть поручения владельца 26.12.2026, задача 0395
 pr: —
 ---
