@@ -78,7 +78,7 @@ class IncomeEditorTest extends PostgresTestBase {
             JsonNode refused = send(path("/" + action), action.equals("items") ? item() : "{}", second, 409);
             assertThat(refused.path("message").asText()).contains("Документ в работе у пользователя Сотрудник А", "Редактирование недоступно");
         }
-        send(path("/items?editorToken=tab-b"), "{\"partId\":" + part + ",\"quantity\":1}", second, 409);
+        send(path("/items?editorToken=tab-b"), "{\"partId\":" + part + ",\"quantity\":1}", second, 201);
         // Тот же сотрудник в другой вкладке тоже не обходит замок.
         send(path("/items?editorToken=wrong-tab"), item(), first, 409);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM " + TENANT + ".stock_document_line WHERE document_id = ?", Integer.class, doc)).isEqualTo(1);
@@ -114,6 +114,53 @@ class IncomeEditorTest extends PostgresTestBase {
         assertThat(replay.path("history")).isEqualTo(added.path("history"));
         assertThat(pulse(second, "tab-b").path("editable").asBoolean()).isTrue();
         send(path("/items?editorToken=tab-a"), item(), first, 409);
+    }
+
+    @Test
+    void existingItemReplaysAfterTransferWithoutChangingMoneyOrLease() throws Exception {
+        pulse(first, "tab-seed");
+        JsonNode seed = send(path("/items?editorToken=tab-seed"),
+                item().replace("\"quantity\":1", "\"quantity\":1,\"condition\":\"NEW\""), first, 201);
+        long part = seed.path("lines").get(0).path("partId").asLong();
+        long warehouse = jdbc.queryForObject("SELECT warehouse_id FROM " + TENANT + ".stock_document WHERE id = ?", Long.class, doc);
+        doc = send("/api/intake/incomes", "{\"warehouseId\":" + warehouse + ",\"requestId\":\"" + UUID.randomUUID() + "\"}", first, 201).path("id").asLong();
+        pulse(first, "tab-a");
+        String request = "{\"partId\":" + part + ",\"quantity\":2,\"costPrice\":1750,\"overhead\":150,\"requestId\":\"" + UUID.randomUUID() + "\"}";
+        JsonNode added = send(path("/items?editorToken=tab-a"), request, first, 201);
+        send(path("/editor/release"), "{\"token\":\"tab-a\"}", first, 204);
+        assertThat(pulse(second, "tab-b").path("editable").asBoolean()).isTrue();
+        JsonNode replay = send(path("/items?editorToken=tab-a"), request, first, 201);
+        assertThat(replay.path("lines")).isEqualTo(added.path("lines"));
+        assertThat(replay.path("history")).isEqualTo(added.path("history"));
+        JsonNode changedBody = send(path("/items?editorToken=tab-a"),
+                request.replace("1750", "3000").replace("150", "900"), first, 201);
+        assertThat(changedBody.path("lines")).isEqualTo(added.path("lines"));
+        assertThat(changedBody.path("history")).isEqualTo(added.path("history"));
+        assertThat(pulse(second, "tab-b").path("editable").asBoolean()).isTrue();
+        // Карточка существует, но ещё не включена в документ: это новая запись.
+        JsonNode another = send(path("/items?editorToken=tab-b"),
+                item().replace("\"quantity\":1", "\"quantity\":1,\"condition\":\"NEW\""), second, 201);
+        long otherPart = another.path("lines").get(1).path("partId").asLong();
+        long previous = doc;
+        doc = seed.path("id").asLong();
+        send(path("/items?editorToken=tab-a"), "{\"partId\":" + otherPart + ",\"quantity\":1}", second, 409);
+        doc = previous;
+    }
+
+    @Test
+    void successfulUnpostReplaysWithoutTakingTheNextEditorsLease() throws Exception {
+        pulse(first, "tab-a");
+        send(path("/items?editorToken=tab-a"), item(), first, 201);
+        send(path("/post?editorToken=tab-a"), "{}", first, 200);
+        JsonNode unposted = send(path("/unpost?editorToken=tab-a"), "{}", first, 200);
+        assertThat(pulse(second, "tab-b").path("editable").asBoolean()).isTrue();
+        JsonNode replay = send(path("/unpost?editorToken=tab-a"), "{}", first, 200);
+        assertThat(replay.path("lines")).isEqualTo(unposted.path("lines"));
+        assertThat(replay.path("history")).isEqualTo(unposted.path("history"));
+        assertThat(pulse(second, "tab-b").path("editable").asBoolean()).isTrue();
+        send(path("/post?editorToken=tab-a"), "{}", first, 409);
+        send(path("/items?editorToken=tab-b"), item(), second, 201);
+        send(path("/unpost?editorToken=tab-a"), "{}", first, 409);
     }
 
     @Test

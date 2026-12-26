@@ -4,6 +4,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.partsflow.inventory.StockDocumentService;
+import ru.partsflow.inventory.StockDocumentHistory;
 import ru.partsflow.platform.security.CurrentUser;
 import ru.partsflow.shared.NotFound;
 
@@ -19,11 +20,14 @@ public class IncomeEditing {
     private final JdbcTemplate jdbc;
     private final IntakeService intake;
     private final StockDocumentService documents;
+    private final StockDocumentHistory history;
 
-    public IncomeEditing(JdbcTemplate jdbc, IntakeService intake, StockDocumentService documents) {
+    public IncomeEditing(JdbcTemplate jdbc, IntakeService intake, StockDocumentService documents,
+                         StockDocumentHistory history) {
         this.jdbc = jdbc;
         this.intake = intake;
         this.documents = documents;
+        this.history = history;
     }
 
     @Transactional
@@ -66,6 +70,12 @@ public class IncomeEditing {
         // замка: известный ключ лишь перечитывает прежнюю строку, без записи.
         // Читаем в этой транзакции: REQUIRES_NEW при удержанной строке мог бы
         // исчерпать пул одновременными повторами.
+        if (state.draft() && item.partId() != null && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM stock_document_line
+                 WHERE document_id = ? AND part_id = ?)
+                """, Boolean.class, id, item.partId()))) {
+            return;
+        }
         if (item.partId() == null && item.requestId() != null && !item.requestId().isBlank()
                 && Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM stock_document_line l
@@ -82,6 +92,13 @@ public class IncomeEditing {
     @Transactional
     public void act(long id, String token, String action) {
         State state = locked(id);
+        // Повтор отмены проводки уже является чтением по договору сервиса.
+        // Возвращаем его до проверки аренды и не снимаем замок нового редактора.
+        if (state.draft() && action.equals("unpost")
+                && history.lastIs(id, StockDocumentHistory.Kind.UNPOSTED)) {
+            documents.unpost(id);
+            return;
+        }
         if (state.draft()) {
             requireLease(state, token);
         }
