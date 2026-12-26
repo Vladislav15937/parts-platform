@@ -5,6 +5,7 @@ plan --shards N --mode ordinary|shifted --output DIR
 run --plan DIR/plan.json --shard N --output NEW_DIR [--java-prefix JSON]
 run-baseline --plan DIR/plan.json --output NEW_DIR [--java-prefix JSON]
 verify --plan DIR/plan.json --results RESULT_JSON... --baseline-receipt BASELINE_RESULT_JSON
+verify-full --plan PLAN --receipt FULL_RESULT_JSON --reports DOWNLOADED_XML_DIR
 inventory --reports DIR --output FILE
 --selftest
 
@@ -28,7 +29,9 @@ verify; одного зелёного Maven недостаточно. SHA пла
 группам. Обычный baseline не получает фильтра -Dtest, shifted получает только
 прежние два S3-исключения. Простой inventory JSON не является receipt: нужны
 успешный Maven, полный набор классов, завершение и привязка к плану/SHA.
-Сравнивается мультимножество: @RepeatedTest законно повторяет XML-имя,
+verify-full перечитывает скачанные XML полного прогона и сверяет receipt.
+Он не заменяет независимый baseline в verify(shards) и не обещает обнаружить
+одновременную согласованную подделку receipt+XML. Сравнивается мультимножество: @RepeatedTest законно повторяет XML-имя,
 поэтому запрещать все одинаковые имена нельзя. Отсутствие oracle закрывает gate.
 """
 import argparse
@@ -198,7 +201,7 @@ def validate_result(plan, result):
     require(result['version'] == 1 and result['plan_digest'] == digest(plan), 'Результат от другого плана/SHA')
     require(type(result['shard']) is int and 0 <= result['shard'] <= len(plan['shards']), 'Неверная группа результата')
     require(result['complete'] is True, 'Группа не завершилась')
-    require(result['maven_exit'] == 0, 'Maven завершился с отказом')
+    require(type(result['maven_exit']) is int and result['maven_exit'] == 0, 'Maven завершился с отказом')
     inv = result['inventory']
     expected = (set(plan['classes']) - set(plan['excluded']) if result['shard'] == 0 else set(plan['shards'][result['shard'] - 1]['classes']))
     actual = {s['classname'].split('$')[0] for s in inv['suites']}
@@ -208,7 +211,7 @@ def validate_result(plan, result):
     require(all(c[0].split('$')[0] in expected for c in inv['cases']), 'Чужой testcase')
 
 
-def verify(plan, results, baseline=None):
+def _verify_inventories(plan, results, baseline=None):
     validate_plan(plan)
     require(baseline is not None, 'Обязательный полный baseline receipt отсутствует')
     validate_result(plan, baseline)
@@ -222,6 +225,45 @@ def verify(plan, results, baseline=None):
     require(cases == expected, 'Executed/skipped inventory отличается от полного baseline')
     return dict(classes=len(plan['classes']) - len(plan['excluded']), suites=sum(len(r['inventory']['suites']) for r in results),
                 tests=len(cases), skipped=sum(c[2] == 'skipped' for c in cases), mode=plan['mode'], revision=plan['revision'])
+
+
+def check_xml_match(receipt, actual):
+    require(Counter(map(tuple, actual['cases'])) == Counter(map(tuple, receipt['inventory']['cases'])),
+            'XML testcase/status/multiplicity отличается от receipt')
+    def counters(inv):
+        return Counter((s['classname'], s['tests'], s['skipped']) for s in inv['suites'])
+    require(counters(actual) == counters(receipt['inventory']), 'XML suite counters отличаются от receipt')
+
+
+def compare_xml(plan, receipt, reports):
+    actual = inventory(reports)
+    validate_result(plan, dict(receipt, inventory=actual))
+    check_xml_match(receipt, actual)
+    return actual
+
+def verify(plan, results, baseline=None, reports=None, baseline_reports=None):
+    require(reports is not None and baseline_reports is not None, 'Обязательные XML baseline и каждой группы отсутствуют')
+    validate_plan(plan, ROOT)
+    validate_revision(plan)
+    require(len(reports) == len(results), 'Нет XML каталога группы')
+    compare_xml(plan, baseline, baseline_reports)
+    for result, directory in zip(results, reports):
+        compare_xml(plan, result, directory)
+    return _verify_inventories(plan, results, baseline)
+
+
+def verify_full(plan, receipt, reports):
+    # Это приём полного штатного запуска, не независимый oracle для shards.
+    # Fresh output гарантирует producer run; время файлов этого не доказывает.
+    validate_plan(plan, ROOT)
+    validate_revision(plan)
+    validate_result(plan, receipt)
+    require(receipt['shard'] == 0 and receipt.get('execution_kind') == 'full-baseline',
+            'Нужен receipt полного нешардированного исполнения')
+    actual = compare_xml(plan, receipt, reports)
+    return dict(revision=plan['revision'], mode=plan['mode'], classes=len(plan['classes']) - len(plan['excluded']),
+                suites=len(actual['suites']), tests=len(actual['cases']),
+                skipped=sum(c[2] == 'skipped' for c in actual['cases']))
 
 
 def run(plan, shard, output, prefix, timeout=1800):
@@ -292,6 +334,10 @@ def main():
     p.add_argument('--plan', required=True)
     p.add_argument('--results', nargs='+', required=True)
     p.add_argument('--baseline-receipt', required=True)
+    p = sub.add_parser('verify-full')
+    p.add_argument('--plan', required=True)
+    p.add_argument('--receipt', required=True)
+    p.add_argument('--reports', required=True)
     p = sub.add_parser('inventory')
     p.add_argument('--reports', required=True)
     p.add_argument('--output', required=True)
@@ -306,12 +352,14 @@ def main():
             for group in plan['shards']:
                 (args.output / ('shard-' + str(group['id']) + '.txt')).write_text('\n'.join(group['classes']) + '\n')
             print(json.dumps({g['id']: g['estimated_seconds'] for g in plan['shards']}))
+        elif args.action == 'verify-full':
+            print(json.dumps(verify_full(load(args.plan), load(args.receipt), args.reports), ensure_ascii=False))
         elif args.action == 'inventory':
             save(args.output, inventory(args.reports))
         elif args.action == 'verify':
             validate_plan(load(args.plan), ROOT)
             validate_revision(load(args.plan))
-            print(json.dumps(verify(load(args.plan), [load(p) for p in args.results], load(args.baseline_receipt)), ensure_ascii=False))
+            print(json.dumps(verify(load(args.plan), [load(p) for p in args.results], load(args.baseline_receipt), [Path(p).parent / 'reports' for p in args.results], Path(args.baseline_receipt).parent / 'reports'), ensure_ascii=False))
         else:
             prefix = json.loads(args.java_prefix)
             require(isinstance(prefix, list) and all(isinstance(s, str) for s in prefix), 'Префикс должен быть argv')

@@ -78,7 +78,7 @@ def main():
             results.append(dict(version=1, plan_digest=m['digest'](plan), shard=group['id'], complete=True,
                                 maven_exit=0, inventory=dict(suites=suites, cases=cases)))
         baseline = dict(version=1,plan_digest=m['digest'](plan),shard=0,execution_kind='full-baseline',complete=True,maven_exit=0,inventory=dict(suites=[v for r in results for v in r['inventory']['suites']], cases=sorted(c for r in results for c in r['inventory']['cases'])))
-        original_verify = m['verify']
+        original_verify = m['_verify_inventories']
         def verify(p, rows, receipt=baseline):
             return original_verify(p, rows, receipt)
         rejected(lambda: original_verify(plan,results), 'отсутствие обязательного receipt')
@@ -173,13 +173,114 @@ def main():
         m['save'](plan_path, cli_plan)
         paths = []
         for i, result in enumerate(cli_results):
-            p = root / ('result-' + str(i) + '.json')
+            p = root / ('shard-output-' + str(i)) / 'result.json'
+            p.parent.mkdir()
             m['save'](p, result)
             paths.append(str(p))
-        receipt_path = root / 'baseline-receipt.json'
+        receipt_path = root / 'baseline-output' / 'result.json'
+        receipt_path.parent.mkdir()
         cli_baseline = dict(version=1,plan_digest=m['digest'](cli_plan),shard=0,execution_kind='full-baseline',complete=True,maven_exit=0,inventory=dict(suites=[v for r in cli_results for v in r['inventory']['suites']],cases=[v for r in cli_results for v in r['inventory']['cases']]))
         m['save'](receipt_path,cli_baseline)
+        def write_reports(inv,directory):
+            directory.mkdir(exist_ok=True)
+            for suite in inv['suites']:
+                entries=[c for c in inv['cases'] if c[0]==suite['classname']]
+                element=ET.Element('testsuite',name=suite['classname'],tests=str(len(entries)),skipped=str(sum(c[2]=='skipped' for c in entries)),errors='0',failures='0',time='1')
+                for cls,name,status in entries:
+                    node=ET.SubElement(element,'testcase',classname=cls,name=name)
+                    if status=='skipped':ET.SubElement(node,'skipped')
+                ET.ElementTree(element).write(directory/('TEST-'+suite['classname']+'.xml'))
+        write_reports(cli_baseline['inventory'],receipt_path.parent/'reports')
+        for path,result in zip(paths,cli_results):write_reports(result['inventory'],Path(path).parent/'reports')
+
+        # Полный путь B проверяет доставленные XML отдельно от receipt.
+        full = copy.deepcopy(cli_baseline)
+        full['inventory']['cases'].append(copy.deepcopy(full['inventory']['cases'][0]))
+        first_class=full['inventory']['cases'][0][0]
+        next(v for v in full['inventory']['suites'] if v['classname']==first_class)['tests']+=1
+        full_receipt=root/'full-receipt.json'
+        full_reports=root/'full-reports'
+        full_reports.mkdir()
+        for suite in full['inventory']['suites']:
+            entries=[c for c in full['inventory']['cases'] if c[0]==suite['classname']]
+            element=ET.Element('testsuite',name=suite['classname'],tests=str(len(entries)),skipped='0',errors='0',failures='0',time='1')
+            for cls,name,status in entries: ET.SubElement(element,'testcase',classname=cls,name=name)
+            ET.ElementTree(element).write(full_reports/('TEST-'+suite['classname']+'.xml'))
+        m['save'](full_receipt,full)
+        full_command=[sys.executable,str(TOOL),'verify-full','--plan',str(plan_path),'--receipt',str(full_receipt),'--reports',str(full_reports)]
+        healthy=subprocess.run(full_command,capture_output=True,text=True)
+        require(healthy.returncode==0,'verify-full живая fixture не прошла: '+healthy.stderr)
+        checks+=1
+        first_xml=full_reports/('TEST-'+first_class+'.xml')
+        original_xml=first_xml.read_bytes()
+        for mutation in ('loss','extra','skip','rename','error','missing'):
+            element=ET.fromstring(original_xml)
+            if mutation=='loss':
+                element.remove(element.findall('testcase')[0]);element.set('tests','1')
+            elif mutation=='extra':
+                element.append(copy.deepcopy(element.findall('testcase')[0]));element.set('tests','3')
+            elif mutation=='skip':
+                ET.SubElement(element.findall('testcase')[0],'skipped');element.set('skipped','1')
+            elif mutation=='rename': element.findall('testcase')[0].set('name','unknownReplacement()')
+            elif mutation=='error':
+                ET.SubElement(element.findall('testcase')[0],'error');element.set('errors','1')
+            if mutation=='missing': first_xml.unlink()
+            else: ET.ElementTree(element).write(first_xml)
+            red_full=subprocess.run(full_command,capture_output=True,text=True)
+            require(red_full.returncode==1,'verify-full принял XML '+mutation+': '+red_full.stderr)
+            first_xml.write_bytes(original_xml)
+            checks+=1
+        for field,value in [('complete',False),('maven_exit',1),('maven_exit',False),('execution_kind','shard'),('shard',1),('plan_digest','b'*64)]:
+            bad_full=copy.deepcopy(full);bad_full[field]=value;m['save'](full_receipt,bad_full)
+            red_full=subprocess.run(full_command,capture_output=True,text=True)
+            require(red_full.returncode==1,'verify-full принял неверный receipt '+field)
+            checks+=1
+        bad_counters=copy.deepcopy(full)
+        bad_counters['inventory']['suites'][0]['tests']+=1
+        m['save'](full_receipt,bad_counters)
+        counters_full=subprocess.run(full_command,capture_output=True,text=True)
+        require(counters_full.returncode==1 and 'suite counters' in counters_full.stderr,'verify-full принял чужие suite counters')
+        checks+=1
+        m['save'](full_receipt,full)
+        stale_plan=copy.deepcopy(cli_plan);stale_plan['backend_digest']='b'*64;m['save'](plan_path,stale_plan)
+        stale_receipt=copy.deepcopy(full);stale_receipt['plan_digest']=m['digest'](stale_plan);m['save'](full_receipt,stale_receipt)
+        stale_full=subprocess.run(full_command,capture_output=True,text=True)
+        require(stale_full.returncode==1 and 'Backend-входы' in stale_full.stderr,'verify-full принял stale backend')
+        m['save'](full_receipt,full)
+        m['save'](plan_path,m['make_plan'](ROOT,2,'shifted',m['current_revision'](),{}))
+        mode_full=subprocess.run(full_command,capture_output=True,text=True)
+        require(mode_full.returncode==1,'verify-full смешал режимы ordinary/shifted')
+        m['save'](plan_path,cli_plan)
+        checks+=2
+        old_plan=copy.deepcopy(cli_plan);old_plan['revision']='b'*40;m['save'](plan_path,old_plan)
+        old_receipt=copy.deepcopy(full);old_receipt['plan_digest']=m['digest'](old_plan);m['save'](full_receipt,old_receipt)
+        red_full=subprocess.run(full_command,capture_output=True,text=True)
+        require(red_full.returncode==1 and 'SHA' in red_full.stderr,'verify-full принял старую голову')
+        m['save'](plan_path,cli_plan)
+        checks+=1
+        full_receipt.unlink()
+        missing_receipt=subprocess.run(full_command,capture_output=True,text=True)
+        require(missing_receipt.returncode==2,'verify-full потерял неизвестный missing receipt')
+        m['save'](full_receipt,full)
+        empty_dir=root/'empty-reports';empty_dir.mkdir()
+        empty_full=subprocess.run(full_command[:-1]+[str(empty_dir)],capture_output=True,text=True)
+        require(empty_full.returncode==2 and 'Нет XML' in empty_full.stderr,'verify-full пустые XML не дали неизвестный результат')
+        checks+=2
         command = [sys.executable, str(TOOL), 'verify', '--plan', str(plan_path), '--baseline-receipt', str(receipt_path), '--results']
+        for mutation in ('loss','duplicate','rename','skip'):
+            both_rows=copy.deepcopy(cli_results)
+            both_baseline=copy.deepcopy(cli_baseline)
+            for cases in (both_rows[0]['inventory']['cases'],both_baseline['inventory']['cases']):
+                if mutation=='loss':cases.pop(0)
+                elif mutation=='duplicate':cases.append(copy.deepcopy(cases[0]))
+                elif mutation=='rename':cases[0][1]='coordinatedReplacement()'
+                else:cases[0][2]='skipped'
+            m['save'](paths[0],both_rows[0]);m['save'](receipt_path,both_baseline)
+            coordinated=subprocess.run(command+paths,capture_output=True,text=True)
+            require(coordinated.returncode==1 and 'XML testcase' in coordinated.stderr,'verify принял координированную подмену receipts '+mutation)
+            checks+=1
+        m['save'](paths[0],cli_results[0]);m['save'](receipt_path,cli_baseline)
+        rejected(lambda:m['verify'](cli_plan,cli_results,cli_baseline),'публичный verify без обязательных XML')
         for mutation in ('loss','duplicate','rename','skip'):
             broken=copy.deepcopy(cli_results)
             cases=broken[0]['inventory']['cases']
@@ -187,11 +288,12 @@ def main():
             elif mutation=='duplicate': cases.append(cases[0])
             elif mutation=='rename': cases[0][1]='changed()'
             else: cases[0][2]='skipped'
-            bad_path=root/('broken-'+mutation+'.json')
+            bad_path=Path(paths[0])
             m['save'](bad_path,broken[0])
             red_inventory=subprocess.run(command+[str(bad_path)]+paths[1:],capture_output=True,text=True)
-            require(red_inventory.returncode==1 and 'Executed/skipped' in red_inventory.stderr, 'CLI принял '+mutation)
+            require(red_inventory.returncode==1 and 'XML testcase' in red_inventory.stderr, 'CLI принял '+mutation)
             checks+=1
+        m['save'](paths[0],cli_results[0])
         no_receipt=subprocess.run([sys.executable,str(TOOL),'verify','--plan',str(plan_path),'--results']+paths,capture_output=True,text=True)
         require(no_receipt.returncode==2 and '--baseline-receipt' in no_receipt.stderr,'CLI имеет путь без обязательного oracle')
         checks+=1
