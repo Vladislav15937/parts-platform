@@ -1,0 +1,40 @@
+name: Production image with BuildKit cache
+description: 'Собрать полный Dockerfile и проверить SHA внутри jar'
+inputs:
+  sha:
+    description: 'Полный SHA проверяемого дерева'
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Проверяемое дерево
+      shell: bash
+      env:
+        IMAGE_SHA: ${{ inputs.sha }}
+      run: test "$IMAGE_SHA" = "$(git rev-parse HEAD)"
+    - name: Buildx
+      uses: docker/setup-buildx-action@v3
+    # Только main сохраняет слои: PR не становится источником доверенного
+    # кэша. Внутренние ключи BuildKit включают COPY/RUN и все их входы;
+    # scope разделяет платформы и изменения рецепта/зависимостей.
+    - name: Production Dockerfile
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: Dockerfile
+        platforms: linux/amd64
+        load: true
+        push: false
+        tags: partsflow:ci
+        build-args: APP_VERSION=${{ inputs.sha }}
+        cache-from: type=gha,scope=partsflow-linux-amd64-${{ hashFiles('Dockerfile', '.dockerignore', 'pom.xml', '.mvn/**', 'frontend/package.json', 'frontend/package-lock.json') }}
+        cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope=partsflow-linux-amd64-{0}', hashFiles('Dockerfile', '.dockerignore', 'pom.xml', '.mvn/**', 'frontend/package.json', 'frontend/package-lock.json')) || '' }}
+      env:
+        # Автоматическая .dockerbuild-копия никем не потребляется и не должна
+        # занимать квоту artifacts (правило ci-artifacts-guard).
+        DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    - name: SHA и frontend в собранном runtime
+      shell: bash
+      env:
+        IMAGE_SHA: ${{ inputs.sha }}
+      run: python3 tools/ci-image.py verify "$IMAGE_SHA"
