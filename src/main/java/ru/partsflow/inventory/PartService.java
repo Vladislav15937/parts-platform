@@ -1745,6 +1745,7 @@ public class PartService {
      */
     @Transactional(readOnly = true)
     public StockSearch searchAvailable(String query, int limit, StockFilter filter) {
+        ru.partsflow.platform.tenant.CatalogTableLocks.beforeRead(jdbc);
         // «фара камри» приводится к «фара Camry», «225 55 18» — к размеру
         // по полям: покупатель звонит и говорит по-русски и словами.
         Match match = matchFor(query);
