@@ -1167,6 +1167,9 @@ def catalog_data_selftest(cell, failures):
         SELECT row_to_json(t) FROM public.spring_session t ORDER BY primary_id;
         SELECT row_to_json(t) FROM public.spring_session_attributes t ORDER BY attribute_name;
         SELECT id, md5sum, orderexecuted FROM public.databasechangelog ORDER BY orderexecuted;
+        SELECT row_to_json(t) FROM public.feature_flag t ORDER BY feature_key;
+        SELECT row_to_json(t) FROM public.feature_flag_pilot t ORDER BY feature_key, tenant_id;
+        SELECT row_to_json(t) FROM public.feature_flag_change t ORDER BY id;
     """
     before = cell.psql(query, capture=True)
     import importlib.util

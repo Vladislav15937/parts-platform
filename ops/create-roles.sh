@@ -95,6 +95,11 @@ verify_role() {  # роль пароль база psql psql_login
         "запись в public.spring_session_attributes|$(all_of public.spring_session_attributes SELECT INSERT UPDATE DELETE)"
         "запись в public.mail_message|$(all_of public.mail_message SELECT INSERT UPDATE DELETE)"
         "запись в public.mail_event_pending|$(all_of public.mail_event_pending SELECT INSERT UPDATE DELETE)"
+        "признаки: чтение и переключение|$(all_of public.feature_flag SELECT UPDATE)"
+        "пилот: чтение, добавление и удаление|$(all_of public.feature_flag_pilot SELECT INSERT DELETE)"
+        "журнал переключений: чтение и добавление|$(all_of public.feature_flag_change SELECT INSERT)"
+        "журнал переключений: НЕТ правки и стирания|NOT has_table_privilege('$role', 'public.feature_flag_change', 'UPDATE, DELETE')"
+        "журнал переключений: sequence|has_sequence_privilege('$role', 'public.feature_flag_change_id_seq', 'USAGE')"
         "чтение public.service_admin|has_table_privilege('$role', 'public.service_admin', 'SELECT')"
         "журнал допусков: чтение и добавление|$(all_of public.admin_access_grant SELECT INSERT)"
         "журнал допусков: НЕТ правки и стирания|NOT has_table_privilege('$role', 'public.admin_access_grant', 'UPDATE, DELETE')"
@@ -239,6 +244,11 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.mail_event_pending TO $role;
 -- прав прежнего прогона не отнимает.
 -- Те же права выдаёт накат общей схемы (SchemaGrants.applyCellTables).
 GRANT SELECT ON public.service_admin TO $role;
+REVOKE ALL ON public.feature_flag, public.feature_flag_pilot, public.feature_flag_change FROM $role;
+GRANT SELECT, UPDATE ON public.feature_flag TO $role;
+GRANT SELECT, INSERT, DELETE ON public.feature_flag_pilot TO $role;
+GRANT SELECT, INSERT ON public.feature_flag_change TO $role;
+GRANT USAGE, SELECT ON SEQUENCE public.feature_flag_change_id_seq TO $role;
 REVOKE UPDATE, DELETE ON public.admin_access_grant FROM $role;
 GRANT SELECT, INSERT ON public.admin_access_grant TO $role;
 GRANT UPDATE (closed_at, closed_by) ON public.admin_access_grant TO $role;
