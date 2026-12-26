@@ -1380,26 +1380,12 @@ PY
             # Целость копии проверяется ДО запуска: красное от сломанного
             # синтаксиса говорило бы о подделке, а не о стороже (урок 0198).
             bash -n "$FAKES/$name_one"
-            set +e
-            MIRROR_SELFTEST_CHILD=1 bash "$FAKES/$name_one" --selftest \
-                >"$tmp/fake.log" 2>&1
-            rc=$?
-            set -e
-            # Подделка обязана валить самопроверку СВОИМ случаем, а не тем, что
-            # у копии развалилось окружение. Копия со сломанным корнем краснеет
-            # на ВСЕХ случаях разом — и тогда любая ожидаемая фраза «находится»
-            # сама. Ровно так три случая здесь один раз и зазеленели ложно,
-            # поэтому признак окружения проверяется отдельно и раньше.
-            if grep -q 'настоящий ops/images.yml не принимается' "$tmp/fake.log"; then
-                red "  ✗ у подделки ${name_one} развалилось окружение — она не доказывает ничего"
-                sed 's/^/      /' "$tmp/fake.log" >&2; bad=1
-            elif [ "$rc" != 0 ] && grep -q "$want_say" "$tmp/fake.log"; then
-                printf '  ✓ возврат дефекта: %s валит самопроверку\n' "$name_one"
-            else
-                red "  ✗ подделка ${name_one} обязана валить самопроверку словами «${want_say}»"
-                sed 's/^/      /' "$tmp/fake.log" >&2; bad=1
-            fi
+            python3 tools/selftest-batch.py add "$tmp/mutants.jsonl" \
+                "$FAKES/$name_one" "$name_one" "$want_say" \
+                'настоящий ops/images.yml не принимается'
         done
+        python3 tools/selftest-batch.py run "$tmp/mutants.jsonl" MIRROR_SELFTEST_CHILD || bad=1
+
         rm -f "$FAKES"/mirror-fake-*.sh
     fi
 

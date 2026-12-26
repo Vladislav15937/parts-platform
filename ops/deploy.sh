@@ -2133,10 +2133,19 @@ selftest() {
     # это ШАГ целиком: «снять метку» (set_env DEPLOY_COPY_DB с пустым
     # значением) иначе совпал бы с «поставить метку», стоящей раньше.
     line_of() {  # образец
-        case "$1" in
-            =*) printf '%s\n' "$plan" | grep -n -x -F -- "ШАГ: ${1#=}" | head -n1 | cut -d: -f1 ;;
-            *)  printf '%s\n' "$plan" | grep -n -F -- "$1" | head -n1 | cut -d: -f1 ;;
-        esac
+        # Этот поиск повторяется во всех испорченных копиях. Встроенный read
+        # сохраняет номера и точное/частичное совпадение без четырёх процессов
+        # grep/head/cut на каждое утверждение.
+        local row number=0 pattern="$1"
+        while IFS= read -r row; do
+            number=$((number + 1))
+            case "$pattern" in
+                =*) [ "$row" = "ШАГ: ${pattern#=}" ] || continue ;;
+                *) case "$row" in *"$pattern"*) ;; *) continue ;; esac ;;
+            esac
+            printf '%s\n' "$number"
+            return 0
+        done <<< "$plan"
     }
 
     # План выкладки: переменные оболочки про базы снимаются — у compose они
@@ -2953,7 +2962,8 @@ EOF
     else
         returns_defect() {  # имя случая, программа sed, образец подделки, образец красного
             local f out rc
-            f=$(mktemp ops/.deploy-0214-XXXXXX 2>/dev/null) || f=""
+            mkdir -p .scratch
+            f=$(mktemp .scratch/.deploy-0214-XXXXXX 2>/dev/null) || f=""
             if [ -z "$f" ]; then nope "$1: подделку некуда положить — возврат дефекта не проверен"; return; fi
             sed "$2" "$0" > "$f"
             if ! grep -q -- "$3" "$f"; then
@@ -2964,17 +2974,9 @@ EOF
                 nope "$1: подделка синтаксически сломана — её красное говорило бы не о том"
                 rm -f "$f"; return
             fi
-            out=$(DEPLOY_SELFTEST_FAKE=yes bash "$f" --selftest 2>&1)
-            rc=$?
-            rm -f "$f"
-            if [ "$rc" = 0 ]; then
-                nope "ВОЗВРАТ ДЕФЕКТА, $1: подделка самопроверку ПРОШЛА"
-                return
-            fi
-            case "$out" in
-                *"$4"*) say "ВОЗВРАТ ДЕФЕКТА, $1: подделка валит самопроверку — и валит на «$4»" ;;
-                *) nope "ВОЗВРАТ ДЕФЕКТА, $1: подделка покраснела не тем местом: $(printf '%s\n' "$out" | grep '✗' | head -2 | tr '\n' ' ')" ;;
-            esac
+            python3 tools/selftest-batch.py add "$dir/mutants.jsonl" "$f" "$1" "$4" \
+                || { nope "$1: не удалось поставить подделку в очередь"; rm -f "$f"; }
+
         }
         # 18а. Прежнее условие обратно: базовая копия старше дампа снова запирает
         #      удаление. Это состояние ячейки шесть суток из семи — то есть
@@ -3578,6 +3580,11 @@ EOF
         returns_defect "имя копии снова не видит баз кластера" \
             's|^        cluster=$(pg -c "SELECT datname FROM pg_database") .. return 2$|        cluster="" # podelka-0127g|' \
             'podelka-0127g$' "БАЗА КЛАСТЕРА С ХВОСТОМ _2"
+    fi
+
+    if [ -f "$dir/mutants.jsonl" ]; then
+        python3 tools/selftest-batch.py run "$dir/mutants.jsonl" DEPLOY_SELFTEST_FAKE \
+            || bad=$((bad + 1))
     fi
 
     if [ "$bad" != 0 ]; then
