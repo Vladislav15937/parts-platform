@@ -1,0 +1,117 @@
+import { rightsAs } from '../test/rights';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+import { PartCard } from './PartCard';
+import type { CatalogRow, Warehouse } from '../inventory/catalog';
+
+describe('архив позиции', () => {
+  let writes: unknown[];
+  beforeEach(() => {
+    writes = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/archive')) {
+        writes.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 204 });
+      }
+      return json([]);
+    }));
+  });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+  it('владелец отправляет ручной архив и перечитывает склад', async () => {
+    const changed = vi.fn();
+    render(<PartCard {...props(row())} rights={rightsAs('OWNER')} onChanged={changed} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'В архив' }));
+    await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    expect(writes).toEqual([{ archived: true, confirmed: false }]);
+  });
+  it('возврат требует подтверждения и сохраняет историю доступной', async () => {
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal('confirm', confirm);
+    render(<PartCard {...props(row())} rights={rightsAs('OWNER')} archived />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Вернуть из архива' }));
+    expect(writes).toEqual([]);
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуть из архива' }));
+    await waitFor(() => expect(writes).toEqual([{ archived: false, confirmed: true }]));
+    expect(screen.getByRole('button', { name: 'История' })).toBeTruthy();
+  });
+  it('сотрудник видит причину и не распоряжается архивом', async () => {
+    render(<PartCard {...props(row())} />);
+    expect((await screen.findByRole('button', { name: 'В архив' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Архивом распоряжается владелец разборки')).toBeTruthy();
+    expect(writes).toEqual([]);
+  });
+});
+const WAREHOUSES: Warehouse[] = [{ id: 2, name: 'Ткацкая' }];
+
+function props(row: CatalogRow) {
+  return {
+    row,
+    warehouses: WAREHOUSES,
+    rights: rightsAs('STOREKEEPER'),
+    onClose: () => {},
+    onChanged: () => {},
+  };
+}
+
+function row(): CatalogRow {
+  return {
+    id: 42,
+    number: 300042,
+    code: 'B-40219',
+    title: 'Фара левая Toyota Camry',
+    qualityGrade: null,
+    condition: null,
+    brand: 'Toyota',
+    model: 'Camry',
+    generation: null,
+    yearFrom: null,
+    yearTo: null,
+    body: null,
+    engine: null,
+    year: null,
+    donorCode: null,
+    price: 12500,
+    installationPrice: null,
+    color: null,
+    description: null,
+    note: null,
+    manufacturer: null,
+    marking: null,
+    section: null,
+    cellCode: null,
+    sideLr: null,
+    sideFr: null,
+    qty: 1,
+    oem: null,
+    crosses: null,
+    photoUrl: null,
+    supply: null,
+    equipment: null,
+    partName: null,
+    published: null,
+    barcode: null,
+    legacyCode: null, dromAdNumber: null,
+    videoUrl: null,
+    textBlock: null,
+    weightKg: null,
+    dimensions: null,
+    packageDimensions: null,
+    packageWeightKg: null,
+    createdAt: null,
+    updatedAt: null,
+    updatedByName: null,
+    priceChangedAt: null,
+    priceChangedByName: null,
+    photoCount: 0,
+    stock: { '2': 1 },
+  };
+}
+
+function json(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}

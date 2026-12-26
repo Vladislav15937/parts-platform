@@ -38,7 +38,7 @@ public interface PartRepository extends JpaRepository<Part, Long> {
      */
     @Query(value = """
             SELECT * FROM part
-            WHERE to_tsvector('russian', coalesce(title, '') || ' '
+            WHERE NOT is_archived AND to_tsvector('russian', coalesce(title, '') || ' '
                     || coalesce(description, '') || ' ' || coalesce(marking, ''))
                 @@ plainto_tsquery('russian', :query)
             ORDER BY ts_rank(to_tsvector('russian', coalesce(title, '') || ' '
@@ -60,7 +60,7 @@ public interface PartRepository extends JpaRepository<Part, Long> {
     @Query(value = """
             SELECT p.* FROM part p
             JOIN part_oem o ON o.part_id = p.id
-            WHERE o.normalized = :normalized
+            WHERE o.normalized = :normalized AND NOT p.is_archived
             """, nativeQuery = true)
     List<Part> findByNormalizedOem(@Param("normalized") String normalized);
 
@@ -76,7 +76,7 @@ public interface PartRepository extends JpaRepository<Part, Long> {
             SELECT DISTINCT p.* FROM part p
             JOIN part_applicability a ON a.part_id = p.id
             JOIN part_stock ps ON ps.part_id = p.id AND ps.qty - ps.qty_reserved > 0
-            WHERE a.brand_id = :brandId
+            WHERE NOT p.is_archived AND a.brand_id = :brandId
               AND (:modelId IS NULL OR a.model_id = :modelId OR a.model_id IS NULL)
               AND (:generationId IS NULL OR a.generation_id = :generationId OR a.generation_id IS NULL)
             ORDER BY p.updated_at DESC

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLockedScroll } from '../ui/useLockedScroll';
-import { ApiError } from '../api/client';
+import { request, ApiError } from '../api/client';
 import {
   addApplicability,
   loadApplicability,
@@ -52,9 +52,10 @@ import { useMounted } from '../ui/useMounted';
  */
 /** Дата без времени: в карточке время правки — шум. */
 
-export function PartCard({ row, warehouses, rights, extraFields, applicability = true,
-                          quality = true, onClose, onChanged, onDonorParts }: {
+export function PartCard({ row, warehouses, rights: givenRights, extraFields, applicability = true,
+                          quality = true, archived = false, onClose, onChanged, onDonorParts }: {
   row: CatalogRow;
+  archived?: boolean;
   warehouses: Warehouse[];
   /** Права вошедшего (задача 0044): недоступное погашено и названо. */
   rights: Rights;
@@ -104,6 +105,9 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
 
   // Перевозит кладовщик наравне с владельцем: деталь у него в руках,
   // и решение «переставить на другой склад» — это работа, а не расход.
+  const rights: Rights = archived
+    ? { ...givenRights, has: () => false, any: () => false }
+    : givenRights;
   const [moving, setMoving] = useState(false);
   const [moveFrom, setMoveFrom] = useState<number | null>(null);
   const [moveTo, setMoveTo] = useState<number | null>(null);
@@ -128,6 +132,23 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
   // и себестоимость — продавец, торгующийся с покупателем, не должен уметь
   // подвинуть себе нижнюю границу.
   const [editing, setEditing] = useState(false);
+  const [archiveError, setArchiveError] = useState('');
+  const [archiving, setArchiving] = useState(false);
+  async function changeArchive() {
+    if (archived && !window.confirm('Вернуть товар из архива?')) return;
+    setArchiving(true);
+    setArchiveError('');
+    try {
+      await request<void>(`/api/parts/${row.id}/archive`, {
+        method: 'PUT', body: { archived: !archived, confirmed: archived },
+      });
+      if (mounted.current) onChanged();
+    } catch (cause) {
+      if (mounted.current) setArchiveError(cause instanceof ApiError ? cause.message : 'Не удалось изменить архив');
+    } finally {
+      if (mounted.current) setArchiving(false);
+    }
+  }
   /**
    * Оценка, какой её видит карточка сейчас. Своя копия нужна ровно затем,
    * чтобы плашка показала выбранное, не закрывая окно: остальные действия
@@ -640,6 +661,12 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
               <span> ₽</span>
             </div>
 
+            <button type="button" className="button--ghost" disabled={!rights.owner || archiving}
+              onClick={() => void changeArchive()}>
+              {archived ? 'Вернуть из архива' : 'В архив'}
+            </button>
+            {!rights.owner && <p className="note">Архивом распоряжается владелец разборки</p>}
+            {archiveError && <p className="note note--error">{archiveError}</p>}
             {!editing && (rights.has('part.edit') ? (
               <button
                 type="button"

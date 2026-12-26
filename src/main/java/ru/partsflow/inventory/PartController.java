@@ -47,6 +47,15 @@ public class PartController {
         this.identity = identity;
     }
 
+    @org.springframework.web.bind.annotation.ResponseStatus(HttpStatus.NO_CONTENT)
+    @PutMapping("/{id}/archive")
+    @PreAuthorize("principal.owner()")
+    public void archive(@PathVariable Long id, @RequestBody ArchiveRequest request) {
+        partService.archive(id, request.archived(), request.confirmed(), CurrentUser.memberId());
+    }
+
+    public record ArchiveRequest(boolean archived, boolean confirmed) {}
+
     /**
      * История позиции: правки и движения остатка.
      *

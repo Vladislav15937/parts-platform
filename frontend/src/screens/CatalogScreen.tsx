@@ -79,10 +79,24 @@ function columnTitle(key: string): string {
   return COLUMNS.find((c) => c.key === key)?.title ?? key;
 }
 
-export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed,
+export function CatalogScreen(props: Omit<Parameters<typeof CatalogContent>[0], 'archived'>) {
+  const [archived, setArchived] = useState(false);
+  return <>
+    <div className="tabs">
+      <button type="button" className={!archived ? 'tab tab--active' : 'tab'}
+        onClick={() => setArchived(false)}>Склад</button>
+      <button type="button" className={archived ? 'tab tab--active' : 'tab'}
+        onClick={() => setArchived(true)}>Архив</button>
+    </div>
+    <CatalogContent {...props} key={String(archived)} archived={archived} />
+  </>;
+}
+
+function CatalogContent({ archived = false, rights, donorFilter = null, onDonorFilterUsed,
   basketLines, onBasketChange, onOpenBasket,
 }: {
   rights: Rights;
+  archived?: boolean;
   basketLines?: BasketLine[];
   onBasketChange?: (lines: BasketLine[]) => void;
   onOpenBasket?: () => void;
@@ -203,7 +217,7 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed,
   }
 
   const load = useCallback((next: CatalogQuery) => {
-    loadCatalog(next)
+    loadCatalog({ ...next, archived, missing: archived || next.missing })
       .then((found) => {
         if (mounted.current) {
           for (const row of found.rows) seen.current.set(row.id, row);
@@ -214,7 +228,7 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed,
       .catch((cause) => {
         if (mounted.current) setError(describe(cause, 'Склад не загрузился'));
       });
-  }, [mounted]);
+  }, [mounted, archived]);
 
   // Настройка экрана живёт на сервере, за сотрудником: «даже если он закрыл
   // браузер, выключил компьютер, открыл в другом браузере или из другого
@@ -354,7 +368,7 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed,
   return (
     <section className="screen screen--wide">
       <h2>
-        Склад{' '}
+        {archived ? 'Архивные товары' : 'Склад'}{' '}
         <span className="muted counter">
           {page === null ? '' : goods(page.total)}
         </span>
@@ -363,7 +377,7 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed,
       <div className="seller-head">
         <div className="tabs">
           <button type="button" className={selling ? 'tab tab--active' : 'tab'}
-            onClick={() => { setSelling(true); setSelecting(false); }}>Продажа</button>
+            disabled={archived} onClick={() => { setSelling(true); setSelecting(false); }}>Продажа</button>
           <button type="button" className={!selling ? 'tab tab--active' : 'tab'}
             onClick={() => setSelling(false)}>Редактирование</button>
         </div>
@@ -514,7 +528,7 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed,
         <button type="button" className="button--ghost" onClick={() => setSettings(!settings)}>
           Настроить таблицу
         </button>
-        {!selling && <>
+        {!selling && !archived && <>
           {rights.has('part.edit') ? (
             <button
               type="button"
@@ -566,13 +580,13 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed,
             Прячется здесь и отбивается на сервере — спрятанная кнопка
             при открытом адресе это не защита, а закрытый адрес при видимой
             кнопке — обещание, которое не выполняется. */}
-        {rights.has('export.table') ? (
+        {!archived && (rights.has('export.table') ? (
           <a className="button--ghost" href={exportUrl(query)} download>
             Скачать таблицу
           </a>
         ) : (
           <LockedAction permission="export.table" label="Скачать таблицу" />
-        )}
+        ))}
       </div>
 
       {/* Накладка со снимками — вне таблицы: внутри её обрезал бы контейнер
@@ -616,6 +630,7 @@ export function CatalogScreen({ rights, donorFilter = null, onDonorFilterUsed,
       {card !== null && (
         <PartCard
           row={card}
+          archived={archived}
           warehouses={warehouses}
           rights={rights}
           onClose={() => setCard(null)}

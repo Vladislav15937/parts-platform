@@ -294,7 +294,7 @@ public class DromPriceGenerator {
                     LEFT JOIN catalog.model am ON am.id = a.model_id
                    GROUP BY a.part_id
               ) fit ON fit.part_id = p.id
-             WHERE p.is_published
+             WHERE p.is_published AND NOT p.is_archived
                -- Колёса в прайс запчастей не идут: у площадки для шин
                -- и дисков свой формат со своими полями, и объявление
                -- «Шина 195/65 R15» среди запчастей уедет в чужую категорию.
