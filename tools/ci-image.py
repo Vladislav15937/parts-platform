@@ -49,7 +49,7 @@ def digest(path):
 
 def verify_jar(content, sha):
     with zipfile.ZipFile(io.BytesIO(content)) as jar:
-        info = jar.read('BOOT-INF/classes/META-INF/build-info.properties').decode('utf-8')
+        info = jar.read('META-INF/build-info.properties').decode('utf-8')
         versions = re.findall(r'^build\.sha=(.*)$', info, re.MULTILINE)
         if versions != [sha]:
             raise ValueError('SHA внутри jar не совпадает с проверяемым деревом')

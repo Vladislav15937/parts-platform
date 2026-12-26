@@ -18,7 +18,7 @@ import yaml
 def jar_bytes(sha, frontend=True):
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, 'w') as jar:
-        jar.writestr('BOOT-INF/classes/META-INF/build-info.properties', f'build.sha={sha}\n')
+        jar.writestr('META-INF/build-info.properties', f'build.sha={sha}\n')
         if frontend:
             jar.writestr('BOOT-INF/classes/static/index.html', '<html>production</html>')
     return stream.getvalue()
@@ -67,6 +67,18 @@ def run(subject):
             self.assertEqual(names.count('cp'), 2)
             self.assertNotIn('build', names)
             self.assertNotIn('buildx', names)
+
+        def test_production_jar_layout(self):
+            # Реальная linux/amd64 сборка cf45 хранит build-info в корне jar,
+            # а frontend — под BOOT-INF/classes. Общая ошибочная фикстура
+            # раньше скрывала отказ helper на исправном production-образе.
+            content = io.BytesIO()
+            with zipfile.ZipFile(content, 'w') as jar:
+                jar.writestr('META-INF/build-info.properties', f'build.sha={self.sha}\n')
+                jar.writestr('BOOT-INF/classes/static/index.html', '<html>runtime frontend</html>')
+            subject.verify_jar(content.getvalue(), self.sha)
+            with zipfile.ZipFile(content) as jar:
+                self.assertNotIn('BOOT-INF/classes/META-INF/build-info.properties', jar.namelist())
 
         def test_wrong_version(self):
             self.backend.sha = 'd' * 40
