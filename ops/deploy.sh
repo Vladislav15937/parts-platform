@@ -2084,6 +2084,7 @@ record() {  # что делали, чем кончилось
 # отказ до этого возвращает всё — и не открывает запись в копии, которую
 # удаляет.
 selftest() {
+    python3 tools/selftest-batch.py check-parent "$0" || return 1
     # ЗДЕСЬ НЕЛЬЗЯ СТАВИТЬ «}» В НУЛЕВОЙ КОЛОНКЕ — ни heredoc'ом, ни
     # многострочной строкой, ни образцом JSON. На такой строке covers_callers
     # возобновляет разбор файла: тело самопроверки он пропускает намеренно
@@ -2101,9 +2102,22 @@ selftest() {
     # «(верхний-уровень)».
     #
     # Нужен многострочный литерал — отступите его «}» хотя бы одним пробелом.
-    local bad=0 dir plan code
+    local bad=0 batch_status=1 dir plan code
     dir=$(mktemp -d)
-    trap 'rm -rf "$dir"' RETURN
+    DEPLOY_SELFTEST_TMP="$dir"
+    batch_pid=""
+    deploy_selftest_cleanup() {
+        if [ -n "${batch_pid:-}" ]; then
+            kill -TERM "$batch_pid" 2>/dev/null || true
+            wait "$batch_pid" 2>/dev/null || true
+        fi
+        if [ -f "$DEPLOY_SELFTEST_TMP/mutants.jsonl" ]; then
+            python3 tools/selftest-batch.py cleanup "$DEPLOY_SELFTEST_TMP/mutants.jsonl"
+        fi
+        rm -rf "$DEPLOY_SELFTEST_TMP"
+    }
+    trap 'exit 1' TERM INT
+    trap deploy_selftest_cleanup RETURN EXIT
 
     local sha=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
     local copy=parts_green_b1b1b1b1b1b1
@@ -3583,16 +3597,31 @@ EOF
     fi
 
     if [ -f "$dir/mutants.jsonl" ]; then
-        python3 tools/selftest-batch.py run "$dir/mutants.jsonl" DEPLOY_SELFTEST_FAKE \
-            || bad=$((bad + 1))
+        python3 tools/selftest-batch.py run "$dir/mutants.jsonl" DEPLOY_SELFTEST_FAKE &
+        batch_pid=$!
+        wait "$batch_pid" || bad=$((bad + 1))
+        batch_pid=""
     fi
 
     if [ "$bad" != 0 ]; then
         red "Самопроверка не прошла: $bad"
         return 1
     fi
-    green "Самопроверка пройдена"
-    return 0
+    # Зелёный итог достижим только из подтверждённого runtime-результата.
+    # Начальное состояние остаётся красным и при пропуске всего batch-блока.
+    if [ -n "${DEPLOY_SELFTEST_FAKE:-}" ]; then
+        batch_status=0
+    else
+        if python3 tools/selftest-batch.py verify "$dir/mutants.jsonl" 21; then
+            batch_status=0
+        fi
+    fi
+    if [ "$batch_status" = 0 ]; then
+        green "Самопроверка пройдена"
+    else
+        red "ПОЛНЫЙ ПАКЕТ: итог не подтверждён"
+    fi
+    return "$batch_status"
 }
 
 if [ -n "${selftest_requested:-}" ]; then
