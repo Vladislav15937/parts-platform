@@ -89,6 +89,10 @@ class AuthorSignedTest {
             Map.entry("platform/admin/AdminAccess.java", new Allowed(2,
                     "кто из администраторов сервиса просит доступ: public.service_admin,"
                             + " у него нет ни логина разборки, ни номера сотрудника")),
+            Map.entry("platform/features/FeatureFlags.java", new Allowed(1,
+                    "автор переключения — public.service_admin, не сотрудник разборки;"
+                            + " у него нет логина разборки и номера сотрудника;"
+                            + " снимок имени журнала проверяет FeatureFlagsTest.switchWithoutDeployAndAudit")),
             Map.entry("platform/admin/ServiceAdmins.java", new Allowed(1,
                     "заведение учётной записи администратора сервиса — запись")),
             Map.entry("platform/admin/ServiceAdminAuthenticationProvider.java", new Allowed(2,

@@ -31,7 +31,10 @@ function FlagEditor({ initial, tenants }: { initial: FeatureFlag; tenants: Tenan
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const mounted = useMounted();
-  return <form className="card" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+  const blocked = !flag.owner.trim() ? 'Укажите владельца признака.'
+    : !flag.reviewOn ? 'Укажите срок удаления признака.'
+    : flag.mode === 'PILOT' && flag.pilotCodes.length === 0 ? 'Выберите хотя бы одну компанию пилота.' : '';
+  return <form noValidate className="card" onSubmit={(event) => { event.preventDefault(); void save(); }}>
     <h4>{initial.title}</h4>
     <p>Сейчас: {modeTitle(saved.mode)}. {saved.changedBy === null ? 'Начальное состояние'
       : `${saved.changedBy} · ${momentText(saved.changedAt)}`}</p>
@@ -59,9 +62,10 @@ function FlagEditor({ initial, tenants }: { initial: FeatureFlag; tenants: Tenan
     </fieldset>}
     {error && <p role="alert" className="note note--error">{error}</p>}
     <div className="row">
-      <button disabled={busy || (flag.mode === 'PILOT' && flag.pilotCodes.length === 0)}>Сохранить включение</button>
+      <button disabled={busy || Boolean(blocked)}>Сохранить включение</button>
       <button type="button" className="button--ghost" disabled={busy} onClick={() => void loadHistory()}>Кто переключал</button>
     </div>
+    {blocked && <p className="note">{blocked}</p>}
     {history && <div><p>Показано {history.items.length} из {history.total} переключений.</p>
       {history.items.length === 0 && <p>Переключений ещё не было.</p>}
       <ul>{history.items.map((entry, index) => <li key={`${entry.changedAt}-${index}`}>
@@ -73,6 +77,7 @@ function FlagEditor({ initial, tenants }: { initial: FeatureFlag; tenants: Tenan
   </form>;
 
   async function save() {
+    if (busy || blocked) return;
     setBusy(true); setError('');
     try {
       await changeFeature(flag);
