@@ -7,14 +7,16 @@ import type { CatalogRow, Warehouse } from '../inventory/catalog';
 
 describe('архив позиции', () => {
   let writes: unknown[];
+  let fits: unknown[];
   beforeEach(() => {
     writes = [];
+    fits = [];
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith('/archive')) {
         writes.push(JSON.parse(String(init?.body)));
         return new Response(null, { status: 204 });
       }
-      return json([]);
+      return json(String(input).endsWith('/applicability') ? fits : []);
     }));
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -35,6 +37,17 @@ describe('архив позиции', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Вернуть из архива' }));
     await waitFor(() => expect(writes).toEqual([{ archived: false, confirmed: true }]));
     expect(screen.getByRole('button', { name: 'История' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Изменить' })).toBeNull();
+    expect(screen.queryByText(/попросите владельца/)).toBeNull();
+  });
+  it('архивная применимость доступна для чтения без удаления', async () => {
+    fits = [{ id: 8, brand: 'Toyota', model: 'Camry', generation: null,
+      yearFrom: null, yearTo: null, verified: true }];
+    render(<PartCard {...props(row())} rights={rightsAs('OWNER')} archived />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Применимость' }));
+    const remove = await screen.findByRole('button', { name: 'убрать' });
+    expect((remove as HTMLButtonElement).disabled).toBe(true);
+    expect(writes).toEqual([]);
   });
   it('сотрудник видит причину и не распоряжается архивом', async () => {
     render(<PartCard {...props(row())} />);
