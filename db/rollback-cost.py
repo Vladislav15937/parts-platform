@@ -486,8 +486,8 @@ def cost(sets, frm, to, out=print, floor=None):
         return []
     losing = [cs for cs in steps if cs.risky]
     out(f"Откат с версии {frm} до версии {to}: {plural(len(steps))}, "
-        + (f"из них теряют данные {len(losing)}."
-           if losing else "и ни один из них не теряет данных."))
+        + (f"из них с рискованными операциями {len(losing)}."
+           if losing else "рискованных операций в откатах нет."))
     out("")
     unnamed = []
     for cs in steps:
