@@ -46,6 +46,11 @@ INSERT INTO public.feature_flag (feature_key, title, mode, owner, review_on)
     VALUES ('sales_returns', 'Возвраты', 'ENABLED', 'Владелец сервиса', CURRENT_DATE + 90);
 
 --rollback-теряет режимы включения возможностей, выбор пилотных компаний и историю переключений; после повторного наката возвраты включены для всех, остальные записи и выбор пилотов не восстанавливаются
+-- Как и 027, отказываем на непустой ячейке до собственной транзакции
+-- удаления: иначе 027 остановит цепочку уже после потери этих таблиц и
+-- строки 028 в DATABASECHANGELOG. Пустая ячейка разворачивается целиком.
+--rollback ALTER TABLE public.tenant_registry ADD CONSTRAINT tenant_registry_rollback_requires_empty CHECK (false);
+--rollback ALTER TABLE public.tenant_registry DROP CONSTRAINT tenant_registry_rollback_requires_empty;
 --rollback DROP TABLE public.feature_flag_change;
 --rollback DROP TABLE public.feature_flag_pilot;
 --rollback DROP TABLE public.feature_flag;
