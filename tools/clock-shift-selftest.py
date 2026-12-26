@@ -21,7 +21,7 @@ SCRIPT = SUPPORT / 'clock-shift-run.sh'
 
 
 class ClockRun(unittest.TestCase):
-    def run_clock(self, mode='budget', other_check=False, component=None, grouped=False, backend=False):
+    def run_clock(self, mode='budget', other_check=False, component=None, grouped=False, backend=False, loss_check=False):
         with tempfile.TemporaryDirectory(prefix='parts-clock-test-') as tmp:
             root = Path(tmp)
 
@@ -33,6 +33,8 @@ class ClockRun(unittest.TestCase):
 
             executable('tools/clock-shift-run.sh', SCRIPT.read_text(encoding='utf-8'))
             executable('ops/deploy.sh', '#!/bin/sh\n# --selftest\necho selftest-complete\n')
+            if loss_check:
+                executable('tools/deploy-loss-check.py', '#!/usr/bin/env python3\nimport sys\n# --selftest --unit-test\nprint("loss-unit-ran")\nsys.exit(0 if sys.argv[1:] == ["--unit-test"] else 2)\n')
             if other_check:
                 executable('tools/check.sh', '#!/bin/sh\n# --selftest\necho other-complete\n')
             executable('frontend/node_modules/.bin/vitest', '#!/bin/sh\necho "Tests 1 passed"\n')
@@ -91,7 +93,8 @@ os.execv(sys.argv[2], sys.argv[2:])
                 saved = json.loads((root / 'results/result.json').read_text())
                 self.assertEqual(saved['complete'], True)
                 self.assertEqual(saved['exit'], result.returncode)
-                self.assertEqual([r['file'] for r in saved['rows']], ['ops/deploy.sh'])
+                self.assertEqual([r['file'] for r in saved['rows']], ['ops/deploy.sh'] + (['tools/deploy-loss-check.py'] if loss_check else []))
+                self.assertTrue(all(r['plain'] == r['shifted'] == 0 for r in saved['rows']), saved)
             return result, calls
 
     def test_heavy_check_has_equal_measured_budget_and_still_runs_twice(self):
@@ -133,6 +136,14 @@ os.execv(sys.argv[2], sys.argv[2:])
         self.assertEqual(len(calls), 2)
         self.assertNotIn('Бэкенд', result.stdout)
         self.assertNotIn('Фронтенд:', result.stdout)
+
+    def test_loss_check_keeps_both_unit_attempts_with_supported_flag(self):
+        result, calls = self.run_clock(component='selfchecks', grouped=True, loss_check=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        loss = [c for c in calls if c['command'][0] == './tools/deploy-loss-check.py']
+        self.assertEqual([c['command'][1] for c in loss], ['--unit-test', '--unit-test'])
+        self.assertEqual([c['shifted'] for c in loss], [False, True])
+        self.assertIn('live0120', result.stdout)
 
     def test_backend_component_checks_exact_calendar_before_shard(self):
         result, calls = self.run_clock(component='backend', backend=True)
