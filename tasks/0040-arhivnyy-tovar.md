@@ -1,8 +1,8 @@
 ---
 id: 0040
 title: «Архивный товар» — позиция, снятая с работы, но не списанная
-status: новая
-assignee: —
+status: в работе
+assignee: coder (ветка feature/0040-archive-parallel)
 source: разведка 08.09.2026, карточка товара
 pr: —
 ---
