@@ -22,11 +22,14 @@ describe('поступления', () => {
     doc = null;
     unpostRefusal = null;
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const url = String(input).split('?editorToken=')[0]!;
       const method = init?.method ?? 'GET';
       const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
       calls.push({ method, url, body });
 
+      if (url.endsWith('/editor') || url.endsWith('/editor/release')) {
+        return json({ editable: true, owner: 'Приёмщик', device: 'Chrome · Linux' });
+      }
       if (url.includes('/api/intake/supplies') && method === 'POST') {
         return json({ id: 77, number: (body as { number: string }).number }, 201);
       }

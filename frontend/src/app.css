@@ -3142,3 +3142,13 @@ hr {
   border: 1px solid currentColor; border-radius: 1rem; padding: .2rem .55rem; margin: .2rem; }
 .fit-selection__chip:has(input:checked) { background: #e1efed; }
 .fit-selection__chip input { min-height: 0; width: 1rem; height: 1rem; padding: 0; margin: 0; }
+
+/* Плашка остаётся над документом и окном набора: чтение доступно и при чужом замке. */
+.income-editor {
+  padding: 12px;
+  margin: 12px 0;
+  background: #fff8e1;
+  border: 1px solid #f5d477;
+  border-radius: 3px;
+  overflow-wrap: anywhere;
+}
