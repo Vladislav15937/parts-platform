@@ -9,7 +9,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import jakarta.persistence.EntityManager;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
@@ -26,11 +30,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.math.BigDecimal;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.any;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -38,6 +41,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = "spring.jpa.hibernate.ddl-auto=none")
 @AutoConfigureMockMvc
+@Import(PartArchiveTest.ReserveHarness.class)
 class PartArchiveTest extends PostgresTestBase {
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -61,8 +65,8 @@ class PartArchiveTest extends PostgresTestBase {
     @Autowired
     private PlatformTransactionManager transactionManager;
 
-    @SpyBean
-    private StockReservationRepository reservations;
+    @Autowired
+    private ReserveCheckpoint reserveCheckpoint;
 
     private long owner;
     private long partId;
@@ -74,6 +78,7 @@ class PartArchiveTest extends PostgresTestBase {
 
     @BeforeEach
     void fixtures() {
+        reserveCheckpoint.clear();
         jdbc.update("DELETE FROM public.tenant_registry WHERE tenant_id = 4103");
         jdbc.update("""
                 INSERT INTO public.tenant_registry (tenant_id, schema_name, company_name, code)
@@ -169,27 +174,26 @@ class PartArchiveTest extends PostgresTestBase {
         var requiresNew = new TransactionTemplate(transactionManager);
         requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         var committedArchive = new AtomicBoolean(false);
-        doAnswer(call -> {
-            // Вторая транзакция коммитит архив после проверки корзины,
-            // но до самой инструкции резерва. Убираем именно окно между ними.
-            if (committedArchive.compareAndSet(false, true)) {
-                requiresNew.execute(tx -> {
-                    parts.archive(partId, true, false, owner);
-                    return null;
-                });
-            }
-            return call.callRealMethod();
-        }).when(reservations).reserve(eq(Long.valueOf(partId)), eq(Long.valueOf(warehouse)), any());
+        reserveCheckpoint.arm(partId, () -> {
+            // Вторая настоящая транзакция коммитит архив после проверки
+            // корзины, но до UPDATE. Ручной harness затем всегда вызывает super.
+            requiresNew.execute(tx -> {
+                parts.archive(partId, true, false, owner);
+                return null;
+            });
+            committedArchive.set(true);
+        });
 
-        mvc.perform(post("/api/deals").with(csrf()).session(session)
+        var reply = mvc.perform(post("/api/deals").with(csrf()).session(session)
                         .contentType(MediaType.APPLICATION_JSON).content(dealBody(warehouse, true)))
-                .andExpect(status().isConflict())
-                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.message")
-                        .value(org.hamcrest.Matchers.containsString("архив")));
+                .andReturn();
         assertThat(committedArchive).isTrue();
-        assertThat(reserved()).isEqualByComparingTo("0");
         assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?",
                 Boolean.class, partId)).isTrue();
+        status().isConflict().match(reply);
+        org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.message")
+                .value(org.hamcrest.Matchers.containsString("архив")).match(reply);
+        assertThat(reserved()).isEqualByComparingTo("0");
     }
 
     @Test
@@ -275,6 +279,58 @@ class PartArchiveTest extends PostgresTestBase {
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().is(expected)).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         return JSON.readTree(response);
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class ReserveHarness {
+        @Bean
+        ReserveCheckpoint reserveCheckpoint() {
+            return new ReserveCheckpoint();
+        }
+
+        @Bean
+        @Primary
+        StockReservationRepository checkpointReservations(EntityManager entityManager,
+                PartChangeLog changes, StockNaming naming, PartNaming partNaming,
+                ReserveCheckpoint checkpoint) {
+            return new CheckpointReservations(entityManager, changes, naming, partNaming, checkpoint);
+        }
+    }
+
+    static class CheckpointReservations extends StockReservationRepository {
+        private final ReserveCheckpoint checkpoint;
+
+        CheckpointReservations(EntityManager entityManager, PartChangeLog changes,
+                StockNaming naming, PartNaming partNaming, ReserveCheckpoint checkpoint) {
+            super(entityManager, changes, naming, partNaming);
+            this.checkpoint = checkpoint;
+        }
+
+        @Override
+        public void reserve(Long partId, Long warehouseId, BigDecimal quantity) {
+            checkpoint.beforeReserve(partId);
+            super.reserve(partId, warehouseId, quantity);
+        }
+    }
+
+    static class ReserveCheckpoint {
+        private record Hook(Long partId, Runnable action) {}
+        private final AtomicReference<Hook> pending = new AtomicReference<>();
+
+        void arm(Long partId, Runnable action) {
+            pending.set(new Hook(partId, action));
+        }
+
+        void clear() {
+            pending.set(null);
+        }
+
+        void beforeReserve(Long partId) {
+            Hook hook = pending.get();
+            if (hook != null && hook.partId().equals(partId) && pending.compareAndSet(hook, null)) {
+                hook.action().run();
+            }
+        }
     }
 
     private void archive(MockHttpSession session, String body, int expected) throws Exception {
