@@ -11,8 +11,9 @@ import { useMounted } from '../ui/useMounted';
 type Selected = { row: CatalogRow; quantity: string; cost: string; overhead: string; requestId: string };
 
 /** Повторная закупка: выбор карточек не правит их розничную цену или себестоимость. */
-export function NewIncomeGoods({ incomeId, existingIds, seesMoney, onAdded, onClose }: {
+export function NewIncomeGoods({ incomeId, editorToken, existingIds, seesMoney, onAdded, onClose }: {
   incomeId: number;
+  editorToken?: string;
   existingIds: number[];
   seesMoney: boolean;
   onAdded: (doc: Income) => void;
@@ -61,7 +62,7 @@ export function NewIncomeGoods({ incomeId, existingIds, seesMoney, onAdded, onCl
       for (const s of selected) {
         const doc = await addIncomeItem(incomeId, { partId: s.row.id,
           quantity: numberOf(s.quantity), price: null, costPrice: seesMoney ? numberOf(s.cost) : 0,
-          overhead: seesMoney ? numberOf(s.overhead) : 0, note: null, requestId: s.requestId });
+          overhead: seesMoney ? numberOf(s.overhead) : 0, note: null, requestId: s.requestId }, editorToken);
         if (!mounted.current) return;
         onAdded(doc);
         setSelected((rows) => rows.filter((row) => row.row.id !== s.row.id));

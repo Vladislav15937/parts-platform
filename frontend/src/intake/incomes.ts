@@ -136,20 +136,20 @@ export interface IncomeItem {
 }
 
 /** «+ Добавить»: позиция в черновик — карточка без остатка и строка документа. */
-export function addIncomeItem(id: number, item: IncomeItem): Promise<Income> {
-  return request<Income>(`/api/intake/incomes/${id}/items`, { method: 'POST', body: item });
+export function addIncomeItem(id: number, item: IncomeItem, editorToken?: string): Promise<Income> {
+  return request<Income>(`/api/intake/incomes/${id}/items` + editorQuery(editorToken), { method: 'POST', body: item });
 }
 
-export function postIncome(id: number): Promise<Income> {
-  return request<Income>(`/api/intake/incomes/${id}/post`, { method: 'POST' });
+export function postIncome(id: number, editorToken?: string): Promise<Income> {
+  return request<Income>(`/api/intake/incomes/${id}/post` + editorQuery(editorToken), { method: 'POST' });
 }
 
-export function unpostIncome(id: number): Promise<Income> {
-  return request<Income>(`/api/intake/incomes/${id}/unpost`, { method: 'POST' });
+export function unpostIncome(id: number, editorToken?: string): Promise<Income> {
+  return request<Income>(`/api/intake/incomes/${id}/unpost` + editorQuery(editorToken), { method: 'POST' });
 }
 
-export function cancelIncome(id: number): Promise<Income> {
-  return request<Income>(`/api/intake/incomes/${id}/cancel`, { method: 'POST' });
+export function cancelIncome(id: number, editorToken?: string): Promise<Income> {
+  return request<Income>(`/api/intake/incomes/${id}/cancel` + editorQuery(editorToken), { method: 'POST' });
 }
 
 /**
@@ -169,4 +169,25 @@ export function newRequestId(): string {
     return crypto.randomUUID();
   }
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+/** Ответ замка не содержит токена другой вкладки или контактов сотрудника. */
+export interface IncomeEditor {
+  editable: boolean;
+  owner: string | null;
+  device: string | null;
+}
+
+function editorQuery(token?: string): string {
+  return token === undefined ? '' : `?editorToken=${encodeURIComponent(token)}`;
+}
+
+export function pulseIncomeEditor(id: number, token: string): Promise<IncomeEditor> {
+  return request<IncomeEditor>(`/api/intake/incomes/${id}/editor`, {
+    method: 'POST', body: { token, device: navigator.userAgent.slice(0, 300) },
+  });
+}
+
+export function releaseIncomeEditor(id: number, token: string): Promise<void> {
+  return request<void>(`/api/intake/incomes/${id}/editor/release`, { method: 'POST', body: { token } });
 }

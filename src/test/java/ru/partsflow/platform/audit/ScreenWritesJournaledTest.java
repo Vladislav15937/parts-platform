@@ -84,6 +84,9 @@ class ScreenWritesJournaledTest {
      * через экран. Ключ — {@code Файл#метод}.
      */
     static final Map<String, String> NOT_UI = Map.ofEntries(
+            Map.entry("IncomeEditing#pulse", "служебный пульс редактора0374, только editor_*; бизнесовые поля не меняет"),
+            Map.entry("IncomeEditing#release", "снятие собственной редакторской аренды0374, только editor_*"),
+            Map.entry("IncomeEditing#clearLease", "снятие редакторской аренды0374 после операции; сама операция пишет историю документа"),
             Map.entry("StockLedger#*", "остаток, статус и адрес полки — журнал движений, не правка полей"),
             Map.entry("DromApplicabilityService#*", "массовый разбор блока «Подходит»; решение 0325 —"
                     + " не правка полей, а разложение уже записанного текста"),
