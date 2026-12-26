@@ -100,6 +100,44 @@ class RuntimeRoleTest extends PostgresTestBase {
     }
 
     @Test
+    @DisplayName("Признаки переключаются рабочей ролью, журнал остаётся неизменяемым после повторной выдачи прав")
+    void featureFlagHistoryIsAppendOnlyForRuntimeRole() {
+        createRole();
+        jdbc.execute("GRANT ALL ON public.feature_flag_change TO " + ROLE);
+        grants.applyCellTables();
+        grants.applyCellTables();
+        jdbc.update("""
+                INSERT INTO public.feature_flag(feature_key,title,mode,owner,review_on)
+                VALUES ('runtime-flags-test','Проба','ENABLED','Проба',current_date+30)
+                ON CONFLICT (feature_key) DO NOTHING
+                """);
+        jdbc.update("""
+                INSERT INTO public.service_admin(login,password_hash,display_name)
+                VALUES ('runtime-flags-test','x','Проба') ON CONFLICT DO NOTHING
+                """);
+        Long admin = jdbc.queryForObject("SELECT id FROM public.service_admin WHERE login='runtime-flags-test'",Long.class);
+        JdbcTemplate runtime = new JdbcTemplate(runtimeDataSource());
+        try {
+            assertThat(runtime.update("UPDATE public.feature_flag SET mode='DISABLED' WHERE feature_key='runtime-flags-test'")).isEqualTo(1);
+            runtime.update("INSERT INTO public.feature_flag_pilot(feature_key,tenant_id) VALUES ('runtime-flags-test',900000)");
+            assertThat(runtime.update("DELETE FROM public.feature_flag_pilot WHERE feature_key='runtime-flags-test'")).isEqualTo(1);
+            runtime.update("""
+                    INSERT INTO public.feature_flag_change(feature_key,mode,owner,review_on,pilot_codes,admin_id,admin_name)
+                    VALUES ('runtime-flags-test','DISABLED','Проба',current_date+30,'',?,'Проба')
+                    """,admin);
+            assertThat(runtime.queryForObject("SELECT count(*) FROM public.feature_flag_change WHERE feature_key='runtime-flags-test'",Long.class)).isPositive();
+            assertThatThrownBy(() -> runtime.update("UPDATE public.feature_flag_change SET owner=owner WHERE feature_key='runtime-flags-test'"))
+                    .hasStackTraceContaining("permission denied");
+            assertThatThrownBy(() -> runtime.update("DELETE FROM public.feature_flag_change WHERE feature_key='runtime-flags-test'"))
+                    .hasStackTraceContaining("permission denied");
+        } finally {
+            jdbc.update("DELETE FROM public.feature_flag_change WHERE feature_key='runtime-flags-test'");
+            jdbc.update("DELETE FROM public.feature_flag_pilot WHERE feature_key='runtime-flags-test'");
+            jdbc.update("DELETE FROM public.feature_flag WHERE feature_key='runtime-flags-test'");
+        }
+    }
+
+    @Test
     @DisplayName("История допусков администратора: добавлять и закрывать можно, стирать и переписывать нет")
     void adminAccessHistoryIsAppendOnlyForRuntimeRole() {
         createRole();

@@ -34,6 +34,7 @@ import java.util.Optional;
 @Service
 public class SalesService {
 
+    private final ru.partsflow.platform.features.FeatureFlags features;
     private final DealRepository dealRepository;
     private final DealReturnRepository dealReturnRepository;
     private final PaymentRepository paymentRepository;
@@ -66,7 +67,9 @@ public class SalesService {
                         CustomerService customers,
                         PreorderService preorders,
                         ru.partsflow.inventory.PartNaming partNaming,
-                        org.springframework.jdbc.core.JdbcTemplate jdbc) {
+                        org.springframework.jdbc.core.JdbcTemplate jdbc,
+                        ru.partsflow.platform.features.FeatureFlags features) {
+        this.features = features;
         this.partNaming = partNaming;
         this.customers = customers;
         this.preorders = preorders;
@@ -757,6 +760,7 @@ public class SalesService {
     public DealReturn registerReturn(Long dealId, Long warehouseId, List<ReturnRequest> requests,
                                      String reason, boolean refundToAccount,
                                      Long paymentSourceId, Long managerId) {
+        features.requireReturns();
         if (requests == null || requests.isEmpty()) {
             throw new IllegalArgumentException("Возврат без позиций не имеет смысла");
         }
@@ -812,6 +816,7 @@ public class SalesService {
     /** Отменяет незавершённый возврат: склад и касса ещё не тронуты. */
     @Transactional
     public DealReturn cancelReturn(Long returnId, Long managerId) {
+        features.requireReturns();
         DealReturn dealReturn = dealReturnRepository.findById(returnId)
                 .orElseThrow(() -> NotFound.DEAL_RETURN.error(returnId));
 

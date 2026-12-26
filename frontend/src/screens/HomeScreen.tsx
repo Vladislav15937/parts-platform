@@ -1,3 +1,4 @@
+import { FeatureAvailability, useReturnsEnabled } from '../features/availability';
 import { useEffect, useState } from 'react';
 import { useSession } from '../auth/SessionProvider';
 import { useOutbox } from '../outbox/useOutbox';
@@ -51,6 +52,11 @@ import { MEMBERS_RIGHTS, TABS, allowed, neededFor, sectionName, type Tab, type T
  * экранов приёмщику не нужны, ссылками он не делится.
  */
 export function HomeScreen() {
+  return <FeatureAvailability><HomeWorkspace /></FeatureAvailability>;
+}
+
+function HomeWorkspace() {
+  const returnsEnabled = useReturnsEnabled();
   const { state, signOut } = useSession();
   const online = useOnline();
   const { status, refresh: refreshReference } = useReference();
@@ -179,7 +185,7 @@ export function HomeScreen() {
           же новом экране, и разошёлся бы молча. */}
       <nav className="rail">
         <div className="rail__brand">PartsFlow</div>
-        {TABS.map((item) => {
+        {TABS.filter((item) => item.id !== 'returns' || returnsEnabled).map((item) => {
           const count = badges[item.id] ?? 0;
           const open = allowed(item, rights);
           return (
@@ -309,7 +315,7 @@ export function HomeScreen() {
         />
       )}
 
-      {!locked && tab === 'returns' && (
+      {returnsEnabled && !locked && tab === 'returns' && (
         <ReturnsScreen
           onOpenDeal={(dealId) => {
             setOpenDealId(dealId);
