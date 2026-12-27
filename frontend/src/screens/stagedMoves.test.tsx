@@ -283,3 +283,31 @@ function renderRetail(before: (source: string) => Promise<void>, warehouseId: nu
     basketLines={[{ row, quantity: 1, price: '10000' }]} /></FeatureAvailability>);
   return sent;
 }
+
+it('удаление из журнала обновляет реестр перемещений и сохраняет фильтр', async () => {
+  let removed = false;
+  const doc = { id: 7, number: 7, createdAt: new Date().toISOString(), fromWarehouse: 'Основной',
+    toWarehouse: 'Дальний', lines: 1, stage: 'DONE' };
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/features') return Response.json({ stagedMoves: true });
+    if (url === '/api/stock/moves') return Response.json([
+      { ...doc, deletedAt: removed ? doc.createdAt : null, deletable: !removed },
+    ]);
+    if (url === '/api/stock/transfers') return Response.json([{ ...doc, deleted: removed }]);
+    if (url === '/api/stock/documents/7' && init?.method === 'DELETE') {
+      removed = true;
+      return Response.json({ number: 7, docType: 'MOVE', notTaken: [] });
+    }
+    return Response.json([]);
+  }));
+  render(<FeatureAvailability><StockMovesScreen rights={rightsAs('OWNER')} /></FeatureAvailability>);
+  fireEvent.click(await screen.findByText('Выполненные'));
+  expect(await screen.findByText('Выполнен')).toBeTruthy();
+  fireEvent.click(await screen.findByLabelText('Удалить: перемещение №7'));
+  fireEvent.click(await screen.findByText('Удалить документ'));
+  expect(await screen.findByText('Перемещение №7 удалено.')).toBeTruthy();
+  expect(await screen.findByText('Удалён')).toBeTruthy();
+  expect(await screen.findByText('Выполнен (Удалён)')).toBeTruthy();
+  expect(screen.getByText('Выполненные').getAttribute('aria-pressed')).toBe('true');
+});

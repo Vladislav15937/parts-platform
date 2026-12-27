@@ -6,6 +6,7 @@ import {
   SHARED_DEAL_STATUS_NAMES,
   customerName,
   dealItemStatusName,
+  dealProductStatusName,
   dealStatusName,
   dealStatusNameLower,
   sharedDealStatusName,
@@ -24,6 +25,12 @@ import {
  */
 
 describe('слово доезжает до экрана', () => {
+  it('в представлении по товарам статус согласуется со словом «товар»', () => {
+    expect(dealProductStatusName('ISSUED')).toBe('Выдан');
+    expect(dealProductStatusName('RETURNED')).toBe('Возвращён');
+    expect(dealProductStatusName('CANCELLED')).toBe('Снят');
+  });
+
   it.each(Object.keys(DEAL_STATUS_NAMES))('%s не показывается сырым кодом', (status) => {
     expect(dealStatusName(status), `состояние ${status} показано кодом`)
       .not.toBe(status);

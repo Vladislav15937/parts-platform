@@ -97,7 +97,13 @@ export function dealStatusNameLower(status: string): string {
 
 /** Подлежащее в списке по товарам — «товар», в карточке — «позиция». */
 export function dealProductStatusName(status: string): string {
-  return status === 'RESERVED' ? 'Зарезервирован' : dealItemStatusName(status);
+  switch (status) {
+    case 'RESERVED': return 'Зарезервирован';
+    case 'ISSUED': return 'Выдан';
+    case 'RETURNED': return 'Возвращён';
+    case 'CANCELLED': return 'Снят';
+    default: return dealItemStatusName(status);
+  }
 }
 
 /** Состояние позиции сделки словом. */

@@ -28,7 +28,8 @@ function message(cause: unknown) {
   return cause instanceof ApiError ? cause.message : 'Не удалось загрузить перемещения';
 }
 
-export function StagedMoves({ opened, open, onChanged }: {
+export function StagedMoves({ opened, open, onChanged, deletedId }: {
+  deletedId?: number | null;
   opened: number | 'new' | null; open: (id: number | 'new' | null) => void; onChanged: () => void;
 }) {
   const [filter, setFilter] = useState('QUEUE');
@@ -36,6 +37,7 @@ export function StagedMoves({ opened, open, onChanged }: {
   const [queue, setQueue] = useState<MoveRequest[] | null>(null);
   const [selected, setSelected] = useState(new Set<number>());
   const [error, setError] = useState('');
+  // Удаление выполняет нижний журнал. Обновляем реестр на той же вкладке.
   useEffect(() => {
     if (opened !== null) return;
     let active = true;
@@ -47,8 +49,8 @@ export function StagedMoves({ opened, open, onChanged }: {
       .then(([list, rows]) => { if (active) { setDocs(list); setQueue(rows); } })
       .catch(cause => { if (active) setError(message(cause)); });
     return () => { active = false; };
-  }, [opened]);
-  if (typeof opened === 'number') return <Document key={opened} id={opened} close={() => open(null)} onChanged={onChanged} />;
+  }, [opened, deletedId]);
+  if (typeof opened === 'number') return <Document key={`${opened}-${opened === deletedId}`} id={opened} close={() => open(null)} onChanged={onChanged} />;
   if (opened === 'new') return <NewMove queue={queue ?? []} initial={selected} open={open} />;
   if (error) return <p className="note note--error">{error}</p>;
   if (!queue || !docs) return <p>Загружаем…</p>;
@@ -126,7 +128,7 @@ function NewMove({ queue, initial, open }: {
       if (mounted.current) { setError(message(cause)); setBusy(false); }
     }
   }
-  return <fieldset disabled={busy}>
+  return <fieldset className="move-form" disabled={busy}>
     <legend>Новое перемещение</legend>
     <MoveProgress stage="NEW" />
     {error && <p className="note note--error">{error}</p>}

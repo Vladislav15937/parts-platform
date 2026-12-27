@@ -26,6 +26,7 @@ import { useMounted } from '../ui/useMounted';
  */
 export function StockMovesScreen({ rights }: { rights: Rights }) {
   const enabled = useMovesEnabled();
+  const [deletedId, setDeletedId] = useState<number | null>(null);
   const [opened, open] = useState<number | 'new' | null>(null);
   const [documents, setDocuments] = useState<MoveDocument[] | null>(null);
   const [error, setError] = useState('');
@@ -76,6 +77,7 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
       const outcome = await deleteStockDocument(id);
       if (!mounted.current) return;
       setNotice({ text: deletionNotice(outcome), error: false });
+      setDeletedId(id);
       reload();
     } catch (cause) {
       if (mounted.current) setNotice({ text: describe(cause, 'Перевозка не удалена'), error: true });
@@ -169,7 +171,7 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
     <section className="screen screen--wide">
       {enabled && <>
         <h2>Перемещения</h2>
-        <StagedMoves opened={opened} open={open} onChanged={reload} />
+        <StagedMoves deletedId={deletedId} opened={opened} open={open} onChanged={reload} />
       </>}
       {(!enabled || opened === null) && <>
       <h2>Перевозки</h2>

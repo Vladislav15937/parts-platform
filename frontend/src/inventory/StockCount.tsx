@@ -25,7 +25,7 @@ export function StockCount({ stock, reserved, warehouseId, inTransit }: {
   </>;
   // Даже при выключении возможности в рейсе товар ещё не поступил.
   if (!moving) return available;
-  return <span style={{ display: 'inline-grid', gridTemplateColumns: 'auto auto', gap: '0.6em' }}>
+  return <span className="stock-transit">
     <span>{available}</span>
     <span>В пути {moving.toLocaleString('ru-RU')}</span>
   </span>;
