@@ -365,6 +365,35 @@ class StockMoveControllerTest extends PostgresTestBase {
     }
 
     @Test
+    void shortageNamesThePartAndWarehouse() throws Exception {
+        long part = partWithStock("Дверь задняя", 1);
+        jdbc.update("UPDATE public.feature_flag SET mode='PILOT' WHERE feature_key='staged_moves'");
+        jdbc.update("INSERT INTO public.feature_flag_pilot(feature_key,tenant_id) VALUES ('staged_moves',141)");
+        try {
+            String body = mvc.perform(post("/api/stock/transfers").session(login("kladovshchik")).with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON).content("""
+                    {"requestId":"%s","fromWarehouseId":%d,"toWarehouseId":%d,
+                     "requests":[],"items":[{"partId":%d,"quantity":2}]}
+                    """.formatted(java.util.UUID.randomUUID(), fromWarehouse, toWarehouse, part)))
+                    .andExpect(status().isConflict()).andReturn().getResponse()
+                    .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+            assertThat(body).contains("Дверь задняя", "Ткацкая", "свободно 1", "требуется 2");
+            inTenant(() -> jdbc.update("UPDATE part SET is_archived=true WHERE id=?", part));
+            String archived = mvc.perform(post("/api/stock/transfers").session(login("kladovshchik")).with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON).content("""
+                    {"requestId":"%s","fromWarehouseId":%d,"toWarehouseId":%d,
+                     "requests":[],"items":[{"partId":%d,"quantity":1}]}
+                    """.formatted(java.util.UUID.randomUUID(), fromWarehouse, toWarehouse, part)))
+                    .andExpect(status().isConflict()).andReturn().getResponse()
+                    .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+            assertThat(archived).contains("Дверь задняя", "Ткацкая", "в архиве");
+        } finally {
+            jdbc.update("DELETE FROM public.feature_flag_pilot WHERE feature_key='staged_moves' AND tenant_id=141");
+            jdbc.update("UPDATE public.feature_flag SET mode='DISABLED' WHERE feature_key='staged_moves'");
+        }
+    }
+
+    @Test
     void staged() throws Exception {
         var owner = login("vladelec");
         var seller = login("prodavets");
@@ -583,6 +612,10 @@ class StockMoveControllerTest extends PostgresTestBase {
                         .andExpect(status().isConflict());
                 mvc.perform(get(doc).session(owner)).andExpect(jsonPath("$.requests[0].dealNumber").value(number));
             }
+            String file = mvc.perform(get(doc + "/export?wheels=false").session(owner))
+                    .andExpect(status().isOk()).andReturn().getResponse()
+                    .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+            assertThat(file).contains(";\"" + number + "\";\"1\"");
             mvc.perform(get("/api/deals/" + next).session(owner))
                     .andExpect(jsonPath("$.warehouseId").value(toWarehouse));
         } finally {

@@ -17,10 +17,9 @@ import java.net.http.HttpResponse;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// Нужен отдельный контекст. В MockMvc помощник csrf() меняет
-// хранилище токенов на весь срок жизни цепочки фильтров.
+// Общий контекст живых HTTP-тестов. От MockMvc его отделяет RANDOM_PORT.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "app.move-table-http-test=true")
+        properties = "spring.jpa.hibernate.ddl-auto=none")
 class MoveTableHttpTest extends PostgresTestBase {
     private static final String TENANT = "t_000197";
 
@@ -70,6 +69,23 @@ class MoveTableHttpTest extends PostgresTestBase {
         }
     }
 
+    private void addLines(long documentId) {
+        TenantContext.set(TENANT);
+        try {
+            transaction.executeWithoutResult(status -> jdbc.update("""
+                WITH goods AS (
+                    INSERT INTO part (category_id, title, price, product_line)
+                    SELECT 1, 'Товар ' || n, 100, CASE WHEN n % 2 = 0 THEN 'WHEEL' ELSE 'PART' END
+                    FROM generate_series(1, 1200) n ORDER BY n RETURNING id
+                )
+                INSERT INTO stock_document_line (document_id, part_id, qty)
+                SELECT ?, id, 1 FROM goods ORDER BY id
+                """, documentId));
+        } finally {
+            TenantContext.clear();
+        }
+    }
+
     @Test
     void tableRequiresBothPermissionsOverHttp() throws Exception {
         Stock stock = stock();
@@ -100,6 +116,10 @@ class MoveTableHttpTest extends PostgresTestBase {
             var withoutAccess = read(signIn("exporter"), file);
             assertThat(withoutAccess.statusCode()).isEqualTo(403);
             assertThat(withoutAccess.body()).contains("Перевозить товар между складами");
+            var missing = read(owner, base + "/999999/export?wheels=false");
+            assertThat(missing.statusCode()).isEqualTo(400);
+            assertThat(missing.headers().firstValue("Content-Disposition")).isEmpty();
+            addLines(id.longValue());
             var downloaded = read(owner, file);
             assertThat(downloaded.statusCode()).isEqualTo(200);
             assertThat(downloaded.headers().firstValue("Content-Disposition")).get().asString().startsWith("attachment");
@@ -107,6 +127,16 @@ class MoveTableHttpTest extends PostgresTestBase {
             var wheels = read(owner, doc + "/export?wheels=true");
             assertThat(wheels.statusCode()).isEqualTo(200);
             assertThat(wheels.body()).contains("Кол-во в документе").doesNotContain("Фара");
+            var partsRows = downloaded.body().lines().skip(2).toList();
+            var wheelRows = wheels.body().lines().skip(1).toList();
+            assertThat(partsRows).hasSize(600);
+            assertThat(wheelRows).hasSize(600);
+            for (int n = 0; n < 600; n++) {
+                assertThat(partsRows.get(n)).contains("\"Товар " + (2 * n + 1) + " · б/у\"");
+                assertThat(wheelRows.get(n)).contains("\"Товар " + (2 * n + 2) + " · б/у\"");
+            }
+            jdbc.update("UPDATE public.feature_flag SET mode='DISABLED' WHERE feature_key='staged_moves'");
+            assertThat(read(owner, file).statusCode()).isEqualTo(403);
         } finally {
             jdbc.update("DELETE FROM public.feature_flag_pilot WHERE feature_key='staged_moves' AND tenant_id=197");
             jdbc.update("UPDATE public.feature_flag SET mode='DISABLED' WHERE feature_key='staged_moves'");

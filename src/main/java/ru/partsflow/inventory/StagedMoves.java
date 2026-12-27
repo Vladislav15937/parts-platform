@@ -63,11 +63,17 @@ public class StagedMoves {
         return rows(null);
     }
 
+    // После разделения сделки номер в документе остаётся прежним.
+    private static final String DEAL_NUMBER =
+            "coalesce((e.payload->'dealNumbers'->>CAST(r.id AS text))::bigint,d.number)";
+
     private List<QueueRow> rows(Long document) {
         return jdbc.query("""
             SELECT r.id,r.from_warehouse_id,a.name,r.to_warehouse_id,b.name,r.qty,p.title,p.condition,
             """ + " " + PartNaming.primaryOemSql("p") + """
-            ,p.number,coalesce((e.payload->'dealNumbers'->>CAST(r.id AS text))::bigint,d.number),p.id
+            ,p.number,
+            """ + DEAL_NUMBER + """
+            ,p.id
               FROM move_request r JOIN deal_item i ON i.id=r.deal_item_id JOIN deal d ON d.id=i.deal_id
               JOIN part p ON p.id=r.part_id JOIN warehouse a ON a.id=r.from_warehouse_id
               JOIN warehouse b ON b.id=r.to_warehouse_id
@@ -108,13 +114,46 @@ public class StagedMoves {
                          List<StockDocumentHistory.Entry> history) { }
 
     // И для просмотра, и для CSV — одно право на чтение документа.
-    public Detail detail(long id) {
+    public Header header(long id) {
         if (!CurrentUser.require().can(Permission.STOCK_MOVE)) {
             throw new RightsRefusal(PathRightRefusal.words(List.of(Permission.STOCK_MOVE)));
         }
         flags.requireMoves();
-        Header head = headers(id).stream().findFirst().orElseThrow(() -> NotFound.STOCK_DOCUMENT.error(id));
-        return new Detail(head,journal.lines(id),rows(id),history.of(id));
+        return headers(id).stream().findFirst().orElseThrow(() -> NotFound.STOCK_DOCUMENT.error(id));
+    }
+
+    public Detail detail(long id) {
+        return new Detail(header(id), journal.lines(id), rows(id), history.of(id));
+    }
+
+    // Курсор по первичному ключу строк сохраняет порядок MoveJournalService.lines.
+    // Номера сделок собираем только у выбранных позиций, в порядке заявок.
+    @Transactional(readOnly = true)
+    public List<MoveTable.Line> tablePage(Header document, boolean wheels, long after) {
+        return jdbc.query("""
+            WITH page AS (
+                SELECT l.id, l.part_id, p.number, p.title, p.condition, l.qty,
+                """ + PartNaming.primaryOemSql("p") + "\n" + """
+                  FROM stock_document_line l JOIN part p ON p.id=l.part_id
+                 WHERE l.document_id=? AND p.product_line=? AND l.id>?
+                 ORDER BY l.id LIMIT ?
+            ), deals AS (
+                SELECT r.part_id, array_agg(
+                """ + DEAL_NUMBER + " ORDER BY r.requested_at, r.id) AS numbers\n" + """
+                  FROM page JOIN move_request r ON r.part_id=page.part_id
+                  JOIN deal_item i ON i.id=r.deal_item_id JOIN deal d ON d.id=i.deal_id
+                  LEFT JOIN document_event e ON e.document_type='STOCK_DOCUMENT'
+                       AND e.document_id=r.document_id AND e.event_type='MOVE_REQUESTS'
+                 WHERE r.document_id=?
+                 GROUP BY r.part_id
+            )
+            SELECT page.*, deals.numbers FROM page LEFT JOIN deals USING (part_id) ORDER BY page.id
+            """, (rs, n) -> {
+                var numbers = rs.getArray("numbers");
+                return new MoveTable.Line(rs.getLong("id"), rs.getLong("number"), rs.getString("title"),
+                        rs.getString("condition"), rs.getString(PartNaming.OEM_COLUMN), rs.getBigDecimal("qty"),
+                        numbers == null ? List.of() : Arrays.asList((Long[]) numbers.getArray()));
+            }, document.id(), wheels ? "WHEEL" : "PART", after, MoveTable.PAGE_SIZE, document.id());
     }
 
     public record Item(@NotNull Long partId, @NotNull @Positive @Digits(integer=9,fraction=3) BigDecimal quantity) { }
@@ -140,15 +179,12 @@ public class StagedMoves {
                 Long.class,input.fromWarehouseId(),input.toWarehouseId()).size()!=2) {
             throw new IllegalArgumentException("Выберите действующие склады");
         }
-        Map<Long,BigDecimal> totals = new TreeMap<>();
-        for (var item : input.items()) totals.merge(item.partId(), item.quantity(), BigDecimal::add);
-        for (var item : totals.entrySet()) {
-            if (stock.availableQuantity(item.getKey(), input.fromWarehouseId()).compareTo(item.getValue())<0)
-                throw new IllegalStateException("На складе отправления недостаточно свободного товара");
-        }
+        Map<Long, BigDecimal> free = new TreeMap<>();
+        for (var item : input.items()) free.merge(item.partId(), item.quantity(), BigDecimal::add);
+        Map<Long, BigDecimal> totals = new TreeMap<>(free);
         for (var line : chosen) totals.merge(line.part(),line.qty(),BigDecimal::add);
         if (totals.isEmpty()) throw new IllegalArgumentException("Документ пуст");
-        if (!stock.archivedAmong(totals.keySet()).isEmpty()) throw new IllegalStateException("Товар в архиве");
+        documents.requireMovable(input.fromWarehouseId(), free, totals.keySet());
         totals.forEach((part,qty) -> {
             if (qty.precision()-qty.scale()>9) throw new IllegalArgumentException("Слишком большое количество");
             doc.addLine(part,qty,null);

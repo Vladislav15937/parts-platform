@@ -399,7 +399,7 @@ public class CatalogController {
      * байт, статус ответа уже не сменить, и отказ уехал бы двухсотым с телом
      * склада внутри.
      */
-    @PreAuthorize("hasAuthority('export.table')")
+    @PreAuthorize(TableExport.ALLOWED)
     @GetMapping("/export")
     public void export(@RequestParam(required = false) String q,
                        @RequestParam(defaultValue = "true") boolean reserved,

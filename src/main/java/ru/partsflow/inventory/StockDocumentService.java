@@ -521,15 +521,28 @@ public class StockDocumentService {
                 && document.getDocType() != StockDocument.DocumentType.WRITE_OFF) {
             return;
         }
-        java.math.BigDecimal available =
-                stock.availableQuantity(line.getPartId(), document.getWarehouseId());
-        if (available.compareTo(line.getQty()) < 0) {
+        requireAvailable(document.getWarehouseId(), line.getPartId(), line.getQty());
+    }
+
+    @Transactional(readOnly = true)
+    public void requireMovable(Long warehouseId, java.util.Map<Long, BigDecimal> free,
+                               java.util.Set<Long> parts) {
+        stock.archivedAmong(parts).stream().min(Long::compareTo).ifPresent(part -> {
+            throw new IllegalStateException("На складе %s товар в архиве: %s"
+                    .formatted(naming.warehouse(warehouseId), naming.part(part)));
+        });
+        free.forEach((part, qty) -> requireAvailable(warehouseId, part, qty));
+    }
+
+    private void requireAvailable(Long warehouseId, Long partId, BigDecimal quantity) {
+        BigDecimal available = stock.availableQuantity(partId, warehouseId);
+        if (available.compareTo(quantity) < 0) {
             throw new StockReservationRepository.InsufficientStockException(
                     "На складе %s свободно %s, а требуется %s: %s"
-                            .formatted(naming.warehouse(document.getWarehouseId()),
+                            .formatted(naming.warehouse(warehouseId),
                                     available.stripTrailingZeros().toPlainString(),
-                                    line.getQty().stripTrailingZeros().toPlainString(),
-                                    naming.part(line.getPartId())),
+                                    quantity.stripTrailingZeros().toPlainString(),
+                                    naming.part(partId)),
                     null);
         }
     }

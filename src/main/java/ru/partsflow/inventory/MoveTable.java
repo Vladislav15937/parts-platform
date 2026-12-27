@@ -2,7 +2,10 @@ package ru.partsflow.inventory;
 
 import java.io.IOException;
 import java.io.Writer;
+import java.math.BigDecimal;
 import java.text.NumberFormat;
+import java.util.List;
+import java.util.function.LongFunction;
 import java.util.Locale;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -15,23 +18,31 @@ final class MoveTable {
 
     private MoveTable() { }
 
-    static void write(Writer out, StagedMoves.Detail detail, boolean wheels) throws IOException {
+    static final int PAGE_SIZE = 256;
+
+    record Line(long id, long number, String title, String condition, String primaryOem,
+                BigDecimal qty, List<Long> dealNumbers) { }
+
+    static void write(Writer out, LongFunction<List<Line>> load) throws IOException {
         var numbers = NumberFormat.getNumberInstance(Locale.forLanguageTag("ru-RU"));
+        long after = 0;
         out.write('\uFEFF');
         row(out, "Номер", "Наименование", "Номер производителя", "Сделка", "Кол-во в документе");
-        for (var line : detail.lines()) {
-            if (line.wheel() != wheels) {
-                continue;
+        while (true) {
+            List<Line> page = load.apply(after);
+            for (Line line : page) {
+                String deals = line.dealNumbers().stream().map(numbers::format).collect(Collectors.joining(", "));
+                var condition = line.condition() == null ? null : PartCondition.valueOf(line.condition());
+                String title = condition == PartCondition.USED && USED_MARK.matcher(line.title()).find()
+                        ? line.title() : PartCondition.named(line.title(), condition);
+                row(out, numbers.format(line.number()), title, line.primaryOem(),
+                        deals.isEmpty() ? "—" : deals, numbers.format(line.qty()));
             }
-            String deals = detail.requests().stream()
-                    .filter(r -> r.partId() == line.partId())
-                    .map(r -> numbers.format(r.dealNumber()))
-                    .collect(Collectors.joining(", "));
-            var condition = line.condition() == null ? null : PartCondition.valueOf(line.condition());
-            String title = condition == PartCondition.USED && USED_MARK.matcher(line.title()).find()
-                    ? line.title() : PartCondition.named(line.title(), condition);
-            row(out, numbers.format(line.number()), title, line.primaryOem(),
-                    deals.isEmpty() ? "—" : deals, numbers.format(line.qty()));
+            out.flush();
+            if (page.size() < PAGE_SIZE) {
+                return;
+            }
+            after = page.getLast().id();
         }
     }
 

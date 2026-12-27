@@ -30,19 +30,23 @@ public class StagedMovesController {
     public StagedMoves.Detail detail(@PathVariable long id) { return moves.detail(id); }
 
     // Аннотация метода замещает право класса. Общее право на CSV
-    // проверяет контроллер, доступ к накладной — StagedMoves.detail.
+    // проверяет контроллер, доступ к накладной — StagedMoves.header.
     @GetMapping("/{id}/export")
     @PreAuthorize(TableExport.ALLOWED)
     public void export(@PathVariable long id, @RequestParam boolean wheels,
                        HttpServletResponse response) throws IOException {
-        var detail = moves.detail(id);
-        String filename = "Перемещение-" + detail.header().number()
+        var document = moves.header(id);
+        String filename = "Перемещение-" + document.number()
                 + (wheels ? "-колёса.csv" : "-запчасти.csv");
         response.setContentType("text/csv");
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setHeader("Content-Disposition", ContentDisposition.attachment()
                 .filename(filename, StandardCharsets.UTF_8).build().toString());
-        MoveTable.write(response.getWriter(), detail, wheels);
+        // Порция читается через прокси сервиса в собственной транзакции.
+        // Когда пишем байты в сеть, соединение уже вернулось в пул.
+        var out = new java.io.BufferedWriter(new java.io.OutputStreamWriter(
+                response.getOutputStream(), StandardCharsets.UTF_8));
+        MoveTable.write(out, after -> moves.tablePage(document, wheels, after));
     }
 
     @PostMapping
