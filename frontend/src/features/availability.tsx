@@ -4,14 +4,17 @@ import { useMounted } from '../ui/useMounted';
 
 // Отдельный экран можно переиспользовать вне оболочки; рабочий кабинет всегда
 // получает состояние из Provider и закрывает возможность до ответа сервера.
-const MovesContext = createContext(false);
-export const useMovesEnabled = () => useContext(MovesContext);
+// Пока ответ неизвестен, действия по перемещениям закрыты. Розничная
+// продажа тоже ждёт ответа, чтобы не потерять настроенный склад выдачи.
+const MovesContext = createContext<boolean | null>(false);
+export const useMovesAvailability = () => useContext(MovesContext);
+export const useMovesEnabled = () => useMovesAvailability() === true;
 const ReturnsContext = createContext(true);
 export const ReturnsAvailability = ReturnsContext.Provider;
 export const useReturnsEnabled = () => useContext(ReturnsContext);
 
 export function FeatureAvailability({ children }: { children: ReactNode }) {
-  const [moves, setMoves] = useState(false);
+  const [moves, setMoves] = useState<boolean | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [error, setError] = useState(false);
   const mounted = useMounted();
@@ -28,7 +31,7 @@ export function FeatureAvailability({ children }: { children: ReactNode }) {
           setError(false);
         }
       } catch {
-        if (mounted.current) { setMoves(false); setEnabled(false); setError(true); }
+        if (mounted.current) { setMoves(null); setEnabled(false); setError(true); }
       } finally { pending = false; }
     }
     void refresh();

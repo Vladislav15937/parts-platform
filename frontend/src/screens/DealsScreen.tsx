@@ -71,6 +71,10 @@ export function DealsScreen({ onOpenDeal }: { onOpenDeal: (dealId: number) => vo
         </nav>
       </div>
 
+      {moves && view === 'board' && <p className="note">
+        В «Готов к выдаче» попадают и оплаченные сделки. Если товар на другом складе,
+        выдать его можно только после приёмки на складе выдачи.
+      </p>}
       {view !== 'board'
         ? <DealsList key={String(moves && view === 'products')} products={moves && view === 'products'} onOpenDeal={onOpenDeal} />
         : <DealsBoard onOpenDeal={onOpenDeal} />}

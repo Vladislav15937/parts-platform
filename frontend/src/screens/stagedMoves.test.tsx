@@ -128,7 +128,9 @@ it('вкладки подробностей разделяют запчасти 
   const print = vi.spyOn(window, 'print').mockImplementation(() => {});
   try {
     const { container } = render(<StagedMoves opened={4} open={() => {}} onChanged={() => {}} />);
-    fireEvent.click(await screen.findByText('Товары подробно'));
+    const details = await screen.findByText('Товары подробно');
+    expect(container.querySelectorAll('input[type="checkbox"]:disabled')).toHaveLength(2);
+    fireEvent.click(details);
     expect(container.textContent).toContain('Кол-во в документе');
     expect(container.textContent).toContain('A47');
     expect(container.textContent).not.toContain('Шина зимняя');
@@ -169,3 +171,115 @@ it('складская пометка не повторяется в докум�
   expect(moveTitle('Руль (б/у)', 'CONTRACT')).toContain('контрактная');
   expect(moveTitle('Руль', 'USED')).toBe('Руль · б/у');
 });
+
+it.each(['склады', 'настройка', 'возможности'])('нельзя пропустить склад выдачи, пока загружаются %s', async delayed => {
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const sent = renderRetail(async source => { if (source === delayed) await gate; });
+  await screen.findByText(/Клиент: Частное лицо/);
+  const submit = screen.getByRole('button', { name: 'Оформить и отложить' }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  fireEvent.click(submit);
+  expect(sent).toHaveLength(0);
+  resume();
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await waitFor(() => expect(sent).toEqual([expect.objectContaining({ pickupWarehouseId: 3 })]));
+});
+
+it.each(['склады', 'настройка', 'возможности'])('сбой загрузки не выдаёт товар с другого склада — %s', async failed => {
+  const sent = renderRetail(async source => { if (source === failed) throw new Error('Сеть недоступна'); });
+  await screen.findByText(/Клиент: Частное лицо/);
+  const submit = screen.getByRole('button', { name: 'Оформить и отложить' }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  fireEvent.click(submit);
+  expect(sent).toHaveLength(0);
+});
+
+it('после ошибки справочника повтор загрузки возвращает настроенный склад', async () => {
+  let failed = false;
+  const sent = renderRetail(async source => {
+    if (source === 'склады' && !failed) { failed = true; throw new Error('Сеть недоступна'); }
+  });
+  const retry = await screen.findByRole('button', { name: 'Повторить загрузку' });
+  fireEvent.click(retry);
+  const submit = screen.getByRole('button', { name: 'Оформить и отложить' }) as HTMLButtonElement;
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await waitFor(() => expect(sent).toEqual([expect.objectContaining({ pickupWarehouseId: 3 })]));
+});
+
+it('закрытый склад требует явного выбора доступного', async () => {
+  const sent = renderRetail(async () => {}, 8);
+  await screen.findByText(/Склад выдачи недоступен/);
+  const submit = screen.getByRole('button', { name: 'Оформить и отложить' }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('Склад выдачи по умолчанию'), { target: { value: '3' } });
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await waitFor(() => expect(sent).toEqual([expect.objectContaining({ pickupWarehouseId: 3 })]));
+});
+
+it('без сохранённого умолчания остаётся доступна обычная продажа', async () => {
+  const sent = renderRetail(async () => {}, null);
+  const submit = await screen.findByRole('button', { name: 'Оформить и отложить' }) as HTMLButtonElement;
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).not.toHaveProperty('pickupWarehouseId');
+});
+
+it('при выключенном признаке продажа не требует справочника перемещений', async () => {
+  const sent = renderRetail(async source => {
+    if (source === 'склады') throw new Error('Сеть недоступна');
+  }, 3, false);
+  const submit = await screen.findByRole('button', { name: 'Оформить и отложить' }) as HTMLButtonElement;
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).not.toHaveProperty('pickupWarehouseId');
+});
+
+it('заказ площадки не ждёт розничное умолчание', async () => {
+  const sent = renderRetail(async source => {
+    if (source === 'настройка') throw new Error('Сеть недоступна');
+  });
+  await screen.findByText(/Клиент: Частное лицо/);
+  fireEvent.change(screen.getByLabelText('Заказ с площадки'), { target: { value: 'DROM' } });
+  fireEvent.change(screen.getByLabelText('Номер заказа у площадки'), { target: { value: '345' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Принять заказ' }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).not.toHaveProperty('pickupWarehouseId');
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => url === '/api/deals/orders')).toBe(true);
+});
+
+function renderRetail(before: (source: string) => Promise<void>, warehouseId: number | null = 3, enabled = true) {
+  const sent: unknown[] = [];
+  const row = { partId: 7, number: 31, publicCode: 'A-1', title: 'Бампер', price: '10000',
+    status: 'IN_STOCK', warehouseId: 2, warehouseName: 'Основной', cellCode: null,
+    qty: '1', qtyReserved: '0', qtyAvailable: '1', expected: false, expectedOn: null, condition: null };
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/features') {
+      await before('возможности');
+      return Response.json({ stagedMoves: enabled });
+    }
+    if (url === '/api/me/settings/deal-pickup') {
+      await before('настройка');
+      return Response.json({ value: warehouseId == null ? null : { warehouseId } });
+    }
+    if (url.includes('warehouses')) {
+      await before('склады');
+      return Response.json([{ id: 2, name: 'Основной' }, { id: 3, name: 'Дальний' }]);
+    }
+    if (url.includes('/api/customers/retail')) return Response.json({ id: 42, name: 'Частное лицо' });
+    if ((url === '/api/deals' || url === '/api/deals/orders') && init?.method === 'POST') {
+      sent.push(JSON.parse(String(init.body)));
+      return Response.json({ message: 'Отказ после отправки' }, { status: 409 });
+    }
+    return Response.json([]);
+  }));
+  render(<FeatureAvailability><SellerScreen canSell rights={rightsAs('SELLER')} company="shop" memberId={7}
+    basketLines={[{ row, quantity: 1, price: '10000' }]} /></FeatureAvailability>);
+  return sent;
+}

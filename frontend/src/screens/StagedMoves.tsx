@@ -256,10 +256,13 @@ function Document({ id, close, onChanged }: { id: number; close: () => void; onC
       row.primaryOem ?? '', deals(row.partId), count(row.qty)];
   }
   function table(rows: MoveLine[], detailed = false, printing = false) {
+    const fixed = stage === 'DONE' && !printing && !detailed;
     return <table className="report print-table"><thead><tr>
+      {fixed && <th aria-label="Выбор" />}
       {(detailed ? columns : ['Номер', 'Наименование', 'Кол-во', 'Сделка']).map(c => <th key={c}>{c}</th>)}
     </tr></thead>
     <tbody>{rows.map(row => <tr key={row.partId}>
+      {fixed && <td><input type="checkbox" disabled aria-label={`Товар № ${partNumber(row.number)}`} /></td>}
       {detailed ? values(row).map((text, i) => <td key={i}>{i === 2 ? <span className="oem-word">{text}</span> : text}</td>) : <>
         <td>{partNumber(row.number)}</td><td>{moveTitle(row.title, row.condition)}<OemWord number={row.primaryOem} whole={printing} /></td>
         <td>{count(row.qty)}</td><td>{deals(row.partId)}</td>
