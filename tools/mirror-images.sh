@@ -103,7 +103,7 @@ PLATFORMS="${MIRROR_PLATFORMS:-linux/amd64,linux/arm64}"
 # Все сервисы зеркала. Второго списка — «эти собираем, эти копируем» — здесь
 # намеренно нет: он выводится из самого фрагмента, где записаны источники.
 # Два списка одного и того же расходятся молча, и правка трогает один из них.
-SERVICES="minio mc postgres liquibase"
+SERVICES="minio mc postgres liquibase caddy node maven eclipse-temurin alertmanager prometheus pushgateway alert-watch kafka"
 
 # ДВА ШВА ДЛЯ САМОПРОВЕРКИ, И БОЛЬШЕ НИ ДЛЯ ЧЕГО. Реестр и docker — единственное,
 # чего у самопроверки нет и быть не может (сети нет, образ класть некуда), а режимы
@@ -139,58 +139,41 @@ fail_config() {
     exit 2
 }
 
-# Адрес образа из единственного места, где он записан. Разбор строчный:
-# формат фрагмента наш, и стережёт его tools/image-pin-guard.py.
-pin() {  # сервис → адрес
-    local out rc
-    set +e
-    out="$(python3 - "$IMAGES_FILE" "$1" <<'PY'
+# Читаем обе части один раз. При 13 сервисах запуск Python перед каждым
+# запросом и копированием занимал минуты в полных самопроверках.
+PINS="$(python3 - "$IMAGES_FILE" <<'PYTHON'
 import re, sys
-path, want = sys.argv[1], sys.argv[2]
-service = None
-for line in open(path, encoding='utf-8'):
-    m = re.match(r'^ {2}([A-Za-z0-9_.-]+):\s*$', line)
-    if m:
-        service = m.group(1)
-        continue
-    m = re.match(r'^\s+image:\s*(\S+)\s*$', line)
-    if m and service == want:
-        print(m.group(1))
-        sys.exit(0)
-sys.exit(1)
-PY
-)"
-    rc=$?
-    set -e
-    # Отсутствующий адрес — такая же ошибка настройки, как плавающий тег:
-    # код 2, а не 1. Зовут pin из `$( )`, то есть из подоболочки, и `exit 2`
-    # оттуда доезжает наружу кодом всего скрипта через `set -e` (проверено).
-    [ "$rc" = 0 ] || fail_config "в ${IMAGES_FILE} нет образа для сервиса «${1}»"
-    printf '%s' "$out"
+section = service = None
+for line in open(sys.argv[1], encoding="utf-8"):
+    if line and not line[0].isspace():
+        section = line.strip()
+    if section == "x-mirror-sources:":
+        m = re.fullmatch(r"  ([a-z0-9_.-]+): +([^\s]+)\s*", line)
+        if m:
+            print("source", m[1], m[2])
+    if section == "services:":
+        m = re.fullmatch(r"  ([a-z0-9_.-]+):\s*", line)
+        if m:
+            service = m[1]
+        m = re.fullmatch(r"    image: +([^\s]+)\s*", line)
+        if m and service:
+            print("image", service, m[1])
+PYTHON
+)" || fail_config "не прочитан ${IMAGES_FILE}"
+
+lookup() {
+    local kind svc value
+    while read -r kind svc value; do
+        if [ "$kind" = "$1" ] && [ "$svc" = "$2" ]; then
+            printf '%s' "$value"
+            return 0
+        fi
+    done <<< "$PINS"
+    [ "$1" = source ] || fail_config "в ${IMAGES_FILE} нет образа для сервиса «${2}»"
 }
 
-# Источник копии — из того же фрагмента. Пусто означает «этот образ мы
-# собираем сами»: развилка одна на весь скрипт и стоит в одном месте.
-source_of() {  # сервис → адрес источника с суммой, либо пусто
-    python3 - "$IMAGES_FILE" "$1" <<'PY'
-import re, sys
-path, want = sys.argv[1], sys.argv[2]
-inside = False
-for line in open(path, encoding='utf-8'):
-    if re.match(r'^x-mirror-sources:\s*$', line):
-        inside = True
-        continue
-    if inside:
-        # Блок кончается первой строкой без отступа (`services:`). Комментарии
-        # внутри блока идут с отступом и его не прерывают.
-        if line[:1] not in (' ', '\t', '\n'):
-            break
-        m = re.match(r'^ {2}([A-Za-z0-9_.-]+):\s*(\S+)\s*$', line)
-        if m and m.group(1) == want:
-            print(m.group(2))
-            break
-PY
-}
+pin() { lookup image "$1"; }
+source_of() { lookup source "$1"; }
 
 tag_of()  { printf '%s' "${1##*:}"; }
 path_of() { local p="${1%:*}"; printf '%s' "${p#ghcr.io/}"; }
@@ -213,21 +196,31 @@ check_ref() {  # сервис адрес
         # variable» — на этом уже спотыкались (docs/agent-workflow.md).
         latest|main|edge) fail_config "плавающий тег «${tag}» в прогоне запрещён: ${ref}" ;;
     esac
+    local package=ghcr.io/vladislav15937/parts-platform
+    case "$svc" in
+        minio|mc|postgres|liquibase) package="$package/$svc:" ;;
+        *) package="$package:mirror-$svc-" ;;
+    esac
     case "$ref" in
-        ghcr.io/*) : ;;
-        *) fail_config "зеркало обязано лежать в нашем GHCR, а это чужой реестр: $ref" ;;
+        "$package"*) : ;;
+        *) fail_config "чужой реестр или неверный тег для ${svc}: ${ref}, требуется ${package}" ;;
     esac
 
     # У копии тег обязан быть назван суммой источника, а источник — закреплён
     # суммой, а не тегом. Иначе обновление зеркала молча не случается: задача
     # CI не копирует, пока тег в реестре есть.
     src="$(source_of "$svc")"
+    case "$svc" in
+        minio|mc) [ -z "$src" ] || fail_config "лишний источник копии: $svc" ;;
+        *) [ -n "$src" ] || fail_config "нет источника копии: $svc" ;;
+    esac
     if [ -n "$src" ]; then
         case "$src" in
             *@sha256:*) : ;;
             *) fail_config "источник $svc закреплён тегом, а не суммой: $src — тег у автора плывёт, и копия перестала бы быть повторяемой" ;;
         esac
         digest="${src##*@sha256:}"
+        [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || fail_config "неверная сумма источника: $svc"
         want="$(printf '%s' "$digest" | cut -c1-12)"
         case "$tag" in
             *-"$want") : ;;
@@ -363,11 +356,11 @@ ask_manifest() {  # путь тег файл-ответа → «код токе�
     while :; do
         : > "$out"
         token=""
-        token="$($MIRROR_CURL -s \
+        token="$($MIRROR_CURL -s --connect-timeout 5 --max-time 15 \
             "https://ghcr.io/token?service=ghcr.io&scope=repository:${path}:pull" \
             | json_token)" || token=""
         code=""
-        code="$($MIRROR_CURL -s -o "$out" -w '%{http_code}' \
+        code="$($MIRROR_CURL -s --connect-timeout 5 --max-time 15 -o "$out" -w '%{http_code}' \
             -H "Authorization: Bearer ${token}" \
             -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json' \
             "https://ghcr.io/v2/${path}/manifests/${tag}")" || code=""
@@ -388,8 +381,7 @@ ask_manifest() {  # путь тег файл-ответа → «код токе�
 # и verify(): docker при containerd-хранилище отвечает из локального индекса.
 #
 # ТРИ ИСХОДА, как и у verify(), и третий здесь дороже всего (задача 0252):
-# 0 — лежит; 1 — реестр ОТВЕТИЛ, что тега нет (404) или что пакет закрыт
-# (401/403); 2 — СПРОСИТЬ НЕ ВЫШЛО (молчание, 5xx, 429, нечитаемое тело).
+# 0 — лежит, 1 — тега нет (404), 2 — спросить не удалось, включая отказ доступа.
 # До 0252 третий возвращался единицей со словами «считаем, что образа там нет»,
 # то есть решение переложить образ принималось на НЕОТВЕТЕ. Кто читает этот
 # код — mirror_one ниже, и цена решения названа там.
@@ -399,9 +391,14 @@ in_registry() {  # адрес → 0 лежит, 1 его там нет, 2 спр
     tag="$(tag_of "$ref")"
     answer="$(ask_manifest "$path" "$tag" /dev/null)"
     code="${answer%% *}"
+    if [ "${answer##* }" != 1 ]; then
+        red "  · токен не выдан для ${ref} — не перекладываем"
+        return 2
+    fi
     case "$code" in
         200) return 0 ;;
-        404|401|403) return 1 ;;
+        401|403) red "  · доступ к ${ref} закрыт — не перекладываем"; return 2 ;;
+        404) return 1 ;;
     esac
     red "  · спросить реестр про ${ref} не вышло (ответ «${code:-нет ответа}»)"
     return 2
@@ -1123,6 +1120,14 @@ SH
         printf '%s\n' "$out" | sed 's/^/      /' >&2; bad=1
     fi
 
+    # Закрытый пакет и потеря токена не дают разрешения писать тег.
+    for deny in STUB_CODE=403 STUB_TOKEN={}; do
+        mode_probe --опубликовать "$deny"
+        if [ "$rc" != 2 ] || [ -s "$tmp/docker.log" ]; then
+            red "  ✗ отказ доступа ($deny) не остановил публикацию"; bad=1
+        fi
+    done
+
     # --опубликовать: тег уже в реестре. Перекладывать нельзя — у собираемого
     # образа тот же тег получил бы другой отпечаток, и проверяется это перебором
     # отправленного, а не кодом возврата.
@@ -1151,6 +1156,14 @@ SH
         printf '%s\n' "$out" | sed 's/^/      /' >&2
         sed 's/^/      docker /' "$tmp/docker.log" >&2; bad=1
     fi
+
+    for svc in $SERVICES; do
+        src="$(source_of "$svc")"
+        [ -n "$src" ] || continue
+        if ! grep -Fq -- "imagetools create --tag $(pin "$svc") $src" "$tmp/docker.log"; then
+            red "  ✗ нет копирования ${svc} из закреплённого источника"; bad=1
+        fi
+    done
 
     # --опубликовать: реестр не принял. Молчаливый успех здесь означал бы
     # «зеркало обновлено» при пустом реестре.

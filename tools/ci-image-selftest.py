@@ -159,9 +159,14 @@ def run(subject):
             self.assertEqual(config['platforms'], 'linux/amd64')
             self.assertIs(config['load'], True)
             self.assertIs(config['push'], False)
-            self.assertEqual(config['build-args'], 'APP_VERSION=${{ inputs.sha }}')
+            self.assertEqual(config['build-args'].splitlines(), [
+                'APP_VERSION=${{ inputs.sha }}',
+                'NODE_IMAGE=${{ steps.bases.outputs.node }}',
+                'MAVEN_IMAGE=${{ steps.bases.outputs.maven }}',
+                'ECLIPSE_TEMURIN_IMAGE=${{ steps.bases.outputs.eclipse_temurin }}',
+            ])
             self.assertIn('type=gha,scope=partsflow-linux-amd64-', config['cache-from'])
-            for path in ['Dockerfile', '.dockerignore', 'pom.xml', '.mvn/**', 'frontend/package-lock.json']:
+            for path in ['Dockerfile', 'ops/images.yml', '.dockerignore', 'pom.xml', '.mvn/**', 'frontend/package-lock.json']:
                 self.assertIn(path, config['cache-from'])
                 self.assertIn(path, config['cache-to'])
             self.assertIn("github.event_name == 'push'", config['cache-to'])

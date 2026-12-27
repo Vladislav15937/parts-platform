@@ -74,6 +74,15 @@ x-mirror-sources:
   # tools/image-pin-guard.py (сверяет, что тег зеркала назван этой суммой).
   postgres: docker.io/library/postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
   liquibase: docker.io/liquibase/liquibase:4.27@sha256:141a9fb5df99e43be49e507dc1892a65cd7b93c9e662c4212e834468df959983
+  caddy: docker.io/library/caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+  node: docker.io/library/node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+  maven: docker.io/library/maven:3.9-eclipse-temurin-21@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+  eclipse-temurin: docker.io/library/eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70
+  alertmanager: quay.io/prometheus/alertmanager:v0.27.0@sha256:e13b6ed5cb929eeaee733479dce55e10eb3bc2e9c4586c705a4e8da41e5eacf5
+  prometheus: docker.io/prom/prometheus:v2.53.0@sha256:075b1ba2c4ebb04bc3a6ab86c06ec8d8099f8fda1c96ef6d104d9bb1def1d8bc
+  pushgateway: docker.io/prom/pushgateway:v1.9.0@sha256:98a458415f8f5afcfd45622d289a0aa67063563bec0f90d598ebc76783571936
+  alert-watch: docker.io/curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+  kafka: docker.io/apache/kafka:3.8.1@sha256:22c4bea38875408e8f9fe52aca8e3a6ee67f9aa0090db59af99a2f6647558db5
 
 services:
   minio:
@@ -112,3 +121,34 @@ services:
   # библиотеки в pom.xml, а не про образ.
   liquibase:
     image: ghcr.io/vladislav15937/parts-platform/liquibase:4.27-141a9fb5df99
+
+  # Публичный пакет этого же проекта. Приложение получает только SHA коммита,
+  # зависимости — только mirror-<сервис>-<версия>-<начало суммы индекса>.
+  # GHCR выдаёт анонимный 404 на отсутствующий тег существующего пакета,
+  # а для нового пакета может отказать ещё в выдаче токена.
+  caddy:
+    image: ghcr.io/vladislav15937/parts-platform:mirror-caddy-2-alpine-003a97808e78
+
+  node:
+    image: ghcr.io/vladislav15937/parts-platform:mirror-node-22-alpine-83d923b3c744
+
+  maven:
+    image: ghcr.io/vladislav15937/parts-platform:mirror-maven-3.9-eclipse-temurin-21-99e61abcff91
+
+  eclipse-temurin:
+    image: ghcr.io/vladislav15937/parts-platform:mirror-eclipse-temurin-21-jre-alpine-5d7689f47d67
+
+  alertmanager:
+    image: ghcr.io/vladislav15937/parts-platform:mirror-alertmanager-v0.27.0-e13b6ed5cb92
+
+  prometheus:
+    image: ghcr.io/vladislav15937/parts-platform:mirror-prometheus-v2.53.0-075b1ba2c4eb
+
+  pushgateway:
+    image: ghcr.io/vladislav15937/parts-platform:mirror-pushgateway-v1.9.0-98a458415f8f
+
+  alert-watch:
+    image: ghcr.io/vladislav15937/parts-platform:mirror-alert-watch-8.11.1-c1fe1679c34d
+
+  kafka:
+    image: ghcr.io/vladislav15937/parts-platform:mirror-kafka-3.8.1-22c4bea38875
