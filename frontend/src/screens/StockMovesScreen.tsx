@@ -32,6 +32,7 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
   const [linesLoading, setLinesLoading] = useState(false);
 
   const [card, setCard] = useState<CatalogRow | null>(null);
+  const [cardArchived, setCardArchived] = useState(false);
   const [cardWarehouses, setCardWarehouses] = useState<Warehouse[]>([]);
   const [openError, setOpenError] = useState('');
   // Почему это общий хук, а не ref с эффектом на месте, — в ui/useMounted.ts.
@@ -113,24 +114,37 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
   async function openPart(code: string): Promise<void> {
     setOpenError('');
     try {
-      const found = await loadCatalog({
+      const lookup = {
         q: '', vehicle: NO_VEHICLE, reserved: true, missing: true,
         warehouses: [], columns: { code }, words: {}, sort: 'code', desc: true,
         page: 0, size: 1,
-      });
+      };
+      const found = await loadCatalog(lookup);
       if (!mounted.current) return;
       const partRow = found.rows[0];
       if (partRow !== undefined) {
+        setCardArchived(false);
         setCard(partRow);
         setCardWarehouses(found.warehouses);
         return;
       }
-      const wheels = await listWheels({ ...EMPTY_WHEEL_QUERY, columns: { code } });
+      const wheels = await listWheels({ ...EMPTY_WHEEL_QUERY, missing: true, columns: { code } });
       if (!mounted.current) return;
       const wheelRow = wheels.rows[0];
       if (wheelRow !== undefined) {
+        setCardArchived(false);
         setCard(rowOfWheel(wheelRow));
         setCardWarehouses(wheels.warehouses);
+        return;
+      }
+      // Исторический документ остаётся после архивации. Отдельный архивный
+      // каталог читает обе линии товара; рабочие каталоги не расширяем.
+      const archive = await loadCatalog({ ...lookup, archived: true });
+      if (!mounted.current) return;
+      if (archive.rows[0] !== undefined) {
+        setCardArchived(true);
+        setCard(archive.rows[0]);
+        setCardWarehouses(archive.warehouses);
         return;
       }
       setOpenError('Позиция не найдена — возможно, удалена');
@@ -160,6 +174,7 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
       {card !== null && (
         <PartCard
           row={card}
+          archived={cardArchived}
           warehouses={cardWarehouses}
           rights={rights}
           onClose={() => setCard(null)}
