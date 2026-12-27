@@ -48,6 +48,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PIN = "ops/images.yml"
+WORKFLOW = ".github/workflows/ci.yml"
+ACTION = ".github/actions/build-image/action.yml"
 PUBLISHER = "tools/mirror-images.sh"
 
 # Наш реестр. Зеркало обязано лежать здесь: и quay, и Docker Hub уже уносили
@@ -185,9 +187,9 @@ SWEPT_YAML = (
     "docker-compose.yml",
     "docker-compose.prod.yml",
     "db/docker-compose.yml",
-    ".github/workflows/ci.yml",
+    WORKFLOW,
     ".github/workflows/deploy.yml",
-    ".github/actions/build-image/action.yml",
+    ACTION,
 )
 SWEPT_DOCKERFILES = (
     "Dockerfile",
@@ -291,8 +293,15 @@ def images_pulled_by(path: Path) -> set[str]:
         # этой замены дефис перед адресом уводил бы его от разбора: образ
         # `curlimages/curl:8.11.1` в ops/alert-channel-check.sh стоит именно так.
         probe = raw.replace(":-", " ")
-        if looks:
+        # В CI адрес может жить в ref=... за несколько шагов до docker run.
+        # У официальных образов нет префикса library/, тег бывает словом.
+        if looks or ".github" in path.parts:
             for name, tag in IMAGE_RE.findall(probe):
+                if name in SHARED_PACKAGE or tag in ("latest", "main", "edge"):
+                    found.add(f"{name}:{tag}")
+                    continue
+                if not looks:
+                    continue
                 # Имя без косой черты и тег, не начинающийся с цифры, — это
                 # не образ, а `что-то:слово` (`jdbc:postgresql`, `partsflow:ci`).
                 if "/" in name or tag[0].isdigit():
@@ -301,6 +310,44 @@ def images_pulled_by(path: Path) -> set[str]:
         # `caddy:2-alpine` в ci.yml стоит на четыре строки ниже `docker run`.
         in_cmd = (in_cmd or bool(CMD_RE.search(raw))) and raw.rstrip().endswith("\\")
     return found
+
+
+def check_ci_consumers(root: Path) -> int:
+    """Проверяем передачу адресов из ops/images.yml в Docker, включая шаг bases."""
+    bad = 0
+    if (root / WORKFLOW).is_file():
+        workflow = (root / WORKFLOW).read_text()
+        commands = re.sub(r"[ \t]*\\\n[ \t]*", " ", workflow).splitlines()
+        for service, suffix in (("caddy", "caddy validate"), ("prometheus", "check rules"),
+                                ("prometheus", "test rules")):
+            ref = f'"$(docker compose -f {PIN} config --images {service})"'
+            if not any(line.strip().startswith("docker run ") and f"{ref} {suffix}" in line
+                       for line in commands):
+                red(f"  ✗ {WORKFLOW}: {suffix} должен получать {service} из {PIN}")
+                bad = 1
+    if (root / ACTION).is_file():
+        action = (root / ACTION).read_text()
+        # Разрешаем только прямую передачу. Проверка одного наличия команды
+        # пропускает перезапись ref до записи в GITHUB_OUTPUT.
+        expected = (
+            'for base in node maven eclipse-temurin; do',
+            f'ref=$(docker compose -f {PIN} config --images "$base")',
+            'test -n "$ref"',
+            'echo "${base/-/_}=$ref" >> "$GITHUB_OUTPUT"',
+            'done',
+        )
+        bases = re.search(r"^      id: bases\n      shell: bash\n      run: \|\n((?:        .*\n)+)",
+                          action, re.M)
+        if not bases or tuple(line.strip() for line in bases[1].splitlines()) != expected:
+            red(f"  ✗ {ACTION}: шаг bases должен передавать адреса из {PIN} без подмены")
+            bad = 1
+        for key in ("node", "maven", "eclipse_temurin"):
+            arg = f"{key.upper()}_IMAGE="
+            if [line.strip() for line in action.splitlines() if line.strip().startswith(arg)] != [
+                    arg + "${{ steps.bases.outputs." + key + " }}"]:
+                red(f"  ✗ {ACTION}: {arg} ожидается выход шага bases")
+                bad = 1
+    return bad
 
 
 def sweep(root: Path) -> int:
@@ -504,6 +551,8 @@ def check(root: Path) -> int:
                 red("      Оттуда образ убрали: quay — 26.09.2026, Docker Hub — годом раньше.")
                 bad = 1
 
+    if check_ci_consumers(root):
+        bad = 1
     if sweep(root):
         bad = 1
 
@@ -641,6 +690,18 @@ def selftest() -> int:
         # два последних не про копию адреса вовсе, и подпись «копия адреса
         # в images.yml» описывала бы не то, что проверено.
         for label, target, needle, replacement, expect in (
+            ("плавающий caddy в docker run", WORKFLOW,
+             '"$(docker compose -f ops/images.yml config --images caddy)"',
+             'caddy:latest', 'caddy validate должен получать'),
+            ("плавающий prometheus в docker run", WORKFLOW,
+             '"$(docker compose -f ops/images.yml config --images prometheus)"',
+             'prometheus:latest', 'check rules должен получать'),
+            ("плавающий NODE_IMAGE", ACTION,
+             'NODE_IMAGE=${{ steps.bases.outputs.node }}', 'NODE_IMAGE=node:latest',
+             'NODE_IMAGE= ожидается выход'),
+            ("подмена внутри bases", ACTION, 'test -n "$ref"',
+             'test -n "$ref"\n          if [ "$base" = node ]; then ref=node:latest; fi',
+             'шаг bases должен передавать'),
             ("копия адреса в compose", "docker-compose.yml", "  minio:\n",
              "  minio:\n    image: ghcr.io/vladislav15937/parts-platform/minio:RELEASE.2025-09-07T16-13-09Z\n",
              "задаёт образ сам"),
