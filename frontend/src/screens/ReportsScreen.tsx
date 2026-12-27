@@ -339,6 +339,13 @@ export function ReportsScreen({ canRead }: Props) {
                   <td className="num">{pieces(overview.parts.qty)}</td>
                   <td className="num">{money(overview.parts.amount)}</td>
                 </tr>
+                {overview.archivedParts !== undefined && (
+                  <tr>
+                    <td>Запчасти — в том числе в архиве</td>
+                    <td className="num">{pieces(overview.archivedParts.qty)}</td>
+                    <td className="num">{money(overview.archivedParts.amount)}</td>
+                  </tr>
+                )}
                 {/* Колёса отдельной строкой, а не в общей куче: они продаются
                     сезоном, и владелец смотрит на них отдельно. */}
                 <tr>
@@ -346,6 +353,13 @@ export function ReportsScreen({ canRead }: Props) {
                   <td className="num">{pieces(overview.wheels.qty)}</td>
                   <td className="num">{money(overview.wheels.amount)}</td>
                 </tr>
+                {overview.archivedWheels !== undefined && (
+                  <tr>
+                    <td>Шины и диски — в том числе в архиве</td>
+                    <td className="num">{pieces(overview.archivedWheels.qty)}</td>
+                    <td className="num">{money(overview.archivedWheels.amount)}</td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -354,7 +368,7 @@ export function ReportsScreen({ canRead }: Props) {
             Считается то, что физически лежит на полке, по всем складам вместе, —
             вместе с отложенным под клиентов: обещанная деталь со склада никуда
             не делась. Позиция без цены попадает в количество и не попадает
-            в сумму.
+            в сумму. Архивная часть уже включена в общий остаток.
           </p>
 
           <h4>Сделки в работе</h4>

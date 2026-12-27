@@ -56,6 +56,8 @@ export interface InventoryLine {
   primaryOem?: string | null;
   cellId: number | null;
   cellCode: string | null;
+  /** Архивное состояние на момент последней загрузки строки. */
+  archived?: boolean;
   qtyExpected: string;
   /** Пусто — до полки не дошли. Это не то же самое, что «не нашли». */
   qtyCounted: string | null;
@@ -244,6 +246,7 @@ export const NO_CELL_ID = 0;
  * в другой ячейке» от «код не найден на этом складе».
  */
 export interface WarehouseCode {
+  archived?: boolean;
   warehouseId?: number | null;
   warehouseName?: string | null;
   partId: number;
@@ -567,6 +570,8 @@ export interface Discrepancy {
    * пусто. Необязательное: ответ прежней версии и кэш телефона его не несут.
    */
   primaryOem?: string | null;
+  /** Текущий архивный признак при загрузке, не состояние на дату подсчёта. */
+  archived?: boolean;
   qtyExpectedAtOpen: number;
   qtyExpectedAtCount: number;
   qtyCounted: number;

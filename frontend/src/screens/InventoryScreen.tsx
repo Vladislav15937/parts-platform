@@ -431,6 +431,7 @@ export function InventoryScreen({ reference, onCount, onNote, noteQueue = [] }: 
     // а не потерять.
     const newLine: InventoryLine = {
       partId: match.code.partId,
+      ...(match.code.archived === undefined ? {} : { archived: match.code.archived }),
       ...(match.code.warehouseId == null ? {} : { warehouseId: match.code.warehouseId, warehouseName: match.code.warehouseName ?? null }),
       number: match.code.number,
       title: match.code.title,
@@ -547,6 +548,7 @@ function CountRow({
     <li className={status === 'scanned' ? 'count-row count-row--done' : 'count-row'}>
       <div className="count-title">
         {line.title}
+        {line.archived === true && <span className="mark" title="Состояние на момент загрузки строки">В архиве</span>}
         {line.warehouseName != null && <span> · {line.warehouseName}</span>}
         {/* Состояние (задача 0318): на полке ищут конкретную деталь, а «Фара…»
             новая и б/у лежат рядом. Пометку в наименовании, которая говорила

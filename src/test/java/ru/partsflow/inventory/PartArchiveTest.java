@@ -384,7 +384,12 @@ class PartArchiveTest extends PostgresTestBase {
     private java.util.Map<String, Object> ledgerSnapshot() {
         var snapshot = new java.util.LinkedHashMap<String, Object>();
         for (String table : new String[]{"part", "part_stock", "stock_movement", "audit_log", "outbox", "part_change"}) {
-            snapshot.put(table, jdbc.queryForList("SELECT * FROM " + TENANT + "." + table));
+            var rows = jdbc.queryForList("SELECT * FROM " + TENANT + "." + table);
+            // После настоящего RETURN outbox непуст: bytea читается каждый
+            // раз новым byte[]. Сравниваем байты, а не адрес массива в JVM.
+            rows.forEach(row -> row.replaceAll((key, value) -> value instanceof byte[] bytes
+                    ? java.util.HexFormat.of().formatHex(bytes) : value));
+            snapshot.put(table, rows);
         }
         return snapshot;
     }
@@ -415,6 +420,117 @@ class PartArchiveTest extends PostgresTestBase {
         assertThat(reserved()).isEqualByComparingTo("1");
         assertThat(jdbc.queryForObject("SELECT status FROM " + TENANT + ".deal_item WHERE deal_id=? AND part_id=?",
                 String.class, oldDeal, partId)).isEqualTo("RESERVED");
+    }
+
+    @Test
+    void archivedPhysicalPartIsExplicitWithoutChangingTotals() throws Exception {
+        physicalArchiveVisibility("PART");
+    }
+
+    @Test
+    void archivedPhysicalWheelIsExplicitWithoutChangingTotals() throws Exception {
+        physicalArchiveVisibility("WHEEL");
+    }
+
+    private void physicalArchiveVisibility(String line) throws Exception {
+        var session = login("vladelec4103");
+        long branch = postJson(session, "/api/organization/branches", "{\"name\":\"Явность " + line + "\"}", 201).path("id").asLong();
+        long warehouse = postJson(session, "/api/organization/warehouses", "{\"branchId\":" + branch
+                + ",\"name\":\"Явность " + line + "\"}", 201).path("id").asLong();
+        long active = physicalPosition(session, warehouse, line);
+        long returned = physicalPosition(session, warehouse, line);
+        long zero = physicalPosition(session, warehouse, line);
+        JsonNode deal = postJson(session, "/api/deals", "{\"items\":[{\"partId\":" + returned
+                + ",\"warehouseId\":" + warehouse + ",\"quantity\":1},{\"partId\":" + zero
+                + ",\"warehouseId\":" + warehouse + ",\"quantity\":1}]}", 201);
+        long dealId = deal.path("id").asLong();
+        postJson(session, "/api/deals/" + dealId + "/issue", "{}", 200);
+        partId = returned;
+        archive(session, "{\"archived\":true}", 204);
+        partId = zero;
+        archive(session, "{\"archived\":true}", 204);
+        postJson(session, "/api/deals/" + dealId + "/returns", "{\"warehouseId\":" + warehouse
+                + ",\"items\":[{\"dealItemId\":" + deal.path("items").get(0).path("id").asLong()
+                + ",\"restocked\":true}]}", 201);
+        assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?", Boolean.class, returned)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT qty_on_hand FROM " + TENANT + ".part WHERE id=?", BigDecimal.class, returned)).isEqualByComparingTo("1");
+        long inventory = postJson(session, "/api/inventory/sessions", "{\"warehouseId\":" + warehouse + "}", 201).path("id").asLong();
+        JsonNode rows = getJson(session, "/api/inventory/sessions/" + inventory + "/lines");
+        JsonNode archivedRow = java.util.stream.StreamSupport.stream(rows.spliterator(), false)
+                .filter(r -> r.path("partId").asLong() == returned).findFirst().orElseThrow();
+        JsonNode code = java.util.stream.StreamSupport.stream(getJson(session, "/api/inventory/sessions/" + inventory + "/codes").spliterator(), false)
+                .filter(r -> r.path("partId").asLong() == returned).findFirst().orElseThrow();
+        assertThat(code.has("archived")).as("архивный скан не обозначен").isTrue();
+        assertThat(code.path("archived").asBoolean()).isTrue();
+        assertThat(archivedRow.has("archived")).as("архивная строка не обозначена").isTrue();
+        assertThat(archivedRow.path("archived").asBoolean()).isTrue();
+        assertThat(archivedRow.path("qtyExpected").decimalValue()).isEqualByComparingTo("1");
+        assertThat(java.util.stream.StreamSupport.stream(rows.spliterator(), false)
+                .filter(r -> r.path("partId").asLong() == active).findFirst().orElseThrow().path("archived").asBoolean()).isFalse();
+        assertThat(java.util.stream.StreamSupport.stream(rows.spliterator(), false)
+                .anyMatch(r -> r.path("partId").asLong() == zero)).isFalse();
+        String summaryText = getText(session, "/api/reports/summary");
+        JsonNode summary = JSON.readTree(summaryText);
+        for (String product : new String[]{"PART", "WHEEL"}) {
+            String key = product.equals("PART") ? "parts" : "wheels";
+            var old = jdbc.queryForMap("SELECT count(*) AS n, COALESCE(sum(s.qty),0) AS qty, round(COALESCE(sum(s.qty*COALESCE(p.price,0)),0),2) AS amount"
+                    + " FROM " + TENANT + ".part_stock s JOIN " + TENANT + ".part p ON p.id=s.part_id WHERE p.product_line=?", product);
+            boolean lineExists = ((Number) old.remove("n")).longValue() > 0;
+            if (!lineExists) { old.put("qty", BigDecimal.ZERO); old.put("amount", BigDecimal.ZERO); }
+            assertThat(summary.path(key).toString()).as("прежний общий итог изменён")
+                    .isEqualTo(JSON.readTree(JSON.writeValueAsString(old)).toString());
+            assertThat(summaryText).contains("\"" + key + "\":" + JSON.writeValueAsString(old));
+            String subset = product.equals("PART") ? "archivedParts" : "archivedWheels";
+            assertThat(summary.has(subset)).as("архивная часть не обозначена").isTrue();
+            var archived = jdbc.queryForMap("SELECT COALESCE(sum(s.qty),0) AS qty, round(COALESCE(sum(s.qty*COALESCE(p.price,0)),0),2) AS amount"
+                    + " FROM " + TENANT + ".part_stock s JOIN " + TENANT + ".part p ON p.id=s.part_id WHERE p.product_line=? AND p.is_archived", product);
+            if (!lineExists) { archived.put("qty", BigDecimal.ZERO); archived.put("amount", BigDecimal.ZERO); }
+            assertThat(summary.path(subset).toString()).isEqualTo(JSON.readTree(JSON.writeValueAsString(archived)).toString());
+        }
+        postJson(session, "/api/inventory/sessions/" + inventory + "/counts", "{\"partId\":" + returned + ",\"qty\":0}", 200);
+        postJson(session, "/api/inventory/sessions/" + inventory + "/counts", "{\"partId\":" + active + ",\"qty\":0}", 200);
+        JsonNode differences = getJson(session, "/api/inventory/sessions/" + inventory + "/discrepancies");
+        JsonNode difference = java.util.stream.StreamSupport.stream(differences.spliterator(), false)
+                .filter(r -> r.path("partId").asLong() == returned).findFirst().orElseThrow();
+        assertThat(difference.path("archived").asBoolean()).isTrue();
+        assertThat(difference.path("delta").decimalValue()).isEqualByComparingTo("-1");
+        postJson(session, "/api/inventory/sessions/" + inventory + "/finish", "{}", 200);
+        JsonNode applied = postJson(session, "/api/inventory/sessions/" + inventory + "/apply", "{}", 200);
+        assertThat(applied.path("adjusted").asInt()).isEqualTo(1);
+        // Прежний availability guard не выдаёт архив в работу: недостача
+        // архивной позиции остаётся blocked, активная корректируется как раньше.
+        assertThat(applied.path("blocked")).hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT qty_on_hand FROM " + TENANT + ".part WHERE id=?", BigDecimal.class, returned)).isEqualByComparingTo("1");
+        assertThat(jdbc.queryForObject("SELECT qty_on_hand FROM " + TENANT + ".part WHERE id=?", BigDecimal.class, active)).isZero();
+        assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?", Boolean.class, returned)).isTrue();
+        // Отметка — состояние при чтении строки, qtyExpected остаётся снимком открытия.
+        partId = returned;
+        archive(session, "{\"archived\":false,\"confirmed\":true}", 204);
+        JsonNode refreshed = getJson(session, "/api/inventory/sessions/" + inventory + "/lines");
+        JsonNode restored = java.util.stream.StreamSupport.stream(refreshed.spliterator(), false)
+                .filter(r -> r.path("partId").asLong() == returned).findFirst().orElseThrow();
+        assertThat(restored.path("archived").asBoolean()).isFalse();
+        assertThat(restored.path("qtyExpected")).isEqualTo(archivedRow.path("qtyExpected"));
+    }
+
+    private JsonNode getJson(MockHttpSession session, String path) throws Exception {
+        return JSON.readTree(getText(session, path));
+    }
+
+    private String getText(MockHttpSession session, String path) throws Exception {
+        return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path).session(session))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+    }
+
+    private long physicalPosition(MockHttpSession session, long warehouse, String line) throws Exception {
+        if (line.equals("WHEEL")) {
+            return postJson(session, "/api/wheels/sets", "{\"kind\":\"TYRE\",\"warehouseId\":" + warehouse
+                    + ",\"quantity\":1,\"diameter\":16,\"tyreWidth\":205,\"tyreHeight\":55,\"price\":1000,\"condition\":\"USED\"}", 201)
+                    .path("partIds").get(0).asLong();
+        }
+        return postJson(session, "/api/intake/receipts", "{\"warehouseId\":" + warehouse
+                + ",\"requestId\":\"" + java.util.UUID.randomUUID() + "\",\"items\":[{\"rawName\":\"Явность архива\",\"quantity\":1,\"price\":1000,\"condition\":\"USED\"}]}", 201)
+                .path("parts").get(0).path("id").asLong();
     }
 
     private long warehouse(MockHttpSession session) throws Exception {
