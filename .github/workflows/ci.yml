@@ -548,7 +548,7 @@ jobs:
 
   recovery-point:
     name: Точка возврата
-    needs: status-ci
+    needs: [status-ci, mirror]
     if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -591,7 +591,7 @@ jobs:
       - name: Правила тревог
         run: |
           docker run --rm -v "$PWD/ops/alerts.yml:/alerts.yml:ro" \
-            --entrypoint /bin/promtool prom/prometheus:v2.53.0 \
+            --entrypoint /bin/promtool "$(docker compose -f ops/images.yml config --images prometheus)" \
             check rules /alerts.yml
 
       # Разбор — ещё не тревога. `check rules` выше говорит, что файл
@@ -604,7 +604,7 @@ jobs:
       - name: Тревоги про архив срабатывают на подложенных рядах
         run: |
           docker run --rm -v "$PWD/ops:/ops:ro" -w /ops \
-            --entrypoint /bin/promtool prom/prometheus:v2.53.0 \
+            --entrypoint /bin/promtool "$(docker compose -f ops/images.yml config --images prometheus)" \
             test rules alerts.test.yml
 
   migrations:
@@ -682,22 +682,6 @@ jobs:
       - name: tools/mirror-images.sh --selftest
         run: ./tools/mirror-images.sh --selftest
 
-      # Образ канала тревог зеркалом НЕ взят — он чужой, и от Docker Hub
-      # зависит то, чем ячейка зовёт человека: контейнер alert-watch и проба
-      # `--probe`. Спрашиваем сам реестр ПРОТОКОЛОМ — не `compose config`
-      # (это разбор текста) и не docker'ом (при containerd-хранилище он
-      # отвечает из локального индекса, то есть про нашу машину). Шагом
-      # в этой задаче, а не отдельной: новая задача CI потребовала бы правки
-      # поимённого списка `needs` у публикации, а это файл, который дерётся
-      # смыслом, а не текстом (PR #197).
-      #
-      # `--strict` значит «молчание реестра — красное»: у себя без сети сторож
-      # выходит нулём и говорит, что не сверял, а здесь сеть есть всегда.
-      - name: Образ канала тревог доступен мимо кэша
-        run: |
-          ./tools/alert-image-guard.py --selftest
-          ./tools/alert-image-guard.py --strict
-
       - name: Вход в реестр
         run: |
           echo '${{ secrets.GITHUB_TOKEN }}' \
@@ -718,9 +702,8 @@ jobs:
         # не было, — а скрипт, упавший по своей причине, был неотличим
         # от «неполно». `skip=false` ставит теперь только код 1.
         #
-        # Цена названа: на молчащем реестре шаг дольше — три попытки с паузой
-        # (до ~4 с на сервис, ~16 с на четыре образа). На исправном реестре
-        # надбавки нет, первый ответ по существу прерывает цикл.
+        # До трёх попыток на сервис с паузой 2 с между попытками.
+        # Первый однозначный ответ прерывает цикл.
         run: |
           set +e
           ./tools/mirror-images.sh --проверить
@@ -755,6 +738,12 @@ jobs:
       # местах сразу.
       - name: Что лежит в зеркале
         run: ./tools/mirror-images.sh --проверить
+
+      # Проверяем уже наполненное зеркало, включая первое появление тега.
+      - name: Образ канала тревог доступен мимо кэша
+        run: |
+          ./tools/alert-image-guard.py --selftest
+          ./tools/alert-image-guard.py --strict
 
   # Полный обычный и будущий backend идут независимо от остальных частей часов.
   # Shard-эквивалентность измеряется CONTROL; default не дублирует полный Maven.
@@ -878,7 +867,7 @@ jobs:
 
   deployment:
     name: Развёртывание
-    needs: status-ci
+    needs: [status-ci, mirror]
     if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -954,7 +943,7 @@ jobs:
             -e S3_DOMAIN=s3.example.ru \
             -e ACME_EMAIL=ci@example.ru \
             -e PROVISIONING_ALLOW=10.0.0.0/8 \
-            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+            "$(docker compose -f ops/images.yml config --images caddy)" caddy validate --config /etc/caddy/Caddyfile
 
       # Переключатель трафика проверяет себя сам: без docker и без ячейки,
       # на разборе файла активной сборки и записи в него. Он единственное,

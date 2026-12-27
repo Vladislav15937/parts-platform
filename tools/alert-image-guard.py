@@ -25,10 +25,8 @@ imagetools inspect` при containerd-хранилище отвечают из �
 не замечали двенадцать месяцев. Анонимный токен отвечает заодно на второй
 вопрос: тянется ли образ БЕЗ входа в реестр — именно так его тянет ячейка.
 
-ЧЕГО ОН НЕ ДЕЛАЕТ. Он не заводит зеркала: образ по-прежнему чужой, и это
-названное решение, а не забывчивость — довод и цена в docs/ops-history.md,
-«Образ канала тревог: проверка вместо зеркала». Он отвечает на «узнаю ли
-я о пропаже заранее», а не на «переживу ли я её».
+С 0185 обе поверхности читают ops/images.yml, проверяем зеркало после
+наполнения. Проба запускается с --probe-image без запроса к Telegram.
 """
 
 from __future__ import annotations
@@ -53,7 +51,8 @@ COMPOSE = "docker-compose.prod.yml"
 COMPOSE_SERVICE = "alert-watch"
 PROBE = "ops/alert-channel-check.sh"
 
-LOOKED = (COMPOSE, PROBE)
+PIN = "ops/images.yml"
+LOOKED = (COMPOSE, PROBE, PIN)
 GONE_MSG = "файл из списка не найден, сторож неполон"
 
 # Архитектура ячейки и раннера. Без неё канал тревог не поднимется вовсе.
@@ -102,24 +101,23 @@ def compose_image() -> str | None:
     """Образ сервиса alert-watch из боевого compose. Разбор строчный: YAML-
     библиотеки на пути может не быть вовсе, а формат нашего файла наш."""
     text = (ROOT / COMPOSE).read_text(encoding="utf-8")
-    service = None
-    for line in text.splitlines():
-        m = re.match(r"^  ([A-Za-z0-9_.-]+):\s*$", line)
-        if m:
-            service = m.group(1)
-            continue
-        m = re.match(r"^\s+image:\s*(\S+)\s*$", line)
-        if m and service == COMPOSE_SERVICE:
-            return m.group(1)
-    return None
+    block = re.search(r"^  alert-watch:\n((?:    .*\n)+)", text, re.M)
+    if not block or re.search(r"^    image:", block[1], re.M):
+        return None
+    match = re.search(r"^    extends:\n      file: ops/images\.yml\n      service: (\S+)$",
+                      block[1], re.M)
+    if not match:
+        return None
+    pins = (ROOT / PIN).read_text(encoding="utf-8")
+    image = re.search(r"^  " + re.escape(match[1]) + r":\n    image: (\S+)$", pins, re.M)
+    return image[1] if image else None
 
 
 def probe_image() -> str | None:
-    """Умолчание PROBE_IMAGE из сторожа канала. Берём умолчание, а не значение
-    переменной: именно оно уезжает на ячейку и именно его тянет проба."""
-    text = (ROOT / PROBE).read_text(encoding="utf-8")
-    m = re.search(r'^PROBE_IMAGE="\$\{ALERT_PROBE_IMAGE:-([^}"]+)\}"', text, re.M)
-    return m.group(1) if m else None
+    result = subprocess.run(
+        ["bash", str(ROOT / PROBE), "--probe-image"], cwd=ROOT, capture_output=True,
+        text=True, env={"ENV_FILE": "/dev/null", "PATH": "/usr/bin:/bin"}, timeout=5)
+    return result.stdout.strip() if result.returncode == 0 else None
 
 
 # --- как спрашиваем реестр ----------------------------------------------------
@@ -251,8 +249,8 @@ def check(strict: bool) -> int:
         if strict:
             red(f"  ✗ реестр не ответил про {ref}: {e}")
             red("      Это и есть то, о чём задача 0155: канал тревог зависит от")
-            red("      чужого реестра. Повторите прогон — не воспроизвелось, значит")
-            red("      реестр не ответил в ту минуту; воспроизвелось — образа нет.")
+            red("      реестра. Повторите прогон. Пока нет ответа,")
+            red("      наличие образа неизвестно.")
             return 1
         print(f"  · реестр не спрошен ({e}) — сверка не выполнена")
         print("    Это не «образ на месте»: без сети ответа нет. Настоящий ответ")
@@ -265,7 +263,7 @@ def check(strict: bool) -> int:
         red("      ячейка не сможет ни сообщить об отбитой доставке тревог,")
         red("      ни проверить дорогу до Telegram. `docker compose up` откажет")
         red("      в момент выкладки. Выходы: закрепить доступную версию либо")
-        red("      завести зеркало (ops/images.yml, tools/mirror-images.sh).")
+        red("      проверить наполнение зеркала (tools/mirror-images.sh).")
         return 1
     if code in (401, 403):
         red(f"  ✗ анонимно не тянется (ответ {code}): {ref}")
@@ -426,21 +424,19 @@ def selftest() -> int:
             live = probe_image() or ""
             name, _, _ = live.rpartition(":")
 
-            def plant(label: str, where: tuple[str, ...], new: str) -> Path:
+            def plant(label: str, rel: str, old: str, new: str) -> Path:
                 root = Path(tmp) / label
                 _plant(root)
-                for rel in where:
-                    p = root / rel
-                    t = p.read_text(encoding="utf-8")
-                    if live not in t:
-                        red(f"  ✗ подделку негде поставить: в {rel} нет «{live}»")
-                        return root
-                    p.write_text(t.replace(live, new), encoding="utf-8")
+                p = root / rel
+                t = p.read_text(encoding="utf-8")
+                if not old or old not in t:
+                    raise ValueError(f"В {rel} некуда поставить подделку {label}")
+                p.write_text(t.replace(old, new), encoding="utf-8")
                 return root
 
             # Два места разошлись: проба проверяет не тот образ, что держит
             # контейнер, — и «проба прошла» перестаёт что-либо значить.
-            rc, out = probe(plant("drift", (PROBE,), f"{name}:0.0.0-drift"), good)
+            rc, out = probe(plant("drift", COMPOSE, "service: alert-watch", "service: caddy"), good)
             if rc != 0 and "РАЗНЫЕ образы" in out:
                 print("  ✓ разошедшиеся адреса — красное")
             else:
@@ -448,7 +444,7 @@ def selftest() -> int:
                 bad = 1
 
             # Плавающий тег: запрет корневого CLAUDE.md.
-            rc, out = probe(plant("floating", LOOKED, f"{name}:latest"), good)
+            rc, out = probe(plant("floating", PIN, live, f"{name}:latest"), good)
             if rc != 0 and "плавающий тег" in out:
                 print("  ✓ плавающий тег — красное")
             else:

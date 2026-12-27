@@ -48,6 +48,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PIN = "ops/images.yml"
+WORKFLOW = ".github/workflows/ci.yml"
+ACTION = ".github/actions/build-image/action.yml"
+PUBLISHER = "tools/mirror-images.sh"
 
 # Наш реестр. Зеркало обязано лежать здесь: и quay, и Docker Hub уже уносили
 # образ из-под ног, и решение владельца от 26.09.2026 — «своё зеркало в GHCR».
@@ -56,7 +59,12 @@ OUR_REGISTRY = "ghcr.io/vladislav15937/parts-platform/"
 # Сервисы, чей образ зеркалим. Ключ — имя сервиса в compose; у minio и mc это
 # же имя бинарника выпуска (их мы собираем), у postgres и liquibase образ живой
 # и копируется из источника — см. `x-mirror-sources` в самом фрагменте.
-MIRRORED = ("minio", "mc", "postgres", "liquibase")
+SHARED_PACKAGE = (
+    "caddy", "node", "maven", "eclipse-temurin", "alertmanager",
+    "prometheus", "pushgateway", "alert-watch", "kafka",
+)
+MIRRORED = ("minio", "mc", "postgres", "liquibase", *SHARED_PACKAGE)
+MIRROR_TAG = OUR_REGISTRY.rstrip("/") + ":mirror-"
 
 # Оба compose обязаны включать фрагмент и не задавать образ сами.
 COMPOSES = ("docker-compose.yml", "docker-compose.prod.yml")
@@ -115,6 +123,7 @@ def declared_lists() -> tuple[tuple[str, tuple[str, ...]], ...]:
     """
     return (
         ("LOOKED", LOOKED),
+        ("PUBLISHER", (PUBLISHER,)),
         ("SWEPT_YAML", SWEPT_YAML),
         ("SWEPT_DOCKERFILES", SWEPT_DOCKERFILES),
     )
@@ -162,47 +171,6 @@ EXCUSED = {
         "же образ поднимает живую базу клиента, её точку возврата и физическую "
         "копию: смена адреса пересоздаёт контейнер базы, и PITR обязан идти тем же "
         "образом, что и кластер. Отдельная задача с репетицией восстановления."),
-    "apache/kafka:3.8.1": (
-        "прогон её не поднимает",
-        "Kafka стоит под профилем compose, ни одна задача CI её не тянет — "
-        "недоступность Docker Hub на прогон не влияет. Ячейке образ нужен один раз, "
-        "при подъёме."),
-    "caddy:2-alpine": (
-        "очередь: терминатор",
-        "терминатор ячейки и шаг CI «Конфигурация терминатора» (caddy validate). "
-        "Прогон от Docker Hub тут зависит, и это очередь работы: через этот "
-        "контейнер идёт весь трафик ячейки, пересоздание — отдельная задача."),
-    "prom/prometheus:v2.53.0": (
-        "очередь: наблюдение",
-        "сборщик метрик ячейки и два шага CI с promtool. Та же очередь, что "
-        "у терминатора: прогон от Docker Hub зависит."),
-    "prom/pushgateway:v1.9.0": (
-        "прогон её не тянет",
-        "принимает отметки бэкапа; в CI по нему идёт только `compose config`, "
-        "то есть разбор текста без выкачки."),
-    "quay.io/prometheus/alertmanager:v0.27.0": (
-        "не Docker Hub",
-        "лежит на quay, и CI его не тянет — только `compose config`. Что quay тоже "
-        "кончается, мы знаем (26.09.2026): это очередь, но не этой задачи."),
-    "curlimages/curl:8.11.1": (
-        "доступность проверяется мимо кэша (0155)",
-        "сторож канала тревог (alert-watch) и проба `--probe`. Зеркала у него нет, "
-        "и это названное решение, а не забывчивость: доступность спрашивает шаг CI "
-        "«Образ канала тревог доступен мимо кэша» (tools/alert-image-guard.py) — "
-        "протоколом, у самого реестра. Значит про пропажу человек узнаёт ДО выкладки, "
-        "а не в её минуту; пережить пропажу это не помогает — зеркало остаётся "
-        "очередью (задача 0185). Довод и цена — docs/ops-history.md, «Образ канала тревог: "
-        "проверка вместо зеркала»."),
-    "node:22-alpine": (
-        "очередь: сборка артефакта",
-        "сборка боевого образа (Dockerfile). Это провенанс того самого файла, "
-        "который уезжает клиенту, и менять его источник надо отдельной задачей."),
-    "maven:3.9-eclipse-temurin-21": (
-        "очередь: сборка артефакта",
-        "там же, в Dockerfile."),
-    "eclipse-temurin:21-jre-alpine": (
-        "очередь: сборка артефакта",
-        "там же: основа боевого образа."),
     "alpine:3.22": (
         "круг",
         "основа рецептов зеркала (tools/mirror/*.Dockerfile). Зеркалить её в то же "
@@ -219,8 +187,9 @@ SWEPT_YAML = (
     "docker-compose.yml",
     "docker-compose.prod.yml",
     "db/docker-compose.yml",
-    ".github/workflows/ci.yml",
+    WORKFLOW,
     ".github/workflows/deploy.yml",
+    ACTION,
 )
 SWEPT_DOCKERFILES = (
     "Dockerfile",
@@ -316,13 +285,23 @@ def images_pulled_by(path: Path) -> set[str]:
         if line.startswith(("#", "//", "*", "/*")):
             in_cmd = False
             continue
+        # Литерал в ARG, env или build-args тоже создаёт второе место.
+        for ref in re.findall(re.escape(MIRROR_TAG) + r"[A-Za-z0-9._-]+", raw):
+            found.add(ref)
         looks = in_cmd or bool(PULLS_RE.search(raw))
         # `${ПЕРЕМЕННАЯ:-образ:тег}` — обычная запись умолчания в shell, и без
         # этой замены дефис перед адресом уводил бы его от разбора: образ
         # `curlimages/curl:8.11.1` в ops/alert-channel-check.sh стоит именно так.
         probe = raw.replace(":-", " ")
-        if looks:
+        # В CI адрес может жить в ref=... за несколько шагов до docker run.
+        # У официальных образов нет префикса library/, тег бывает словом.
+        if looks or ".github" in path.parts:
             for name, tag in IMAGE_RE.findall(probe):
+                if name in SHARED_PACKAGE or tag in ("latest", "main", "edge"):
+                    found.add(f"{name}:{tag}")
+                    continue
+                if not looks:
+                    continue
                 # Имя без косой черты и тег, не начинающийся с цифры, — это
                 # не образ, а `что-то:слово` (`jdbc:postgresql`, `partsflow:ci`).
                 if "/" in name or tag[0].isdigit():
@@ -331,6 +310,44 @@ def images_pulled_by(path: Path) -> set[str]:
         # `caddy:2-alpine` в ci.yml стоит на четыре строки ниже `docker run`.
         in_cmd = (in_cmd or bool(CMD_RE.search(raw))) and raw.rstrip().endswith("\\")
     return found
+
+
+def check_ci_consumers(root: Path) -> int:
+    """Проверяем передачу адресов из ops/images.yml в Docker, включая шаг bases."""
+    bad = 0
+    if (root / WORKFLOW).is_file():
+        workflow = (root / WORKFLOW).read_text()
+        commands = re.sub(r"[ \t]*\\\n[ \t]*", " ", workflow).splitlines()
+        for service, suffix in (("caddy", "caddy validate"), ("prometheus", "check rules"),
+                                ("prometheus", "test rules")):
+            ref = f'"$(docker compose -f {PIN} config --images {service})"'
+            if not any(line.strip().startswith("docker run ") and f"{ref} {suffix}" in line
+                       for line in commands):
+                red(f"  ✗ {WORKFLOW}: {suffix} должен получать {service} из {PIN}")
+                bad = 1
+    if (root / ACTION).is_file():
+        action = (root / ACTION).read_text()
+        # Разрешаем только прямую передачу. Проверка одного наличия команды
+        # пропускает перезапись ref до записи в GITHUB_OUTPUT.
+        expected = (
+            'for base in node maven eclipse-temurin; do',
+            f'ref=$(docker compose -f {PIN} config --images "$base")',
+            'test -n "$ref"',
+            'echo "${base/-/_}=$ref" >> "$GITHUB_OUTPUT"',
+            'done',
+        )
+        bases = re.search(r"^      id: bases\n      shell: bash\n      run: \|\n((?:        .*\n)+)",
+                          action, re.M)
+        if not bases or tuple(line.strip() for line in bases[1].splitlines()) != expected:
+            red(f"  ✗ {ACTION}: шаг bases должен передавать адреса из {PIN} без подмены")
+            bad = 1
+        for key in ("node", "maven", "eclipse_temurin"):
+            arg = f"{key.upper()}_IMAGE="
+            if [line.strip() for line in action.splitlines() if line.strip().startswith(arg)] != [
+                    arg + "${{ steps.bases.outputs." + key + " }}"]:
+                red(f"  ✗ {ACTION}: {arg} ожидается выход шага bases")
+                bad = 1
+    return bad
 
 
 def sweep(root: Path) -> int:
@@ -350,7 +367,7 @@ def sweep(root: Path) -> int:
             # тестов) и исчезнувший между обходом каталога и чтением.
             continue
         for ref in sorted(images_pulled_by(path)):
-            if ref.startswith(OUR_REGISTRY):
+            if ref.startswith((OUR_REGISTRY, MIRROR_TAG)):
                 # Адрес зеркала, выписанный литералом, — это шестая копия, и она
                 # опаснее прочих: проверка выше смотрит только два compose и три
                 # теста, а тянуть образ может и шаг прогона, и скрипт ячейки.
@@ -404,6 +421,11 @@ def check(root: Path) -> int:
 
     images = pin_images(root)
     sources = pin_sources(root)
+    if (root / PUBLISHER).is_file():
+        published = re.search(r'^SERVICES="([^"]+)"$', (root / PUBLISHER).read_text(), re.M)
+        if not published or published[1].split() != list(MIRRORED):
+            red(f"  ✗ {PUBLISHER}: состав или порядок зеркала расходится с MIRRORED")
+            bad = 1
     for service in MIRRORED:
         ref = images.get(service)
         if not ref:
@@ -423,9 +445,10 @@ def check(root: Path) -> int:
             red("      Плавающий тег в прогоне запрещён: вчера прогон шёл на одном")
             red("      образе, сегодня на другом, и разница видна только по красному CI.")
             bad = 1
-        if not ref.startswith(OUR_REGISTRY):
+        expected = MIRROR_TAG + service + "-" if service in SHARED_PACKAGE else OUR_REGISTRY
+        if not ref.startswith(expected):
             red(f"  ✗ {service}: образ не из нашего реестра — «{ref}»")
-            red(f"      Зеркало обязано лежать в {OUR_REGISTRY}: чужие реестры уносили")
+            red(f"      Зеркало обязано лежать в {expected}: чужие реестры уносили")
             red("      этот образ дважды (Docker Hub, затем quay.io).")
             bad = 1
 
@@ -433,7 +456,10 @@ def check(root: Path) -> int:
         # закреплён суммой. Иначе зеркало не обновляется молча: задача CI
         # «Зеркало образов» не копирует, пока тег в реестре есть.
         src = sources.get(service)
-        if src and "@sha256:" not in src:
+        if not src and service not in ("minio", "mc"):
+            red(f"  ✗ {service}: нет источника копии в {PIN}")
+            bad = 1
+        if src and not re.fullmatch(r"[^@]+@sha256:[a-f0-9]{64}", src):
             red(f"  ✗ {service}: источник закреплён тегом, а не суммой — «{src}»")
             red("      Тег у автора образа плывёт: под `16-alpine` лежит то одна")
             red("      сборка, то другая, и копия перестала бы быть повторяемой.")
@@ -458,6 +484,17 @@ def check(root: Path) -> int:
         if PIN not in text:
             red(f"  ✗ {name} не включает {PIN} — образ он берёт откуда-то ещё")
             bad = 1
+        # Особенно важно для общих тегов: image: без тега даст Docker latest,
+        # а правильный адрес внутри extends можно тихо перекрыть своим image.
+        required = ["kafka"]
+        if name == "docker-compose.prod.yml":
+            required += ["caddy", "prometheus", "pushgateway", "alertmanager", "alert-watch"]
+        for service in required:
+            block = re.search(rf"^  {service}:\n((?:    .*\n)+)", text, re.M)
+            expected = f"    extends:\n      file: {PIN}\n      service: {service}\n"
+            if not block or expected not in block[1] or re.search(r"^    image:", block[1], re.M):
+                red(f"  ✗ {name}: {service} должен брать образ через extends из {PIN}")
+                bad = 1
         for service in MIRRORED:
             # Строка вида «image: …minio…» рядом с сервисом — это копия адреса.
             for line in text.splitlines():
@@ -468,6 +505,13 @@ def check(root: Path) -> int:
                     bad = 1
         if PIN in text:
             print(f"  ✓ {name} берёт образ из {PIN}")
+
+    dockerfile = root / "Dockerfile"
+    if dockerfile.is_file():
+        bases = re.findall(r"^FROM (\S+)", dockerfile.read_text(), re.M | re.I)
+        if bases != ["${NODE_IMAGE}", "${MAVEN_IMAGE}", "${ECLIPSE_TEMURIN_IMAGE}"]:
+            red(f"  ✗ Dockerfile: основы сборки должны приходить аргументами из {PIN}")
+            bad = 1
 
     # Копии адреса в тестах.
     for name in TESTS:
@@ -507,6 +551,8 @@ def check(root: Path) -> int:
                 red("      Оттуда образ убрали: quay — 26.09.2026, Docker Hub — годом раньше.")
                 bad = 1
 
+    if check_ci_consumers(root):
+        bad = 1
     if sweep(root):
         bad = 1
 
@@ -611,6 +657,28 @@ def selftest() -> int:
                 red(f"  ✗ {name} обязано валить сторожа со словами «{expect}»")
                 bad = 1
 
+        for service in SHARED_PACKAGE:
+            ref = pin_images(ROOT).get(service)
+            if not ref:
+                red(f"  ✗ нет образа {service} для проверки")
+                return 1
+            fake = Path(tmp) / service
+            _plant(fake)
+            pin = fake / PIN
+            original = pin.read_text()
+            pin.write_text(original.replace(ref, ref.rsplit(":", 1)[0] + ":latest"))
+            rc, out = probe(fake)
+            if rc != 1 or f"{service}: плавающий тег" not in out:
+                red(f"  ✗ сторож пропустил плавающий тег {service}")
+                bad = 1
+            pin.write_text(original)
+            with (fake / "Dockerfile").open("a") as f:
+                f.write(f"\nARG BASE={ref}\n")
+            rc, out = probe(fake)
+            if rc != 1 or f"литералом: «{ref}»" not in out:
+                red(f"  ✗ сторож пропустил копию {service}")
+                bad = 1
+
         # Копия адреса вернулась в compose и в тест — по одному случаю на каждую
         # поверхность: пропусти сторож любую, и адрес снова живёт в двух местах.
         #
@@ -622,6 +690,18 @@ def selftest() -> int:
         # два последних не про копию адреса вовсе, и подпись «копия адреса
         # в images.yml» описывала бы не то, что проверено.
         for label, target, needle, replacement, expect in (
+            ("плавающий caddy в docker run", WORKFLOW,
+             '"$(docker compose -f ops/images.yml config --images caddy)"',
+             'caddy:latest', 'caddy validate должен получать'),
+            ("плавающий prometheus в docker run", WORKFLOW,
+             '"$(docker compose -f ops/images.yml config --images prometheus)"',
+             'prometheus:latest', 'check rules должен получать'),
+            ("плавающий NODE_IMAGE", ACTION,
+             'NODE_IMAGE=${{ steps.bases.outputs.node }}', 'NODE_IMAGE=node:latest',
+             'NODE_IMAGE= ожидается выход'),
+            ("подмена внутри bases", ACTION, 'test -n "$ref"',
+             'test -n "$ref"\n          if [ "$base" = node ]; then ref=node:latest; fi',
+             'шаг bases должен передавать'),
             ("копия адреса в compose", "docker-compose.yml", "  minio:\n",
              "  minio:\n    image: ghcr.io/vladislav15937/parts-platform/minio:RELEASE.2025-09-07T16-13-09Z\n",
              "задаёт образ сам"),

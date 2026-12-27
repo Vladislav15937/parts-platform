@@ -114,6 +114,7 @@ MODE=проход
 case "${1:-}" in
     --loop)     MODE=цикл ;;
     --probe)    MODE=проба ;;
+    --probe-image) MODE=образ ;;
     --selftest) MODE=самопроверка ;;
     -h|--help)  sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     "")         ;;
@@ -155,7 +156,22 @@ PUSH_URL="${PUSHGATEWAY_URL:-http://localhost:9091}"
 # docker приписывает его к имени сети. Умолчание собрано ровно по этому правилу:
 # ошибись в нём — и проба скажет «сети нет» на исправной ячейке.
 IPV6_NET="${ALERT_IPV6_NETWORK:-partsflow-${CELL}_alerts6}"
-PROBE_IMAGE="${ALERT_PROBE_IMAGE:-curlimages/curl:8.11.1}"
+# Только проба на хосте читает фрагмент. В контейнере --loop его нет.
+if [ "$MODE" = проба ] || [ "$MODE" = образ ]; then
+    PROBE_IMAGE="${ALERT_PROBE_IMAGE:-}"
+    if [ -z "$PROBE_IMAGE" ]; then
+        PROBE_IMAGE=$(awk '/^  [^ ]/ { service=$1 }
+            service=="alert-watch:" && $1=="image:" { print $2; exit }' ops/images.yml)
+        if [ -z "$PROBE_IMAGE" ]; then
+            red "Нет образа alert-watch в ops/images.yml"
+            exit 1
+        fi
+    fi
+    if [ "$MODE" = образ ]; then
+        printf '%s\n' "$PROBE_IMAGE"
+        exit 0
+    fi
+fi
 
 # Швы для самопроверки: чем спросить метрики и чем отправить сообщение.
 # Подменяются только ею — сторож, проверенный на своих же функциях, не
@@ -885,7 +901,7 @@ EOF
     chmod +x "$tmp/docker-stub"
     run_probe() {  # $1 — режим заглушки
         set +e
-        out=$(STUB_MODE="$1" ALERT_CHECK_DOCKER="$tmp/docker-stub" ENV_FILE=/dev/null \
+        out=$(STUB_MODE="$1" ALERT_PROBE_IMAGE=stub ALERT_CHECK_DOCKER="$tmp/docker-stub" ENV_FILE=/dev/null \
               "$RUNNER" "$SELF" --probe 2>&1)
         rc=$?
         set -e

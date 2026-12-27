@@ -271,7 +271,9 @@ services:
   # в защищённом контексте. По http нет ни съёмки деталей, ни сканирования
   # ячеек и VIN — то есть нет половины продукта, а не «нет замочка в адресе».
   caddy:
-    image: caddy:2-alpine
+    extends:
+      file: ops/images.yml
+      service: caddy
     restart: unless-stopped
     # Оценка, не замер нагрузки: 128 МиБ на TLS, соединения и буферы прокси;
     # фотографии идут потоком, их суммарный размер не держится в памяти.
@@ -402,7 +404,9 @@ services:
     # из реестра после смены политики Bitnami, и `docker compose up`
     # переставал работать целиком, включая postgres. Ровно та же причина,
     # что и в docker-compose.yml для разработки.
-    image: apache/kafka:3.8.1
+    extends:
+      file: ops/images.yml
+      service: kafka
     restart: unless-stopped
     # Оценка: штатная куча образа 1 ГиБ плюс 512 МиБ вне кучи и на страницы.
     # Профиль kafka требует 16 ГиБ RAM при перекрытии сборок (см. расчёт).
@@ -663,7 +667,9 @@ services:
   # Наружу ни один порт не выставлен. Смотреть их снаружи незачем: правила
   # лежат в репозитории, а состояние приходит в Telegram.
   prometheus:
-    image: prom/prometheus:v2.53.0
+    extends:
+      file: ops/images.yml
+      service: prometheus
     restart: unless-stopped
     # Оценка: 384 МиБ под ряды двух сборок и служебные метрики одной ячейки.
     # История на диске (14 дней), не в RAM; рост числа рядов требует замера.
@@ -694,7 +700,9 @@ services:
       - "9090"
 
   alertmanager:
-    image: quay.io/prometheus/alertmanager:v0.27.0
+    extends:
+      file: ops/images.yml
+      service: alertmanager
     restart: unless-stopped
     # Оценка: 128 МиБ на группы тревог одной ячейки и повторы доставки;
     # его недоступность видит alert-watch своим путём, мимо диспетчера.
@@ -746,7 +754,9 @@ services:
   # нет, и опрашивать нечего: он сам кладёт сюда время последнего успеха,
   # а Prometheus читает это отсюда.
   pushgateway:
-    image: prom/pushgateway:v1.9.0
+    extends:
+      file: ops/images.yml
+      service: pushgateway
     restart: unless-stopped
     # Оценка: 64 МиБ на служебные отметки и их сериализацию; это не метрики
     # каждой позиции склада. Отметки переживают перезапуск в pushdata.
@@ -781,7 +791,9 @@ services:
   # которая в тот день работала. Побочно: диспетчера он спрашивает по петле
   # (127.0.0.1:9093), потому что в сети docker его теперь не видит.
   alert-watch:
-    image: curlimages/curl:8.11.1
+    extends:
+      file: ops/images.yml
+      service: alert-watch
     restart: unless-stopped
     # Оценка: 32 МиБ на sh, curl и разбор небольшого ответа /metrics;
     # сеть хоста не меняется: иначе второй путь доставки перестал бы быть вторым.

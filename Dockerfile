@@ -1,8 +1,14 @@
+# Значения из ops/images.yml передаёт .github/actions/build-image.
+# Для локальной сборки см. docs/deployment.md, «Зеркало образов».
+ARG NODE_IMAGE
+ARG MAVEN_IMAGE
+ARG ECLIPSE_TEMURIN_IMAGE
+
 # Сборка фронтенда.
 #
 # Отдельным этапом, а не рядом с бэкендом: node нужен только здесь, и тащить
 # его в рабочий образ незачем.
-FROM node:22-alpine AS frontend
+FROM ${NODE_IMAGE} AS frontend
 WORKDIR /frontend
 
 # Зависимости отдельным слоем: package.json меняется редко, исходники — каждый
@@ -15,7 +21,7 @@ RUN npm run build
 
 
 # Сборка бэкенда.
-FROM maven:3.9-eclipse-temurin-21 AS backend
+FROM ${MAVEN_IMAGE} AS backend
 WORKDIR /build
 
 COPY pom.xml ./
@@ -59,7 +65,7 @@ ARG APP_VERSION=""
 RUN mvn -B -ntp -DskipTests ${APP_VERSION:+-Dapp.build.sha=$APP_VERSION} package
 
 
-FROM eclipse-temurin:21-jre-alpine AS runtime
+FROM ${ECLIPSE_TEMURIN_IMAGE} AS runtime
 WORKDIR /app
 
 # Не от root: приложению не нужны права ни на что, кроме своего каталога.
