@@ -258,6 +258,7 @@ def check_workflow(workflow):
         if 'status-ci' not in needs(job) or job.get('if') != MODE_IF or job.get('continue-on-error'):
             errors.append(key + ': полный путь обязан зависеть от status-ci и mode')
         graph_needs = {'migrations':['mirror'], 'rollback':['mirror'],
+                       'deployment':['mirror'], 'recovery-point':['mirror'],
                        'clock-selfchecks':['ci-plan'],
                        'backend-full':['mirror','ci-plan'],
                        'backend':['ci-plan','backend-full'],
@@ -462,6 +463,10 @@ def selftest():
         forged = copy.deepcopy(actual)
         del forged['jobs'][key]['if']
         assert check_workflow(forged), 'снято условие ' + key
+    for key in ('deployment', 'recovery-point'):
+        forged = copy.deepcopy(actual)
+        forged['jobs'][key]['needs'].remove('mirror')
+        assert check_workflow(forged), 'потребитель не дождался зеркала: ' + key
     for command in ('--selftest', '--check', '--route'):
         forged = copy.deepcopy(actual)
         forged['jobs']['status-ci']['steps'] = [s for s in forged['jobs']['status-ci']['steps']

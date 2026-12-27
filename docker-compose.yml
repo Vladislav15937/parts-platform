@@ -30,7 +30,9 @@ services:
   # из реестра после смены политики Bitnami, и `docker compose up`
   # переставал работать целиком, включая postgres.
   kafka:
-    image: apache/kafka:3.8.1
+    extends:
+      file: ops/images.yml
+      service: kafka
     ports:
       - "9092:9092"
     environment:

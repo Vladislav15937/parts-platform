@@ -12,6 +12,15 @@ runs:
       env:
         IMAGE_SHA: ${{ inputs.sha }}
       run: test "$IMAGE_SHA" = "$(git rev-parse HEAD)"
+    - name: Основы сборки из зеркала
+      id: bases
+      shell: bash
+      run: |
+        for base in node maven eclipse-temurin; do
+          ref=$(docker compose -f ops/images.yml config --images "$base")
+          test -n "$ref"
+          echo "${base/-/_}=$ref" >> "$GITHUB_OUTPUT"
+        done
     - name: Buildx
       uses: docker/setup-buildx-action@v3
     # Только main сохраняет слои: PR не становится источником доверенного
@@ -26,9 +35,13 @@ runs:
         load: true
         push: false
         tags: partsflow:ci
-        build-args: APP_VERSION=${{ inputs.sha }}
-        cache-from: type=gha,scope=partsflow-linux-amd64-${{ hashFiles('Dockerfile', '.dockerignore', 'pom.xml', '.mvn/**', 'frontend/package.json', 'frontend/package-lock.json') }}
-        cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope=partsflow-linux-amd64-{0}', hashFiles('Dockerfile', '.dockerignore', 'pom.xml', '.mvn/**', 'frontend/package.json', 'frontend/package-lock.json')) || '' }}
+        build-args: |-
+          APP_VERSION=${{ inputs.sha }}
+          NODE_IMAGE=${{ steps.bases.outputs.node }}
+          MAVEN_IMAGE=${{ steps.bases.outputs.maven }}
+          ECLIPSE_TEMURIN_IMAGE=${{ steps.bases.outputs.eclipse_temurin }}
+        cache-from: type=gha,scope=partsflow-linux-amd64-${{ hashFiles('Dockerfile', 'ops/images.yml', '.dockerignore', 'pom.xml', '.mvn/**', 'frontend/package.json', 'frontend/package-lock.json') }}
+        cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope=partsflow-linux-amd64-{0}', hashFiles('Dockerfile', 'ops/images.yml', '.dockerignore', 'pom.xml', '.mvn/**', 'frontend/package.json', 'frontend/package-lock.json')) || '' }}
       env:
         # Автоматическая .dockerbuild-копия никем не потребляется и не должна
         # занимать квоту artifacts (правило ci-artifacts-guard).

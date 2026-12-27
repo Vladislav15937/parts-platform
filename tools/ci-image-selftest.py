@@ -145,6 +145,26 @@ def run(subject):
                 subject.verify(self.sha, self.backend)
             self.assertEqual(self.backend.calls[-1][0], 'rm')
 
+        def test_bases_outputs(self):
+            action = yaml.safe_load((subject.ROOT / '.github/actions/build-image/action.yml').read_text())
+            bases, = [s for s in action['runs']['steps'] if s.get('id') == 'bases']
+            self.assertEqual(bases['shell'], 'bash')
+            # Подменяем только Compose. Исполняем цикл из настоящего шага и
+            # читаем именно выходы, которые получит build-push-action.
+            stub = """docker() {
+                test "$1 $2 $3 $4 $5" = "compose -f ops/images.yml config --images" || exit 1
+                echo "fixture-$6"
+            }
+            """
+            with tempfile.TemporaryDirectory(dir=subject.ROOT / '.scratch') as tmp:
+                output = Path(tmp) / 'outputs'
+                subprocess.run(['bash', '-eo', 'pipefail', '-c', stub + bases['run']],
+                               env={'GITHUB_OUTPUT': str(output), 'PATH': '/usr/bin:/bin'}, check=True)
+                self.assertEqual(output.read_text().splitlines(), [
+                    'node=fixture-node', 'maven=fixture-maven',
+                    'eclipse_temurin=fixture-eclipse-temurin',
+                ])
+
         def test_composite_builds_production(self):
             action = yaml.safe_load((subject.ROOT / '.github/actions/build-image/action.yml').read_text())
             steps = action['runs']['steps']
@@ -159,9 +179,14 @@ def run(subject):
             self.assertEqual(config['platforms'], 'linux/amd64')
             self.assertIs(config['load'], True)
             self.assertIs(config['push'], False)
-            self.assertEqual(config['build-args'], 'APP_VERSION=${{ inputs.sha }}')
+            self.assertEqual(config['build-args'].splitlines(), [
+                'APP_VERSION=${{ inputs.sha }}',
+                'NODE_IMAGE=${{ steps.bases.outputs.node }}',
+                'MAVEN_IMAGE=${{ steps.bases.outputs.maven }}',
+                'ECLIPSE_TEMURIN_IMAGE=${{ steps.bases.outputs.eclipse_temurin }}',
+            ])
             self.assertIn('type=gha,scope=partsflow-linux-amd64-', config['cache-from'])
-            for path in ['Dockerfile', '.dockerignore', 'pom.xml', '.mvn/**', 'frontend/package-lock.json']:
+            for path in ['Dockerfile', 'ops/images.yml', '.dockerignore', 'pom.xml', '.mvn/**', 'frontend/package-lock.json']:
                 self.assertIn(path, config['cache-from'])
                 self.assertIn(path, config['cache-to'])
             self.assertIn("github.event_name == 'push'", config['cache-to'])
