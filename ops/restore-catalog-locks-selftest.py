@@ -41,6 +41,9 @@ class Contract(unittest.TestCase):
         self.assertEqual(len(methods), 2)
         for body in methods:
             self.assertTrue(body.strip().startswith('ru.partsflow.platform.tenant.CatalogTableLocks.beforeRead(jdbc);'))
+        donor = (ROOT / 'src/main/java/ru/partsflow/inventory/PartDonorChange.java').read_text()
+        body = donor[donor.index('public Part change('):]
+        self.assertLess(body.index('CatalogTableLocks.beforeRead(jdbc)'), body.index('parts.findByIdForUpdate'))
         rehearsal = (ROOT / 'ops/rehearse-restore.py').read_text()
         self.assertIn('self.sql_here(support.command(["bash", str(ROOT / "ops/restore-catalog-locks.sh"), self.schema]))', rehearsal)
         self.assertEqual(len(re.findall(r'DROP SCHEMA', rehearsal)), 0)

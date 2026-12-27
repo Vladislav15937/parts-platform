@@ -125,3 +125,7 @@ verify. У каждого обращения в `neighbor_request_samples` со�
 тот же предварительный порядок до запросов. Дополнительная регрессия:
 `./mvnw -o -Dtest=RestoreApplicabilityHttpTest test` — контроль 200/строка без
 DROP, затем тот же HTTP и реальный текущий helper под наблюдением pg_locks.
+
+Смена донора также участвует в общем порядке до первого чтения справочника.
+`RestoreApplicabilityHttpTest` проверяет ручное добавление и смену донора;
+`RestoreNeighborHttpTest` — поиск продавца и витрину с холодным словарём.
