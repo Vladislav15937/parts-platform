@@ -65,6 +65,7 @@ public final class AuditedColumns {
         PART.put("note", "Заметка");
         PART.put("section", "Секция");
         PART.put("is_published", "Выгружать");
+        PART.put("is_archived", "Архивный товар");
         PART.put("engine_matters", "Двигатель важен");
         PART.put("storage_cell_id", "Ячейка");
         PART.put("donor_id", "Донор");

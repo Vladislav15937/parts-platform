@@ -425,7 +425,7 @@ public class InventoryService {
         String warehouse = global ? "l.warehouse_id, w.name AS warehouse_name,"
                 : "NULL::bigint AS warehouse_id, NULL::text AS warehouse_name,";
         return jdbc.query("SELECT l.part_id, l.qty_expected, l.qty_counted, l.cell_id, " + warehouse
-                        + " p.number, p.title, p.condition, c.code AS cell_code, "
+                        + " p.number, p.title, p.condition, p.is_archived, c.code AS cell_code, "
                         + ru.partsflow.inventory.PartNaming.primaryOemSql("p")
                         + " FROM " + table + " l JOIN inventory_session s ON s.id = l.session_id"
                         + " JOIN part p ON p.id = l.part_id LEFT JOIN storage_cell c ON c.id = l.cell_id"
@@ -437,7 +437,8 @@ public class InventoryService {
                         rs.getString(ru.partsflow.inventory.PartNaming.OEM_COLUMN),
                         rs.getObject("cell_id", Long.class), rs.getString("cell_code"),
                         rs.getBigDecimal("qty_expected"), rs.getBigDecimal("qty_counted"),
-                        rs.getObject("warehouse_id", Long.class), rs.getString("warehouse_name")), sessionId);
+                        rs.getObject("warehouse_id", Long.class), rs.getString("warehouse_name"),
+                        rs.getBoolean("is_archived")), sessionId);
     }
 
     /**
@@ -768,7 +769,7 @@ public class InventoryService {
         boolean global = session.getWarehouseId() == null;
         String warehouse = global ? "ps.warehouse_id, w.name AS warehouse_name,"
                 : "NULL::bigint AS warehouse_id, NULL::text AS warehouse_name,";
-        String sql = "SELECT p.id AS part_id, p.number, p.title, p.condition, p.public_code, p.barcode,"
+        String sql = "SELECT p.id AS part_id, p.number, p.title, p.condition, p.is_archived, p.public_code, p.barcode,"
                 + " ps.cell_id, c.code AS cell_code, " + warehouse
                 + ru.partsflow.inventory.PartNaming.primaryOemSql("p")
                 + " FROM part_stock ps JOIN part p ON p.id = ps.part_id"
@@ -780,7 +781,7 @@ public class InventoryService {
                 rs.getString(ru.partsflow.inventory.PartNaming.OEM_COLUMN),
                 rs.getString("public_code"), rs.getString("barcode"),
                 rs.getObject("cell_id", Long.class), rs.getString("cell_code"),
-                rs.getObject("warehouse_id", Long.class), rs.getString("warehouse_name")),
+                rs.getObject("warehouse_id", Long.class), rs.getString("warehouse_name"), rs.getBoolean("is_archived")),
                 global ? new Object[]{} : new Object[]{session.getWarehouseId()});
     }
 
@@ -800,7 +801,7 @@ public class InventoryService {
      */
     public record WarehouseCode(Long partId, Long number, String title, String condition,
                                 String primaryOem, String publicCode, String barcode,
-                                Long cellId, String cellCode, Long warehouseId, String warehouseName) {
+                                Long cellId, String cellCode, Long warehouseId, String warehouseName, boolean archived) {
     }
 
     /**
@@ -834,7 +835,8 @@ public class InventoryService {
                             named == null ? null : named.primaryOem(),
                             d.qtyExpectedAtOpen(), d.qtyExpectedAtCount(), d.qtyCounted(),
                             d.delta(), d.isShortage(), line.isApplied(), line.getWarehouseId(),
-                            line.getWarehouseId() == null ? null : warehouseNames.get(line.getWarehouseId()));
+                            line.getWarehouseId() == null ? null : warehouseNames.get(line.getWarehouseId()),
+                            named != null && named.archived());
                 })
                 .toList();
     }
@@ -864,14 +866,14 @@ public class InventoryService {
                 .collect(java.util.stream.Collectors.joining(","));
         // Номер и наименование одним запросом: второй проход по тем же
         // строкам ради номера — это ещё один повод разойтись с первым.
-        jdbc.query("SELECT p.id, p.number, p.title, p.condition, "
+        jdbc.query("SELECT p.id, p.number, p.title, p.condition, p.is_archived, "
                         + ru.partsflow.inventory.PartNaming.primaryOemSql("p")
                         + " FROM part p WHERE p.id IN (" + in + ")",
                 rs -> {
                     naming.put(rs.getLong("id"),
                             new PartNaming(rs.getLong("number"), rs.getString("title"),
                                     rs.getString("condition"),
-                                    rs.getString(ru.partsflow.inventory.PartNaming.OEM_COLUMN)));
+                                    rs.getString(ru.partsflow.inventory.PartNaming.OEM_COLUMN), rs.getBoolean("is_archived")));
                 });
         return naming;
     }
@@ -886,7 +888,7 @@ public class InventoryService {
      * имена выше: тот отвечает за выражение основного номера, этот только
      * держит строку.
      */
-    private record PartNaming(Long number, String title, String condition, String primaryOem) {
+    private record PartNaming(Long number, String title, String condition, String primaryOem, boolean archived) {
     }
 
     /**
@@ -907,7 +909,7 @@ public class InventoryService {
     public record DiscrepancyLine(Long partId, Long number, String title, String condition,
                                   String primaryOem, BigDecimal qtyExpectedAtOpen, BigDecimal qtyExpectedAtCount,
                                   BigDecimal qtyCounted, BigDecimal delta,
-                                  boolean shortage, boolean applied, Long warehouseId, String warehouseName) {
+                                  boolean shortage, boolean applied, Long warehouseId, String warehouseName, boolean archived) {
     }
 
     /**
@@ -1105,7 +1107,7 @@ public class InventoryService {
      */
     public record Line(Long partId, Long number, String title, String condition,
                        String primaryOem, Long cellId, String cellCode,
-                       BigDecimal qtyExpected, BigDecimal qtyCounted, Long warehouseId, String warehouseName) {
+                       BigDecimal qtyExpected, BigDecimal qtyCounted, Long warehouseId, String warehouseName, boolean archived) {
     }
 
     public record Discrepancy(Long partId,

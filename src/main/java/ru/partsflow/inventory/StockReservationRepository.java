@@ -2,8 +2,14 @@ package ru.partsflow.inventory;
 
 import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.util.Collection;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Резерв остатка на складе.
@@ -47,12 +53,14 @@ public class StockReservationRepository {
     private final EntityManager entityManager;
     private final PartChangeLog partChanges;
     private final StockNaming naming;
+    private final PartNaming partNaming;
 
     public StockReservationRepository(EntityManager entityManager, PartChangeLog partChanges,
-                                      StockNaming naming) {
+                                      StockNaming naming, PartNaming partNaming) {
         this.entityManager = entityManager;
         this.partChanges = partChanges;
         this.naming = naming;
+        this.partNaming = partNaming;
     }
 
     /**
@@ -62,6 +70,19 @@ public class StockReservationRepository {
      *         в том числе когда его перехватил другой продавец секунду назад
      */
     public void reserve(Long partId, Long warehouseId, BigDecimal quantity) {
+        reserve(partId, warehouseId, quantity, false);
+    }
+
+    /**
+     * Исполнение уже записанного предзаказа, не новая продажа. Архив не меняет
+     * прежнее исполнение документов до отдельного решения владельца (0040).
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void reserveForExistingPreorder(Long partId, Long warehouseId, BigDecimal quantity) {
+        reserve(partId, warehouseId, quantity, true);
+    }
+
+    private void reserve(Long partId, Long warehouseId, BigDecimal quantity, boolean existingPreorder) {
         if (quantity == null || quantity.signum() <= 0) {
             throw new IllegalArgumentException("Количество для резерва должно быть больше нуля");
         }
@@ -69,19 +90,22 @@ public class StockReservationRepository {
         // Имя схемы не подставляется: соединение уже указывает на схему
         // арендатора через search_path, выставленный TenantConnectionProvider.
         // Отсюда требование к вызывающему быть в транзакции.
+        String archiveGuard = existingPreorder ? "" : " AND EXISTS"
+                + " (SELECT 1 FROM part p WHERE p.id=:part AND NOT p.is_archived)";
         int updated = entityManager.createNativeQuery("""
                         UPDATE part_stock
                            SET qty_reserved = qty_reserved + :qty,
                                updated_at = now()
                          WHERE part_id = :part
                            AND warehouse_id = :warehouse
-                           AND qty - qty_reserved >= :qty""")
+                           AND qty - qty_reserved >= :qty""" + archiveGuard)
                 .setParameter("part", partId)
                 .setParameter("warehouse", warehouseId)
                 .setParameter("qty", quantity)
                 .executeUpdate();
 
         if (updated == 0) {
+            if (!existingPreorder) requireForNewSale(partId);
             throw new InsufficientStockException(
                     // Продавец стоит перед покупателем: «деталь 6, склад 1»
                     // не говорит ему ни что кончилось, ни где смотреть.
@@ -140,12 +164,32 @@ public class StockReservationRepository {
      */
     public BigDecimal availableQuantity(Long partId, Long warehouseId) {
         Object found = entityManager.createNativeQuery("""
-                        SELECT COALESCE(sum(qty - qty_reserved), 0) FROM part_stock
-                         WHERE part_id = :part AND warehouse_id = :warehouse""")
+                        SELECT COALESCE(sum(s.qty - s.qty_reserved), 0) FROM part_stock s
+                          JOIN part p ON p.id=s.part_id AND NOT p.is_archived
+                         WHERE s.part_id = :part AND s.warehouse_id = :warehouse""")
                 .setParameter("part", partId)
                 .setParameter("warehouse", warehouseId)
                 .getSingleResult();
         return found == null ? BigDecimal.ZERO : (BigDecimal) found;
+    }
+
+    /** Проверяется также перед новой строкой PREORDER, у которой нет складского резерва. */
+    @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
+    public void requireForNewSale(Long partId) {
+        if (partId != null && archivedAmong(List.of(partId)).contains(partId)) {
+            throw new InsufficientStockException("%s находится в архиве. Сначала верните товар из архива"
+                    .formatted(partNaming.of(partId)));
+        }
+    }
+
+    /** Для объяснения необеспеченного заказа площадки — одна выборка на всю пачку. */
+    @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
+    public Set<Long> archivedAmong(Collection<Long> partIds) {
+        if (partIds.isEmpty()) return Set.of();
+        List<?> found = entityManager.createNativeQuery(
+                        "SELECT id FROM part WHERE id IN (:parts) AND is_archived")
+                .setParameter("parts", partIds).getResultList();
+        return found.stream().map(id -> ((Number) id).longValue()).collect(Collectors.toSet());
     }
 
     /** Свободного остатка не хватило. Отдельный тип: обработка у него своя. */

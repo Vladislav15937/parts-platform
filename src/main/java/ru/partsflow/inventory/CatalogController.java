@@ -97,13 +97,14 @@ public class CatalogController {
                      @RequestParam(defaultValue = "50") int size,
                      /* Номер товара последней строки предыдущей страницы:
                         тогда следующая берётся от него, а не отступом. */
-                     @RequestParam(required = false) String after) {
+                     @RequestParam(required = false) String after,
+                     @RequestParam(defaultValue = "false") boolean archived) {
 
         CatalogService.Page found = catalog.list(q, reserved, missing, warehouses,
                 new CatalogService.Vehicle(brandId, modelId, body, engine),
                 columnsOf(request, "filter"), columnsOf(request, "find"),
                 sortOf(sort), descOf(sort, desc), Math.max(page, 0),
-                Math.min(Math.max(size, 1), MAX_SIZE), after);
+                Math.min(Math.max(size, 1), MAX_SIZE), after, archived);
 
         return new View(found.total(), catalog.warehouses(),
                 found.rows().stream().map(this::rowOf).toList(),

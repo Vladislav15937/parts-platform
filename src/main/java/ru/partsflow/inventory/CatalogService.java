@@ -801,9 +801,18 @@ public class CatalogService {
                      Map<String, String> columns, Map<String, String> words,
                      String sort, boolean descending, int page, int size, String after) {
 
+        return list(query, withReserved, withMissing, warehouseIds, vehicle, columns, words,
+                sort, descending, page, size, after, false);
+    }
+
+    @Transactional(readOnly = true)
+    public Page list(String query, boolean withReserved, boolean withMissing,
+                     List<Long> warehouseIds, Vehicle vehicle,
+                     Map<String, String> columns, Map<String, String> words,
+                     String sort, boolean descending, int page, int size, String after, boolean archived) {
         withoutJit();
-        Filter filter = filterOf(query, withReserved, withMissing, warehouseIds, vehicle,
-                columns, words);
+        Filter filter = filterOf(query, withReserved, withMissing || archived, warehouseIds, vehicle,
+                columns, words, archived);
         StringBuilder where = filter.where();
         List<Object> args = filter.args();
 
@@ -839,7 +848,14 @@ public class CatalogService {
     private Filter filterOf(String query, boolean withReserved, boolean withMissing,
                             List<Long> warehouseIds, Vehicle vehicle,
                             Map<String, String> columns, Map<String, String> words) {
-        StringBuilder where = new StringBuilder(" WHERE p.product_line = 'PART'");
+        return filterOf(query, withReserved, withMissing, warehouseIds, vehicle, columns, words, false);
+    }
+
+    private Filter filterOf(String query, boolean withReserved, boolean withMissing,
+                            List<Long> warehouseIds, Vehicle vehicle,
+                            Map<String, String> columns, Map<String, String> words, boolean archived) {
+        StringBuilder where = new StringBuilder(archived
+                ? " WHERE p.is_archived" : " WHERE p.product_line = 'PART' AND NOT p.is_archived");
         List<Object> args = new ArrayList<>();
 
         if (query != null && !query.isBlank()) {

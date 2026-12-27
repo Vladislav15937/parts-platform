@@ -94,6 +94,12 @@ IMAGE_STATE="${IMAGE_STATE_SH:-ops/image-state.sh}"
 # доезжает и что код 1 красит, а код 2 нет.
 CONFIG_DRIFT="${CONFIG_DRIFT_SH:-ops/config-drift.sh}"
 
+# 0138: ALTER SYSTEM может успешно записать значение, которое аргумент
+# postmaster перекрывает. Отдельная читающая проверка даёт три исхода.
+# Здесь она идёт отчётом, как IMAGE_STATE: до первого подъёма базы ещё нет,
+# а несвязанную выкладку работающий архиватор останавливать не должен.
+ARCHIVE_COMMAND_GUARD="${ARCHIVE_COMMAND_GUARD_SH:-ops/archive-command-guard.sh}"
+
 red()   { printf '\033[1;31m%s\033[0m\n' "$1" >&2; }
 green() { printf '\033[1;32m%s\033[0m\n' "$1"; }
 
@@ -330,6 +336,7 @@ mail_checks() {
 selftest() {
     local bad=0 fake out rc
     echo "Самопроверка ops/config-guard.sh"
+    bash "$ROOT/ops/archive-command-guard.sh" --selftest || return 1
 
     # Заглушки вместо секретов — как в задаче CI «Боевой compose». Файл
     # с токеном настоящий: он не из репозитория, и требовать его оттуда
@@ -351,6 +358,8 @@ selftest() {
     # себя сам): молчащая заглушка, чтобы остальные пробы не зависели от
     # того, лежит ли в репозитории манифест.
     cp "$TMP/image-state-quiet.sh" "$TMP/drift-quiet.sh"
+    # Пробы состава файлов не должны спрашивать чужую работающую базу.
+    export ARCHIVE_COMMAND_GUARD_SH="$TMP/image-state-quiet.sh"
 
     probe() {  # корень (пусто — настоящий), имя случая
         set +e
@@ -369,6 +378,18 @@ selftest() {
         printf '%s\n' "$out" | sed 's/^/      /' >&2
         bad=1
     fi
+
+    for archive_rc in 0 1 2; do
+        printf '#!/bin/sh\necho "ПРИОРИТЕТ-ДОЕХАЛ %s"\nexit %s\n' "$archive_rc" "$archive_rc" > "$TMP/archive-report.sh"
+        chmod +x "$TMP/archive-report.sh"
+        ARCHIVE_COMMAND_GUARD_SH="$TMP/archive-report.sh" probe ""
+        if [ "$rc" = 0 ] && grep -q "ПРИОРИТЕТ-ДОЕХАЛ $archive_rc" <<< "$out"; then
+            printf '  ✓ отчёт приоритета (код %s) доезжает, подъём не красит\n' "$archive_rc"
+        else
+            red "  ✗ отчёт приоритета должен доехать без изменения кода подъёма"
+            bad=1
+        fi
+    done
 
     # Копия дерева: подделывать настоящее нельзя — рядом работает ячейка.
     fake="$TMP/fake"
@@ -614,5 +635,20 @@ if [ -n "$CONFIG_DRIFT" ] && [ -x "$CONFIG_DRIFT" ]; then
         *) yellow "Сверка настроек с выложенным коммитом НЕ ВЫПОЛНЕНА — «сходится» это не значит (причина выше)" ;;
     esac
 fi
+
+# Отчёт печатается и при других отказах; неизвестный ответ не зелёный.
+echo
+echo "Приоритет archive_command"
+ARCHIVE_RC=0
+if [ -x "$ARCHIVE_COMMAND_GUARD" ]; then
+    ENV_FILE="$ENV_FILE" COMPOSE_FILE="$COMPOSE_FILE" DC="$DC" "$ARCHIVE_COMMAND_GUARD" || ARCHIVE_RC=$?
+else
+    yellow "Не найден исполняемый сторож приоритета: $ARCHIVE_COMMAND_GUARD"
+    ARCHIVE_RC=2
+fi
+case "$ARCHIVE_RC" in
+    0|1) ;;
+    *) yellow "Проверка приоритета archive_command НЕ ВЫПОЛНЕНА — причина указана выше" ;;
+esac
 
 exit $RC

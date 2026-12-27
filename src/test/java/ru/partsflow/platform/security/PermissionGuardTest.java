@@ -106,7 +106,8 @@ class PermissionGuardTest extends PostgresTestBase {
                 }
                 changing++;
                 String expression = preAuthorize(entry.getValue());
-                if ((expression == null || !AUTHORITY.matcher(expression).find())
+                if ((expression == null || (!AUTHORITY.matcher(expression).find()
+                        && !PathRightRefusal.ownerOnly(expression)))
                         && !NO_PERMISSION.containsKey(route)) {
                     unguarded.add(route + " (" + entry.getValue().getShortLogMessage() + ")");
                 }
@@ -234,6 +235,25 @@ class PermissionGuardTest extends PostgresTestBase {
         }
         assertThat(checked).as("перебор нашёл пути с правом").isGreaterThan(100);
         assertThat(wrong).as("путь решает не тем правом, которое на нём написано").isEmpty();
+    }
+
+    @Test
+    @DisplayName("Путь только владельца закрыт даже сотруднику со всеми правами")
+    void ownerOnlyMatrix() {
+        Set<String> all = Arrays.stream(Permission.values()).map(Permission::key)
+                .collect(Collectors.toSet());
+        int checked = 0;
+        for (HandlerMethod handler : handlerMapping.getHandlerMethods().values()) {
+            String expression = preAuthorize(handler);
+            if (expression == null || !PathRightRefusal.ownerOnly(expression)) continue;
+            assertThat(allows(handler, expression, member(false, all)))
+                    .as("все права сотрудника не делают его владельцем: %s", handler).isFalse();
+            assertThat(allows(handler, expression, member(true, Set.of())))
+                    .as("владелец без набора прав проходит: %s", handler).isTrue();
+            assertThat(PathRightRefusal.understood(expression)).isTrue();
+            checked++;
+        }
+        assertThat(checked).as("в 0040 есть путь только владельца").isPositive();
     }
 
     // ---------------------------------------------------------- вспомогательное

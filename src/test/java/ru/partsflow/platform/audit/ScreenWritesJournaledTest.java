@@ -67,6 +67,9 @@ class ScreenWritesJournaledTest {
             Map.entry("public.tenant_registry", "реестр ячейки, ведёт владелец схем"),
             Map.entry("public.admin_access_grant", "свой журнал допуска администратора (closed_by)"),
             Map.entry("public.admin_access_request", "свой журнал допуска администратора"),
+            Map.entry("public.feature_flag", "свой неизменяемый журнал feature_flag_change в той же транзакции"),
+            Map.entry("public.feature_flag_pilot", "снимок пилота в feature_flag_change в той же транзакции"),
+            Map.entry("public.feature_flag_change", "сам журнал переключения возможностей"),
             Map.entry("public.service_admin", "управляющий контур, не арендатор"),
             Map.entry("public.mail_message", "почта, не правка"),
             Map.entry("public.mail_event_pending", "почта, не правка"),
@@ -84,6 +87,9 @@ class ScreenWritesJournaledTest {
      * через экран. Ключ — {@code Файл#метод}.
      */
     static final Map<String, String> NOT_UI = Map.ofEntries(
+            Map.entry("IncomeEditing#pulse", "служебный пульс редактора0374, только editor_*; бизнесовые поля не меняет"),
+            Map.entry("IncomeEditing#release", "снятие собственной редакторской аренды0374, только editor_*"),
+            Map.entry("IncomeEditing#clearLease", "снятие редакторской аренды0374 после операции; сама операция пишет историю документа"),
             Map.entry("StockLedger#*", "остаток, статус и адрес полки — журнал движений, не правка полей"),
             Map.entry("DromApplicabilityService#*", "массовый разбор блока «Подходит»; решение 0325 —"
                     + " не правка полей, а разложение уже записанного текста"),

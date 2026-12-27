@@ -354,25 +354,31 @@ public class ReportService {
      */
     @Transactional(readOnly = true)
     public Summary summary() {
-        Map<String, StockLine> byLine = jdbc.query("""
+        Map<String, StockTotals> byLine = jdbc.query("""
                 SELECT p.product_line                                          AS product_line,
                        COALESCE(sum(s.qty), 0)                                 AS qty,
                        -- До копейки: остаток numeric(12,3) на цену numeric(14,2)
                        -- даёт пять знаков после запятой, и наружу уходило бы
                        -- «2000.00000» — деньги такими не бывают.
-                       round(COALESCE(sum(s.qty * COALESCE(p.price, 0)), 0), 2) AS amount
+                       round(COALESCE(sum(s.qty * COALESCE(p.price, 0)), 0), 2) AS amount,
+                       COALESCE(sum(s.qty) FILTER (WHERE p.is_archived), 0) AS archived_qty,
+                       round(COALESCE(sum(s.qty * COALESCE(p.price, 0))
+                             FILTER (WHERE p.is_archived), 0), 2) AS archived_amount
                   FROM part_stock s
                   JOIN part p ON p.id = s.part_id
                  GROUP BY p.product_line""",
                 (rs, i) -> Map.entry(rs.getString("product_line"),
-                        new StockLine(rs.getBigDecimal("qty"), rs.getBigDecimal("amount"))))
+                        new StockTotals(new StockLine(rs.getBigDecimal("qty"), rs.getBigDecimal("amount")),
+                                new StockLine(rs.getBigDecimal("archived_qty"), rs.getBigDecimal("archived_amount")))))
                 .stream()
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
 
         return new Summary(
-                byLine.getOrDefault("PART", StockLine.EMPTY),
-                byLine.getOrDefault("WHEEL", StockLine.EMPTY),
-                openDeals());
+                byLine.getOrDefault("PART", StockTotals.EMPTY).total(),
+                byLine.getOrDefault("WHEEL", StockTotals.EMPTY).total(),
+                openDeals(),
+                byLine.getOrDefault("PART", StockTotals.EMPTY).archived(),
+                byLine.getOrDefault("WHEEL", StockTotals.EMPTY).archived());
     }
 
     /**
@@ -426,7 +432,13 @@ public class ReportService {
     public record OpenDeals(int count, BigDecimal amount, BigDecimal prepaid) {
     }
 
-    public record Summary(StockLine parts, StockLine wheels, OpenDeals deals) {
+    private record StockTotals(StockLine total, StockLine archived) {
+        static final StockTotals EMPTY = new StockTotals(StockLine.EMPTY, StockLine.EMPTY);
+    }
+
+    /** Архивные составляющие уже входят в parts/wheels; оценка та же розничная. */
+    public record Summary(StockLine parts, StockLine wheels, OpenDeals deals,
+                          StockLine archivedParts, StockLine archivedWheels) {
     }
 
     /** Нарушенные инварианты расчётов. Пусто — деньги сходятся. */

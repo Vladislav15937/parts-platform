@@ -156,3 +156,23 @@ it.each(['нет документа', 'ошибка сервера'])('%s: ок�
   await screen.findByText(reason === 'нет документа' ? 'На этом складе инвентаризация не открыта' : 'Связь с сервером потеряна');
   expect(screen.getByRole('heading', { name: 'Выберите тип инвентаризации' })).toBeTruthy();
 });
+
+it('обозначает реально загруженную архивную строку, сохраняя ввод факта', async () => {
+  lines = [true, false].map((archived, at) => ({
+    partId: 42 + at, number: 347 + at, title: archived ? 'Архивная фара' : 'Рабочая фара',
+    archived, warehouseId: 2, warehouseName: 'Склад А', cellId: null, cellCode: null,
+    qtyExpected: '2', qtyCounted: null,
+  }));
+  await openSession(2, undefined, { mode: 'LOCATION' });
+  const onCount = vi.fn();
+  render(<InventoryScreen reference={reference} onCount={onCount} />);
+  await screen.findByText('Сессия 17 · посчитано 0 из 2');
+  const archived = screen.getByText('Архивная фара', { exact: false }).closest('li')!;
+  const active = screen.getByText('Рабочая фара', { exact: false }).closest('li')!;
+  expect(within(archived).getByText('В архиве')).toBeTruthy();
+  expect(within(active).queryByText('В архиве')).toBeNull();
+  fireEvent.change(within(archived).getByPlaceholderText('факт'), { target: { value: '2' } });
+  fireEvent.click(within(archived).getByRole('button', { name: 'Внести' }));
+  await waitFor(() => expect(onCount).toHaveBeenCalled());
+  expect(onCount.mock.calls[0]?.[2]).toBe('2');
+});

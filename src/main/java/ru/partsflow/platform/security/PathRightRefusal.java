@@ -33,7 +33,9 @@ public final class PathRightRefusal {
      * сервиса ({@code and !hasRole('ADMIN')}) в хвосте. Вне этой формы — {@code and}
      * между правами, отрицание права, {@code hasRole} — назвать «нет права «…»»
      * значило бы соврать (у двух прав через {@code and} не хватает обоих, а не одного
-     * из них), и класс молчит. Держит форму на всех путях {@code PermissionGuardTest}.
+     * из них), и класс молчит. Отдельная форма {@code principal.owner()} называет
+     * владельца, без притворного делегируемого права. Формы и их матрицы на всех
+     * путях держит {@code PermissionGuardTest}.
      */
     private static final Pattern UNDERSTOOD = Pattern.compile(
             "hasAuthority\\('[^']+'\\)( or hasAuthority\\('[^']+'\\))*"
@@ -55,7 +57,16 @@ public final class PathRightRefusal {
         if (rule == null) {
             rule = AnnotatedElementUtils.findMergedAnnotation(method.getBeanType(), PreAuthorize.class);
         }
-        if (rule == null || !understood(rule.value())) {
+        if (rule == null) {
+            return Optional.empty();
+        }
+        if (ownerOnly(rule.value())) {
+            // Архивом распоряжается только владелец (0040): полный набор
+            // делегированных прав сотрудника не делает его владельцем.
+            return CurrentUser.get().filter(actor -> !actor.owner())
+                    .map(actor -> "Нет доступа: это действие выполняет владелец разборки");
+        }
+        if (!understood(rule.value())) {
             return Optional.empty();
         }
         List<Permission> named = new ArrayList<>();
@@ -80,9 +91,14 @@ public final class PathRightRefusal {
         return Optional.of(words(named));
     }
 
+    /** Отдельное решение владельца: действие не делегируется набором прав. */
+    public static boolean ownerOnly(String expression) {
+        return "principal.owner()".equals(expression.strip());
+    }
+
     /** Понимает ли класс выражение пути — форма {@link #UNDERSTOOD}. */
     public static boolean understood(String expression) {
-        return UNDERSTOOD.matcher(expression.strip()).matches();
+        return ownerOnly(expression) || UNDERSTOOD.matcher(expression.strip()).matches();
     }
 
     /**

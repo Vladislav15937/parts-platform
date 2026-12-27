@@ -1,0 +1,349 @@
+{
+  "source": "https://github.com/Vladislav15937/parts-platform/actions/runs/51963057447/job/160661044074",
+  "sha": "a422f2f195cea0535a85d219f125abbb849649d4",
+  "phase_seconds": 1063,
+  "rows": [
+    {
+      "file": "ops/alert-channel-check.sh",
+      "plain_seconds": 5,
+      "shifted_seconds": 5,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/apply-config.sh",
+      "plain_seconds": 4,
+      "shifted_seconds": 3,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/archive-command-guard.sh",
+      "plain_seconds": 0,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/backup.sh",
+      "plain_seconds": 1,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/basebackup.sh",
+      "plain_seconds": 3,
+      "shifted_seconds": 2,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/builds-guard.sh",
+      "plain_seconds": 8,
+      "shifted_seconds": 8,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/config-drift.sh",
+      "plain_seconds": 4,
+      "shifted_seconds": 5,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/config-from-commit.sh",
+      "plain_seconds": 3,
+      "shifted_seconds": 2,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/config-guard.sh",
+      "plain_seconds": 4,
+      "shifted_seconds": 4,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/control-plane.sh",
+      "plain_seconds": 1,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/create-roles.sh",
+      "plain_seconds": 1,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/deploy-access.sh",
+      "plain_seconds": 1,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/deploy-checks.sh",
+      "plain_seconds": 29,
+      "shifted_seconds": 29,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/deploy.sh",
+      "plain_seconds": 178,
+      "shifted_seconds": 200,
+      "budget_seconds": 360
+    },
+    {
+      "file": "ops/env-template-guard.sh",
+      "plain_seconds": 1,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/image-state.sh",
+      "plain_seconds": 1,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/install-cron.sh",
+      "plain_seconds": 1,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/migrate-tenants.sh",
+      "plain_seconds": 1,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/restore-cell.sh",
+      "plain_seconds": 9,
+      "shifted_seconds": 10,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/restore-pitr.sh",
+      "plain_seconds": 7,
+      "shifted_seconds": 9,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/restore-tenant.sh",
+      "plain_seconds": 6,
+      "shifted_seconds": 6,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/rotate-log.sh",
+      "plain_seconds": 16,
+      "shifted_seconds": 28,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/schema-sync.sh",
+      "plain_seconds": 2,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/smoke-run.sh",
+      "plain_seconds": 62,
+      "shifted_seconds": 61,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/switch-build.sh",
+      "plain_seconds": 0,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/verify-backup.sh",
+      "plain_seconds": 3,
+      "shifted_seconds": 3,
+      "budget_seconds": 180
+    },
+    {
+      "file": "ops/wal-archive.sh",
+      "plain_seconds": 1,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/can-start.sh",
+      "plain_seconds": 1,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/checks.sh",
+      "plain_seconds": 5,
+      "shifted_seconds": 5,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/dev-up.sh",
+      "plain_seconds": 13,
+      "shifted_seconds": 13,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/head-green.sh",
+      "plain_seconds": 0,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/instructions-loaded-log.sh",
+      "plain_seconds": 0,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/mirror-images.sh",
+      "plain_seconds": 51,
+      "shifted_seconds": 50,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/smoke.sh",
+      "plain_seconds": 5,
+      "shifted_seconds": 5,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/test-output-filter.sh",
+      "plain_seconds": 1,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/wave-discards.sh",
+      "plain_seconds": 1,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/agent-contract-guard.py",
+      "plain_seconds": 5,
+      "shifted_seconds": 5,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/alert-image-guard.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/board.py",
+      "plain_seconds": 37,
+      "shifted_seconds": 35,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/ci-artifacts-guard.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/date-mine-guard.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/deploy-plan.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/endpoint-coverage.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/env-file-guard.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/fake-guard.py",
+      "plain_seconds": 1,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/ift-etalon.py",
+      "plain_seconds": 19,
+      "shifted_seconds": 18,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/image-pin-guard.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/image-published-guard.py",
+      "plain_seconds": 2,
+      "shifted_seconds": 3,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/md-heading-guard.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/migration-compat-guard.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/publish-needs-guard.py",
+      "plain_seconds": 1,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/test-schema-guard.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/tools-selftest.py",
+      "plain_seconds": 22,
+      "shifted_seconds": 22,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/verdict-check.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "tools/worktrees-clean.py",
+      "plain_seconds": 1,
+      "shifted_seconds": 0,
+      "budget_seconds": 180
+    },
+    {
+      "file": "db/check-changelog.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    },
+    {
+      "file": "db/rollback-cost.py",
+      "plain_seconds": 0,
+      "shifted_seconds": 1,
+      "budget_seconds": 180
+    }
+  ]
+}

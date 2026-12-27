@@ -1,3 +1,4 @@
+import { FeatureFlagsPanel } from '../features/FeatureFlagsPanel';
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError } from '../api/client';
 import { momentText } from '../organization/adminAccess';
@@ -177,6 +178,7 @@ function AdminHome({ me, onMe, onSignedOut }: {
         </button>
       </header>
 
+      {!inside && tenants !== null && <FeatureFlagsPanel tenants={tenants} />}
       {error !== '' && <p className="note note--error">{error}</p>}
 
       {me.visit !== null ? (

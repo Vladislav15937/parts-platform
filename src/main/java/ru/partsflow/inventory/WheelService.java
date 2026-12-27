@@ -423,7 +423,7 @@ public class WheelService {
      */
     private Filter filterOf(String query, String kind, boolean withMissing,
                             Map<String, String> columns, Map<String, String> words) {
-        StringBuilder where = new StringBuilder(" WHERE p.product_line = 'WHEEL'");
+        StringBuilder where = new StringBuilder(" WHERE p.product_line = 'WHEEL' AND NOT p.is_archived");
         List<Object> args = new java.util.ArrayList<>();
 
         if (query != null && !query.isBlank()) {
@@ -646,7 +646,7 @@ public class WheelService {
                   LEFT JOIN part_name pn ON pn.id = p.part_name_id
                   LEFT JOIN donor d ON d.id = p.donor_id
                   LEFT JOIN supply s ON s.id = p.supply_id
-                 WHERE p.product_line = 'WHEEL' AND %s IS NOT NULL AND %s <> ''
+                 WHERE p.product_line = 'WHEEL' AND NOT p.is_archived AND %s IS NOT NULL AND %s <> ''
                  ORDER BY value""".formatted(expression, expression, expression),
                 String.class);
     }

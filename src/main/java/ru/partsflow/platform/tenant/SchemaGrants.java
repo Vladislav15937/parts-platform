@@ -178,6 +178,14 @@ public class SchemaGrants {
         for (String table : CELL_READ_ONLY) {
             owner.execute("GRANT SELECT ON public.%s TO %s".formatted(table, role));
         }
+        // Признаки включения — управляющий контур. Историю рабочая роль не переписывает.
+        owner.execute("""
+                REVOKE ALL ON public.feature_flag, public.feature_flag_pilot, public.feature_flag_change FROM %1$s;
+                GRANT SELECT, UPDATE ON public.feature_flag TO %1$s;
+                GRANT SELECT, INSERT, DELETE ON public.feature_flag_pilot TO %1$s;
+                GRANT SELECT, INSERT ON public.feature_flag_change TO %1$s;
+                GRANT USAGE, SELECT ON SEQUENCE public.feature_flag_change_id_seq TO %1$s
+                """.formatted(role));
         for (var history : CELL_HISTORY.entrySet()) {
             // Одной инструкцией, чтобы между снятием и выдачей роль не осталась
             // без права закрывать разрешения: простой запрос идёт одной транзакцией.

@@ -1,3 +1,4 @@
+import { FeatureAvailability, useReturnsEnabled } from '../features/availability';
 import { useEffect, useState } from 'react';
 import { useSession } from '../auth/SessionProvider';
 import { useOutbox } from '../outbox/useOutbox';
@@ -34,6 +35,7 @@ import { IncomesScreen } from './IncomesScreen';
 import { AuditJournalScreen } from './AuditJournalScreen';
 import { AdminVisitBanner } from '../admin/AdminVisitBanner';
 import { ordersAwaitingReply } from '../sales/sales';
+import type { BasketLine } from '../sales/sales';
 import { unmatchedNames } from '../catalog/partNames';
 import { deadLetters } from '../events/deadLetters';
 import { lockedReasonAny, rightsOf, useCatalogTitles, type Rights } from '../access/rights';
@@ -50,6 +52,11 @@ import { MEMBERS_RIGHTS, TABS, allowed, neededFor, sectionName, type Tab, type T
  * экранов приёмщику не нужны, ссылками он не делится.
  */
 export function HomeScreen() {
+  return <FeatureAvailability><HomeWorkspace /></FeatureAvailability>;
+}
+
+function HomeWorkspace() {
+  const returnsEnabled = useReturnsEnabled();
   const { state, signOut } = useSession();
   const online = useOnline();
   const { status, refresh: refreshReference } = useReference();
@@ -84,6 +91,9 @@ export function HomeScreen() {
   // «N запчастей — Посмотреть» с карточки машины: номер машины едет на склад
   // тем же приёмом, что номер сделки на продажу, — состоянием оболочки.
   const [donorFilter, setDonorFilter] = useState<string | null>(null);
+  // Оба входа в продажу подбирают одну сделку; уход со вкладки не теряет склад.
+  const [basketLines, setBasketLines] = useState<BasketLine[]>([]);
+  useEffect(() => setBasketLines([]), [company]);
   // Почему это общий хук, а не ref с эффектом на месте, — в ui/useMounted.ts.
   const mounted = useMounted();
 
@@ -175,7 +185,7 @@ export function HomeScreen() {
           же новом экране, и разошёлся бы молча. */}
       <nav className="rail">
         <div className="rail__brand">PartsFlow</div>
-        {TABS.map((item) => {
+        {TABS.filter((item) => item.id !== 'returns' || returnsEnabled).map((item) => {
           const count = badges[item.id] ?? 0;
           const open = allowed(item, rights);
           return (
@@ -280,6 +290,8 @@ export function HomeScreen() {
       {!locked && tab === 'sales' &&
         (connected ? (
           <SellerScreen
+            basketLines={basketLines}
+            onBasketChange={setBasketLines}
             canSell={rights.has('deal.sell')}
             rights={rights}
             company={state.me.companySchema}
@@ -303,7 +315,7 @@ export function HomeScreen() {
         />
       )}
 
-      {!locked && tab === 'returns' && (
+      {returnsEnabled && !locked && tab === 'returns' && (
         <ReturnsScreen
           onOpenDeal={(dealId) => {
             setOpenDealId(dealId);
@@ -337,6 +349,8 @@ export function HomeScreen() {
 
       {!locked && tab === 'catalog' && (
         <CatalogScreen rights={rights} donorFilter={donorFilter}
+                       basketLines={basketLines} onBasketChange={setBasketLines}
+                       onOpenBasket={() => setTab('sales')}
                        onDonorFilterUsed={() => setDonorFilter(null)} />
       )}
 

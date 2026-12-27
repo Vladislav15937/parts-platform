@@ -359,7 +359,7 @@ export function InventoryReconcile({ reference, canReconcile = true }: {
                   <td className="num">{r.number == null ? '—' : partNumber(r.number)}</td>
                   {/* Номер производителя за наименованием (задача 0329),
                       как у продавца: разницу считают по конкретной детали. */}
-                  <td>{r.title ?? 'удалённая позиция'}<OemWord number={r.primaryOem} />{r.warehouseName != null && <small> · {r.warehouseName}</small>}</td>
+                  <td>{r.title ?? 'удалённая позиция'}{r.archived === true && <span className="mark" title="Состояние на момент загрузки строки">В архиве</span>}<OemWord number={r.primaryOem} />{r.warehouseName != null && <small> · {r.warehouseName}</small>}</td>
                   <td>{conditionTitle(r.condition) ?? ''}</td>
                   <td className="num">{r.qtyExpectedAtCount}</td>
                   <td className="num">{r.qtyCounted}</td>

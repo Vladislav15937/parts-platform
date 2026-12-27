@@ -1,3 +1,4 @@
+import { useReturnsEnabled } from '../features/availability';
 import { SIDE_FR_FILTER, SIDE_LR_FILTER } from '../inventory/catalog';
 import { partNumber } from '../inventory/partNumber';
 import type { Rights } from '../access/rights';
@@ -87,6 +88,8 @@ import type { CustomerAccount,
  * ничего не резервирует. Нет связи — продавец видит ошибку, а не мнимый успех.
  */
 interface Props {
+  basketLines?: BasketLine[];
+  onBasketChange?: (lines: BasketLine[]) => void;
   canSell: boolean;
   /** Права вошедшего (задача 0044): правку остатка делает тот, у кого право «Исправлять лицевой счёт». */
   rights: Rights;
@@ -107,6 +110,7 @@ interface Props {
 
 export function SellerScreen({
   canSell, rights, company, memberId, openDealId = null, onDealOpened,
+  basketLines, onBasketChange,
 }: Props) {
   const [query, setQuery] = useState('');
   const [rows, setRows] = useState<StockRow[]>([]);
@@ -132,7 +136,9 @@ export function SellerScreen({
   // Склады берутся целиком, а не из найденного: продавец спрашивает
   // «а на Ткацкой есть?» и тогда, когда там ничего не нашлось.
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
-  const [lines, setLines] = useState<BasketLine[]>([]);
+  const [localLines, setLocalLines] = useState<BasketLine[]>([]);
+  const lines = basketLines ?? localLines;
+  const setLines = onBasketChange ?? setLocalLines;
   const [customer, setCustomer] = useState<Customer | null>(null);
   /**
    * Контрагент розничной продажи — тот, что подставлен в поле клиента,
@@ -216,6 +222,12 @@ export function SellerScreen({
   // находок, и добираться до него прокруткой — то самое, ради чего
   // счётчик и заводили.
   const basket = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    // Вход со склада открывает уже выбранный состав, а не второй поиск.
+    if (basketLines && basketLines.length > 0) {
+      basket.current?.scrollIntoView?.({ block: 'start' });
+    }
+  }, []);
 
   useEffect(() => {
     if (openDealId === null) {
@@ -640,7 +652,11 @@ export function SellerScreen({
     if (room < 1) {
       return;
     }
-    setLines([...lines, { row, quantity: 1, price: row.price ?? '' }]);
+    const existing = lines.find((line) => line.row.partId === row.partId
+      && line.row.warehouseId === row.warehouseId);
+    setLines(existing
+      ? lines.map((line) => line === existing ? { ...line, quantity: line.quantity + 1 } : line)
+      : [...lines, { row, quantity: 1, price: row.price ?? '' }]);
   }
 
   function changePrice(index: number, price: string): void {
@@ -1442,6 +1458,7 @@ function DealCard({
   const [until, setUntil] = useState('');
   const [picked, setPicked] = useState<number[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const returnsEnabled = useReturnsEnabled();
   const [docs, setDocs] = useState<ReturnDoc[]>([]);
   // Открыт ли подбор нового контрагента. Сделка заводится на «Частном лице»,
   // а имя покупателя выясняется по ходу разговора — это обычный шаг,
@@ -1518,7 +1535,7 @@ function DealCard({
   useEffect(() => {
     // Прежние возвраты по сделке: без них продавец оформит второй возврат
     // на ту же деталь и узнает об отказе сервера вместо ответа клиенту.
-    void returnsOf(deal.id)
+    if (returnsEnabled) void returnsOf(deal.id)
       .then((found) => { if (mounted.current) setDocs(found); })
       .catch(() => { if (mounted.current) setDocs([]); });
     // История — про прежнюю сделку: оставшись на экране, она приписала бы
@@ -1548,7 +1565,7 @@ function DealCard({
         .catch(() => { if (mounted.current) setAccount(null); });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deal.id, deal.customerId]);
+  }, [deal.id, deal.customerId, returnsEnabled]);
 
   return (
     <>
@@ -1875,7 +1892,7 @@ function DealCard({
       {canSell && !open && (
         <p className="note">
           {deal.status === 'ISSUED'
-            ? 'Товар уже выдан — отменить сделку нельзя, оформляется возврат ниже.'
+            ? 'Товар уже выдан — отменить сделку нельзя.'
             : `Сделка ${dealStatusNameLower(deal.status)} — выдавать и отменять нечего.`}
         </p>
       )}
@@ -1903,7 +1920,7 @@ function DealCard({
         />
       )}
 
-      {issued.length > 0 && (
+      {returnsEnabled && issued.length > 0 && (
         <ReturnPanel
           // Ключ по сделке: панель стоит на одном месте дерева, и без него
           // выбранный склад, причина и брак переезжают в чужую сделку —
@@ -1981,7 +1998,7 @@ function DealCard({
         )}
       </details>
 
-      {docs.length > 0 && (
+      {returnsEnabled && docs.length > 0 && (
         <>
           <h4>Возвраты по сделке</h4>
           <ul className="suggestions">

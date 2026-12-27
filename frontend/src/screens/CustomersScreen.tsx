@@ -1,3 +1,4 @@
+import { useReturnsEnabled } from '../features/availability';
 import type { Rights } from '../access/rights';
 import { LockedAction } from '../ui/LockedAction';
 import { useEffect, useState } from 'react';
@@ -281,6 +282,7 @@ function CustomerCard({
   const mounted = useMounted();
   const [customer, setCustomer] = useState<CustomerDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const returnsEnabled = useReturnsEnabled();
   const [tab, setTab] = useState<CardTab>('client');
 
   useEffect(() => {
@@ -316,6 +318,7 @@ function CustomerCard({
         >
           Сделки
         </button>
+        {returnsEnabled && (
         <button
           type="button"
           className={tab === 'returns' ? 'tab tab--active' : 'tab'}
@@ -323,6 +326,7 @@ function CustomerCard({
         >
           Возвраты
         </button>
+        )}
         <button
           type="button"
           className={tab === 'payments' ? 'tab tab--active' : 'tab'}
@@ -347,7 +351,7 @@ function CustomerCard({
             />
           )}
           {tab === 'deals' && <DealsTab customerId={customerId} onOpenDeal={onOpenDeal} />}
-          {tab === 'returns' && <ReturnsTab customerId={customerId} onOpenDeal={onOpenDeal} />}
+          {returnsEnabled && tab === 'returns' && <ReturnsTab customerId={customerId} onOpenDeal={onOpenDeal} />}
           {tab === 'payments' && <PaymentsTab customerId={customerId} />}
         </>
       )}

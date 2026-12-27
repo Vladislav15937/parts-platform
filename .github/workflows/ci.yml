@@ -356,132 +356,105 @@ jobs:
       - name: tools/md-heading-guard.py
         run: ./tools/md-heading-guard.py
 
-  clock-shift:
-    name: Часы вперёд
-    # Ждёт зеркало по той же причине, что «Бэкенд»: со `--java` этот прогон
-    # поднимает те же контейнеры из нашего GHCR, и без зеркала висел бы
-    # на выкачке по 420 секунд на тест.
-    needs: [status-ci, mirror]
+  # Push проверяет голову ветки, PR — merge-дерево. Оба события сохранены:
+  # устранить второй прогон без эквивалентной проверки обоих деревьев нельзя.
+  ci-plan:
+    name: Инвентарь полного прогона
+    needs: status-ci
     if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
-    # Замер на раннере (прогон 36404408456, 28 сентября 2026): задача целиком
-    # 7 мин 39 с, из них сам сдвинутый прогон 6 мин 48 с — фронтенд 55 с,
-    # удвоенные самопроверки 55 с, бэкенд 5 мин. То есть примерно «Бэкенд»
-    # плюс минуты, как и предполагал замер задачи 0125. То же число печатает
-    # последний шаг: переписанному локальному верить нельзя, машины разные.
-    # Предел с запасом — краснеть задача должна от календарной мины, а не
-    # оттого, что раннер в этот раз медленнее.
-    timeout-minutes: 45
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
+      - name: Полнота и распределение
+        run: |
+          mkdir -p .scratch/ci-plans
+          python3 tools/clock-shards.py --selftest
+          python3 tools/backend-shards.py --selftest
+          python3 tools/clock-shards.py plan --groups 4 --output .scratch/ci-plans/clock.json
+          python3 tools/backend-shards.py plan --shards 1 --mode ordinary --output .scratch/ci-plans/ordinary
+          python3 tools/backend-shards.py plan --shards 1 --mode shifted --output .scratch/ci-plans/shifted
+          # Планы остаются в логе после уборки передаточных артефактов.
+          cat .scratch/ci-plans/clock.json .scratch/ci-plans/ordinary/plan.json .scratch/ci-plans/shifted/plan.json
+      - uses: actions/upload-artifact@v4
         with:
-          java-version: '21'
-          distribution: temurin
-          cache: maven
+          name: ci-plans
+          path: .scratch/ci-plans/
+          retention-days: 1
+          include-hidden-files: true
+          if-no-files-found: error
 
+  clock-frontend:
+    name: Часы вперёд — фронтенд
+    needs: status-ci
+    if: needs.status-ci.outputs.mode != 'status'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-
-      - name: Установка зависимостей фронтенда
+      - run: npm ci
         working-directory: frontend
-        run: npm ci
+      - run: ./tools/clock-shift-run.sh --days 31 --component frontend
 
-      # Часы JVM сдвигает faketime, и на linux-раннере он до неё доходит —
-      # на macOS подписанный java его библиотеку не подгружает, это свойство
-      # машины, а не прогона. Нет faketime — прогон назовёт бэкенд
-      # непроверенным и ответит кодом 2, то есть задача покраснеет, а не
-      # позеленеет молча.
-      - name: faketime
-        run: sudo apt-get update && sudo apt-get install -y faketime
-
-      # Сперва сверка шима со статическим сторожом: «сейчас» они обязаны
-      # понимать одинаково, а живут эти два правила в разных файлах и уже
-      # разъезжались (задача 0206). Шим, отдающий настоящее время там, где
-      # сторож видит часы, делает весь прогон ниже бессмысленным — и молча.
-      - name: Шим и сторож понимают «сейчас» одинаково
+  clock-selfchecks:
+    name: Часы вперёд — самопроверки ${{ matrix.group }}
+    needs: [status-ci, ci-plan]
+    if: needs.status-ci.outputs.mode != 'status'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+      - name: Python-зависимости шагов (закреплённые)
+        run: python3 -m pip install --disable-pip-version-check -r tools/requirements-ci.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-plans
+          path: .scratch/ci-plans
+      - name: Шим, бюджеты и незавершённые попытки
         run: ./tools/clock-shift-run.sh --selftest
+      - name: Две даты каждого сценария группы
+        run: ./tools/clock-shift-run.sh --days 31 --component selfchecks --plan .scratch/ci-plans/clock.json --group ${{ matrix.group }} --output .scratch/clock-${{ matrix.group }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-selfchecks-${{ matrix.group }}
+          path: .scratch/clock-${{ matrix.group }}/
+          retention-days: 1
+          include-hidden-files: true
+          if-no-files-found: error
 
-      # Полный прогон со сдвигом — ЦЕЛИКОМ, вместе с бэкендом: решение
-      # владельца продукта от 27 сентября 2026, дословно «1-целиком»
-      # (задача 0206). Цена — примерно вторая задача «Бэкенд» — принята
-      # сознательно: половина класса 15 (зависимость от дня недели, месяца
-      # и полуночи) по исходникам не видна вовсе, и находит её только прогон,
-      # у которого другое «сейчас».
-      #
-      # Три исхода инструмента различимы кодом, и склеивать их нельзя:
-      # 0 — сдвиг ничего не поменял; 1 — поменял, в проверках мина;
-      # 2 — часть не проверена. Второе и третье одинаково красят задачу,
-      # но называются РАЗНЫМИ словами и печатают разное: «проверить не вышло»
-      # и «всё хорошо» обязаны различаться, иначе отсутствие тревоги начнут
-      # читать как её отсутствие по существу — та самая болезнь, ради которой
-      # инструмент и написан.
-      # Maven прогревается НАСТОЯЩИМИ часами, и это не ускорение. Под
-      # сдвинутыми часами выкачка не проходит вовсе: обёртка тянет сам maven
-      # по HTTPS, а к дате на месяц вперёд сертификат сервера просрочен —
-      # `wget: Failed to fetch …apache-maven-3.9.9-bin.zip`, и прогон бэкенда
-      # умирает за полсекунды, к часам отношения не имея. Поймано на раннере,
-      # а не рассуждением: обычный «Бэкенд» в том же прогоне был зелёный
-      # (36396852635), сдвинутый падал на выкачке. Поэтому сеть — здесь,
-      # а сдвинутые часы — только у нашего кода; сам прогон идёт офлайном.
-      #
-      # Второй вызов реально запускает короткий JUnit-тест без Spring/Docker:
-      # Surefire выбирает provider динамически, только когда нашёл тест.
-      # NoSuchTest с разрешением пустого набора зеленел, оставляя provider
-      # нескачанным, и следующий offline-прогон падал до запуска тестов (0392).
-      - name: Прогреть maven настоящими часами
+  clock-shift:
+    name: Часы вперёд
+    needs: [status-ci, ci-plan, clock-frontend, clock-selfchecks, backend]
+    if: needs.status-ci.outputs.mode != 'status'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-plans
+          path: .scratch/ci-plans
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci-selfchecks-*
+          path: .scratch/clock-results
+      - name: Все группы завершились, каждый сценарий проверен дважды
         run: |
-          ./mvnw -B -ntp -DskipTests=true test-compile
-          ./mvnw -B -ntp test -Dtest=OemNumbersTest
-
-      - name: Часы вперёд на 31 день
-        run: |
-          started=$(date +%s)
-          ./tools/clock-shift-run.sh --java 2>&1 | tee /tmp/clock-shift.log
-          code=${PIPESTATUS[0]}
-          spent=$(( $(date +%s) - started ))
-          echo "Задача «Часы вперёд» заняла $spent с ($(( spent / 60 )) мин $(( spent % 60 )) с)."
-          {
-            echo "### Часы вперёд (+31 день)"
-            echo "Прогон занял $spent с ($(( spent / 60 )) мин $(( spent % 60 )) с)."
-          } >> "$GITHUB_STEP_SUMMARY"
-          case "$code" in
-            0)
-              echo "Ни одна проверка не поменяла исход." >> "$GITHUB_STEP_SUMMARY"
-              ;;
-            1)
-              echo "::error::Сдвиг часов поменял исход — в проверках календарная мина."
-              {
-                echo
-                echo "**Сдвиг часов поменял исход — календарная мина:**"
-                echo '```'
-                grep -E '✗|FAIL|×' /tmp/clock-shift.log || true
-                echo '```'
-              } >> "$GITHUB_STEP_SUMMARY"
-              exit 1
-              ;;
-            2)
-              echo "::error::Часть сдвинутого прогона не выполнена — это не зелёный."
-              {
-                echo
-                echo "**Часть не проверена** — мины не нашлось только в том,"
-                echo "что прогнано:"
-                echo '```'
-                grep -F 'НЕ ПРОВЕРЕНО' /tmp/clock-shift.log || true
-                grep -F 'не проверена' /tmp/clock-shift.log || true
-                echo '```'
-              } >> "$GITHUB_STEP_SUMMARY"
-              exit 1
-              ;;
-            *)
-              echo "::error::Инструмент ответил незнакомым кодом $code."
-              exit 1
-              ;;
-          esac
+          python3 tools/clock-shards.py verify --plan .scratch/ci-plans/clock.json --results .scratch/clock-results/*/result.json
+          cat .scratch/clock-results/*/result.json
 
   worktrees:
     name: Уборка рабочих деревьев
@@ -783,57 +756,93 @@ jobs:
       - name: Что лежит в зеркале
         run: ./tools/mirror-images.sh --проверить
 
-  backend:
-    name: Бэкенд
-    # Ждёт зеркало: три теста поднимают настоящее хранилище, а образ берут
-    # из нашего GHCR. Пока образа нет, тесты не начинаются вовсе — ровно так
-    # 26 сентября 2026 покраснела main у всех, и каждый из трёх висел
-    # по 420 секунд на повторных попытках выкачать.
-    needs: [status-ci, mirror]
+  # Полный обычный и будущий backend идут независимо от остальных частей часов.
+  # Shard-эквивалентность измеряется CONTROL; default не дублирует полный Maven.
+  backend-full:
+    name: Полный бэкенд — ${{ matrix.mode }}
+    needs: [status-ci, mirror, ci-plan]
     if: needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      # Красная группа не отменяет остальные: полноту проверяет агрегатор.
+      fail-fast: false
+      matrix:
+        mode: [ordinary, shifted]
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           java-version: '21'
           distribution: temurin
           cache: maven
-
-      # Маркерные свойства вида app.что-то-test=true не влияют ни на что,
-      # кроме ключа кэша контекстов Spring: каждый такой маркер — ещё один
-      # поднятый контекст и ещё один пул соединений. На этом уже краснел
-      # прогон: «too many clients already», причём падал не тот тест, который
-      # виноват, а тот, что запустился последним. Правило держится проверкой,
-      # а не памятью.
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-plans
+          path: .scratch/ci-plans
       - name: Маркерные свойства в тестах
         run: |
           FOUND=$(grep -rn 'properties = "app\.[a-z-]*test' src/test/java || true)
           if [ -n "$FOUND" ]; then
             echo "$FOUND"
-            echo "Маркерное свойство поднимает лишний контекст Spring с ещё одним пулом."
-            echo "Нужен свой контекст — дайте настоящую настройку или @Import с подменой бина."
+            echo "Маркерное свойство поднимает лишний контекст Spring. Нужна настоящая настройка или @Import."
             exit 1
           fi
-
-      # Тесты поднимают настоящий Postgres через Testcontainers: на mock-объектах
-      # ни изоляция арендаторов, ни триггеры остатка не проверяются вовсе.
-      # Docker на ubuntu-раннере есть из коробки; версию API не навязываем —
-      # PostgresTestBase берёт умолчание, если переменная не задана.
-      - name: Тесты
-        run: ./mvnw -B -ntp test
-
-      # Отчёты нужны, когда падение не воспроизводится локально: в логе job
-      # видно только имя теста, а причина — в surefire-отчёте.
+      - name: Прогреть maven и JUnit provider настоящими часами
+        run: |
+          ./mvnw -B -ntp -DskipTests=true test-compile
+          ./mvnw -B -ntp test -Dtest=OemNumbersTest
+      - name: Контейнеры настоящими часами
+        run: docker compose -f ops/images.yml pull postgres minio
+      - name: faketime для JVM Linux
+        if: matrix.mode == 'shifted'
+        run: sudo apt-get update && sudo apt-get install -y faketime
+      - name: Независимый полный Maven, JVM и PostgreSQL
+        run: |
+          if [ '${{ matrix.mode }}' = shifted ]; then
+            ./tools/clock-shift-run.sh --days 31 --component backend --backend-plan .scratch/ci-plans/shifted/plan.json --backend-shard 0 --output .scratch/full-${{ matrix.mode }}
+          else
+            python3 tools/backend-shards.py run-baseline --plan .scratch/ci-plans/ordinary/plan.json --output .scratch/full-${{ matrix.mode }}
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-full-${{ matrix.mode }}
+          path: .scratch/full-${{ matrix.mode }}/
+          retention-days: 1
+          include-hidden-files: true
+          if-no-files-found: error
       - name: Отчёты упавших тестов
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: surefire-reports
-          path: target/surefire-reports/
+          name: surefire-full-${{ matrix.mode }}
+          path: .scratch/full-${{ matrix.mode }}/
           retention-days: 7
+          include-hidden-files: true
+
+  backend:
+    name: Бэкенд
+    needs: [status-ci, ci-plan, backend-full]
+    if: needs.status-ci.outputs.mode != 'status'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-plans
+          path: .scratch/ci-plans
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci-full-*
+          path: .scratch/full-results
+      - name: Полные receipts и свежие XML обоих режимов
+        run: |
+          python3 tools/backend-shards.py verify-full --plan .scratch/ci-plans/ordinary/plan.json --receipt .scratch/full-results/ci-full-ordinary/result.json --reports .scratch/full-results/ci-full-ordinary/reports
+          python3 tools/backend-shards.py verify-full --plan .scratch/ci-plans/shifted/plan.json --receipt .scratch/full-results/ci-full-shifted/result.json --reports .scratch/full-results/ci-full-shifted/reports
+          # Фактические JUnit cases/исходы и elapsed доступны для аудита после cleanup.
+          cat .scratch/full-results/*/result.json
 
   frontend:
     name: Фронтенд
@@ -1205,8 +1214,12 @@ jobs:
       # краснеет — сверить «подняли то, что выкладывали» нечем. Тот же полный
       # SHA, которым публикуется образ и который выкладка пишет
       # в APP_IMAGE_TAG, поэтому сверка сходится.
-      - name: Сборка боевого образа
-        run: docker build --build-arg APP_VERSION=${{ github.sha }} -t partsflow:ci .
+      - name: Контракт сборки и передачи образа
+        run: python3 tools/ci-image.py --selftest
+      - name: Сборка боевого образа с кэшем
+        uses: ./.github/actions/build-image
+        with:
+          sha: ${{ github.sha }}
 
       # Образ уезжает следующей задаче файлом, а не пересборкой: только так
       # «прошло проверки» и «уехало клиенту» означают один и тот же файл.
@@ -1223,13 +1236,15 @@ jobs:
       # а не сохранение файла.
       - name: Образ файлом
         if: github.event_name == 'push'
-        run: docker save partsflow:ci -o /tmp/partsflow-image.tar
+        run: python3 tools/ci-image.py save '${{ github.sha }}' /tmp/partsflow-image.tar
 
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:
           name: app-image
-          path: /tmp/partsflow-image.tar
+          path: |
+            /tmp/partsflow-image.tar
+            /tmp/partsflow-image.tar.json
           retention-days: 1
 
   publish:
@@ -1250,7 +1265,11 @@ jobs:
       - test-schemas
       - date-mines
       - md-headings
+      - ci-plan
+      - clock-frontend
+      - clock-selfchecks
       - clock-shift
+      - backend-full
       - worktrees
       - recovery-point
       - migrations
@@ -1342,7 +1361,8 @@ jobs:
       - name: Публикация
         if: steps.published.outputs.skip == 'false'
         run: |
-          docker load -i /tmp/partsflow-image.tar
+          set -euo pipefail
+          python3 tools/ci-image.py load '${{ github.sha }}' /tmp/partsflow-image.tar
           docker tag partsflow:ci '${{ steps.image.outputs.ref }}'
           docker push '${{ steps.image.outputs.ref }}'
 
@@ -1377,8 +1397,8 @@ jobs:
     #
     # В `needs` у публикации этой задачи нет и быть не должно — причина
     # записана в EXEMPT сторожа tools/publish-needs-guard.py.
-    needs: [status-ci, deployment, publish]
-    if: always() && github.event_name == 'push' && needs.status-ci.outputs.mode != 'status'
+    needs: [status-ci, deployment, publish, ci-plan, clock-selfchecks, clock-shift, backend-full, backend]
+    if: always() && needs.status-ci.outputs.mode != 'status'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1388,6 +1408,7 @@ jobs:
       actions: write
     steps:
       - name: Снять копию этого прогона и выгрести просроченные
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -1448,3 +1469,24 @@ jobs:
             fi
           done
           echo "выгребено просроченных копий: $SWEPT"
+
+      - name: Снять переданные планы и результаты групп при любом исходе
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          # Планы и группы текущего run снимаются по префиксу ci-.
+          # Матрицы здесь нет: префикс выбирает все группы текущего run.
+        run: |
+          set -euo pipefail
+          MINE=$(gh api --paginate "/repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.name | startswith("ci-")) | .id')
+          for id in $MINE; do
+            gh api -X DELETE "/repos/$REPO/actions/artifacts/$id"
+          done
+          DEAD=$(gh api --paginate "/repos/$REPO/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.expired) | .id')
+          for id in $DEAD; do
+            if gh api -X DELETE "/repos/$REPO/actions/artifacts/$id" >/dev/null 2>&1; then
+              echo "снята просроченная копия $id"
+            fi
+          done

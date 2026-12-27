@@ -21,7 +21,7 @@ describe('сведение расхождений называет позици�
       const url = String(input);
       if (url.includes('/discrepancies')) {
         return json([{
-          partId: 1, number: 347, title: 'Фара левая',
+          partId: 1, number: 347, title: 'Фара левая', archived: true,
           qtyExpectedAtOpen: 2, qtyExpectedAtCount: 2, qtyCounted: 1,
           delta: -1, shortage: true, applied: false,
         }]);
@@ -55,6 +55,7 @@ describe('сведение расхождений называет позици�
     // Таблиц на экране две — журнал пересчётов и расхождения, — поэтому
     // берётся та, в которой стоит сама позиция: иначе проверка мерила бы
     // заголовки журнала, где «Номер/дата» это номер документа.
+    expect(screen.getByText('В архиве')).toBeTruthy();
     const table = screen.getByText('Фара левая').closest('table')!;
     const headers = [...table.querySelectorAll('thead th')]
       .map((cell) => (cell.textContent ?? '').trim());

@@ -97,6 +97,21 @@ describe('сводка на экране отчётов', () => {
     expect(cells('Сумма предоплат')).toEqual(['102510₽']);
   });
 
+  it('показывает архив как составляющую прежних итогов обеих линий', async () => {
+    summary = {
+      parts: { qty: 5, amount: 5000 }, wheels: { qty: 3, amount: 6000 },
+      archivedParts: { qty: 2, amount: 2000 }, archivedWheels: { qty: 1, amount: 2000 },
+      deals: { count: 0, amount: 0, prepaid: 0 },
+    };
+    render(<ReportsScreen canRead />);
+    await waitFor(() => expect(screen.getByText('Остаток товара')).toBeTruthy());
+    expect(cells('Запчасти')).toEqual(['5шт.', '5000₽']);
+    expect(cells('Шины и диски')).toEqual(['3шт.', '6000₽']);
+    expect(cells('Запчасти — в том числе в архиве')).toEqual(['2шт.', '2000₽']);
+    expect(cells('Шины и диски — в том числе в архиве')).toEqual(['1шт.', '2000₽']);
+    expect(screen.getByText(/Архивная часть уже включена в общий остаток/)).toBeTruthy();
+  });
+
   it('у пустого арендатора это нули, а не пустое место', async () => {
     summary = {
       parts: { qty: 0, amount: 0 },

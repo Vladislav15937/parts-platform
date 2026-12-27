@@ -224,6 +224,9 @@ export interface StockLine {
 }
 
 export interface Summary {
+  /** Подмножества прежних общих итогов, не дополнительные суммы. */
+  archivedParts?: StockLine;
+  archivedWheels?: StockLine;
   parts: StockLine;
   /** Колёса отдельной строкой: они продаются сезоном, и на них смотрят отдельно. */
   wheels: StockLine;
