@@ -36,6 +36,7 @@ cd "$(dirname "$0")/.."
 # и оракул содержимого — опись набора с числами, снятыми вокруг дампа.
 . ops/restore-checks.sh
 . ops/backup-aggregates.sh
+. ops/restore-catalog-locks.sh
 
 red()    { printf '\033[1;31m%s\033[0m\n' "$1"; }
 yellow() { printf '\033[1;33m%s\033[0m\n' "$1"; }
@@ -334,8 +335,9 @@ printf 'Расширения в базе: %s\n' "$EXT_FOUND"
 # и `-d parts--no-owner`. Оба инструмента читают это как ИМЯ БАЗЫ и отвечают
 # «database "parts-v" does not exist», то есть скрипт умирал на первой же
 # команде. Проверено живым прогоном, обе строки.
+DROP_SQL="$(restore_drop_sql "$SCHEMA")" || exit $?
 $COMPOSE exec -T postgres psql -U "$DB_USER" -d "$DB_NAME" -v ON_ERROR_STOP=1 \
-    -c "DROP SCHEMA IF EXISTS $SCHEMA CASCADE" >/dev/null
+    -c "$DROP_SQL" >/dev/null
 
 $COMPOSE exec -T postgres pg_restore -U "$DB_USER" -d "$DB_NAME" --no-owner < "$DUMP"
 

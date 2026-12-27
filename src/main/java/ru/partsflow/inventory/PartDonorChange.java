@@ -65,6 +65,7 @@ public class PartDonorChange {
      */
     @Transactional
     public Part change(Long partId, Long donorId, Long authorId) {
+        ru.partsflow.platform.tenant.CatalogTableLocks.beforeRead(jdbc);
         // Под блокировкой строки, как правка карточки: смена донора и правка
         // той же позиции идут по очереди.
         Part part = parts.findByIdForUpdate(partId).orElseThrow(() -> NotFound.PART.error(partId));
