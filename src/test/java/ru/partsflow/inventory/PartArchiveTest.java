@@ -181,7 +181,7 @@ class PartArchiveTest extends PostgresTestBase {
     }
 
     @Test
-    void laterReceiptWaitsForArchiveCommitAndKeepsItsExistingWorkflow() throws Exception {
+    void laterReceiptWaitsForArchiveCommitAndRestoresWork() throws Exception {
         long warehouse = warehouse(login("vladelec4103"));
         var archiveWritten = new CountDownLatch(1);
         var receiptStarted = new CountDownLatch(1);
@@ -209,10 +209,9 @@ class PartArchiveTest extends PostgresTestBase {
             releaseArchive.countDown();
             archive.get(15, TimeUnit.SECONDS);
             receipt.get(15, TimeUnit.SECONDS);
-            // P1 запретил переход при остатке, а не последующий приход.
-            // Существующий контракт Ledger не подменяется правилом Bazon.
+            // Native R2: проведённый приход возвращает архивную позицию в работу.
             assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?",
-                    Boolean.class, partId)).isTrue();
+                    Boolean.class, partId)).isFalse();
             assertThat(jdbc.queryForObject("SELECT qty_on_hand FROM " + TENANT + ".part WHERE id=?",
                     BigDecimal.class, partId)).isEqualByComparingTo("1");
         } finally {
@@ -295,13 +294,13 @@ class PartArchiveTest extends PostgresTestBase {
         requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         var committedArchive = new AtomicBoolean(false);
         reserveCheckpoint.arm(partId, () -> {
-            // Достижимое окно: товар выбыл целиком, архивирован при нуле,
-            // затем принят снова. Приход в уже архивную позицию — прежний
-            // контракт, по отказу P1 Bazon менять его не разрешено.
+            // Legacy defensive fixture: внешний старый писатель сохранил
+            // архив при остатке. Это не допустимая API-архивация после R2.
             requiresNew.execute(tx -> {
                 ledger.record(StockMovement.writeOff(partId, new BigDecimal("2"), warehouse));
                 parts.archive(partId, true, false, owner);
                 ledger.record(StockMovement.intake(partId, new BigDecimal("2"), warehouse, null));
+                jdbc.update("UPDATE " + TENANT + ".part SET is_archived=true WHERE id=?", partId);
                 return null;
             });
             committedArchive.set(true);
@@ -337,6 +336,57 @@ class PartArchiveTest extends PostgresTestBase {
         assertThat(replay.path("replayed").asBoolean()).isTrue();
         assertThat(replay.path("deal").path("id").asLong()).isEqualTo(accepted.path("deal").path("id").asLong());
         assertThat(reserved()).isEqualByComparingTo("0");
+    }
+
+    @Autowired
+    private jakarta.persistence.EntityManager entityManager;
+
+    @Test
+    void draftKeepsArchiveAndPostingRestoresExistingPartWithoutChangingMoney() throws Exception {
+        var session = login("vladelec4103");
+        long warehouse = warehouse(session);
+        jdbc.update("UPDATE " + TENANT + ".part SET condition='NEW', price=1700, cost_price=800 WHERE id=?", partId);
+        archive(session, "{\"archived\":true}", 204);
+        long doc = postJson(session, "/api/intake/incomes", "{\"warehouseId\":" + warehouse
+                + ",\"requestId\":\"r2-" + partId + "\"}", 201).path("id").asLong();
+        postJson(session, "/api/intake/incomes/" + doc + "/items", "{\"partId\":" + partId
+                + ",\"quantity\":1,\"price\":800,\"overhead\":0}", 201);
+        assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?", Boolean.class, partId)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT qty_on_hand FROM " + TENANT + ".part WHERE id=?", BigDecimal.class, partId)).isZero();
+        postJson(session, "/api/intake/incomes/" + doc + "/post", "{}", 200);
+        assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?", Boolean.class, partId)).isFalse();
+        assertThat(jdbc.queryForObject("SELECT qty_on_hand FROM " + TENANT + ".part WHERE id=?", BigDecimal.class, partId)).isEqualByComparingTo("1");
+        assertThat(jdbc.queryForObject("SELECT price FROM " + TENANT + ".part WHERE id=?", BigDecimal.class, partId)).isEqualByComparingTo("1700");
+        assertThat(jdbc.queryForObject("SELECT cost_price FROM " + TENANT + ".part WHERE id=?", BigDecimal.class, partId)).isEqualByComparingTo("800");
+        var beforeReplay = ledgerSnapshot();
+        postJson(session, "/api/intake/incomes/" + doc + "/post", "{}", 200);
+        assertThat(ledgerSnapshot()).isEqualTo(beforeReplay);
+    }
+
+    @Test
+    void failedReceiptRollsBackArchiveMovementAuditAndOutboxWithManagedPart() throws Exception {
+        var session = login("vladelec4103");
+        long warehouse = warehouse(session);
+        archive(session, "{\"archived\":true}", 204);
+        var before = ledgerSnapshot();
+        assertThatThrownBy(() -> inTx(() -> {
+            Part managed = entityManager.find(Part.class, partId);
+            assertThat(managed.isArchived()).isTrue();
+            ledger.record(StockMovement.intake(partId, BigDecimal.ONE, warehouse, null));
+            assertThat(managed.isArchived()).isFalse();
+            assertThat(managed.getQtyOnHand()).isEqualByComparingTo("1");
+            assertThat(managed.getStatus()).isEqualTo(PartStatus.IN_STOCK);
+            throw new IllegalStateException("R2 rollback probe");
+        })).isInstanceOf(IllegalStateException.class).hasMessage("R2 rollback probe");
+        assertThat(ledgerSnapshot()).isEqualTo(before);
+    }
+
+    private java.util.Map<String, Object> ledgerSnapshot() {
+        var snapshot = new java.util.LinkedHashMap<String, Object>();
+        for (String table : new String[]{"part", "part_stock", "stock_movement", "audit_log", "outbox", "part_change"}) {
+            snapshot.put(table, jdbc.queryForList("SELECT * FROM " + TENANT + "." + table));
+        }
+        return snapshot;
     }
 
     @Test
@@ -377,11 +427,7 @@ class PartArchiveTest extends PostgresTestBase {
                 "{\"name\":\"Архив4103\",\"branchId\":" + branch + "}", 201).path("id").asLong();
     }
 
-    /**
-     * Защитная positive-archive фикстура без обхода HTTP архива: ноль →
-     * архив → последующий приход. Это сохранённый контракт нашей приёмки,
-     * а не утверждение о ещё не исследованной политике Bazon.
-     */
+    /** Legacy defensive read/reserve fixture; SQL bypass не изображает API-переход. */
     private long archiveEmptyThenReceive(MockHttpSession session, long warehouse,
                                          boolean oldPromise) throws Exception {
         long supply = postJson(session, "/api/intake/supplies",
@@ -395,6 +441,11 @@ class PartArchiveTest extends PostgresTestBase {
                 + ",\"supplyId\":" + supply + ",\"requestId\":\"later-archive-" + partId
                 + "\",\"items\":[{\"partId\":" + partId
                 + ",\"rawName\":\"Фара после архива\",\"quantity\":2,\"price\":1000,\"condition\":\"USED\"}]}", 201);
+        assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?",
+                Boolean.class, partId)).isFalse();
+        // Положительный архив возможен в старых/внешних данных; обычный
+        // приход R2 выше уже вернул позицию в работу. Проверяем защиту чтения.
+        jdbc.update("UPDATE " + TENANT + ".part SET is_archived=true WHERE id=?", partId);
         jdbc.update("INSERT INTO " + TENANT + ".part_oem (part_id, raw_number, normalized, is_primary)"
                 + " VALUES (?, 'ARCH-SALE4103', 'ARCHSALE4103', true)", partId);
         assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?",

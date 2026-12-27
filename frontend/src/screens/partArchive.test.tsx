@@ -50,7 +50,7 @@ describe('архив позиции', () => {
   it('возврат требует подтверждения и сохраняет историю доступной', async () => {
     const confirm = vi.fn().mockReturnValue(false);
     vi.stubGlobal('confirm', confirm);
-    // Уже архивная позиция после последующего прихода: это возврат,
+    // Legacy positive-archive состояние из прежних данных: это возврат,
     // а не успешная установка архива при положительном остатке.
     render(<PartCard {...props(row(1))} rights={rightsAs('OWNER')} archived />);
     fireEvent.click(await screen.findByRole('button', { name: 'Вернуть из архива' }));

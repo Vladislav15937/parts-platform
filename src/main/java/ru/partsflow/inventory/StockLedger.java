@@ -68,9 +68,33 @@ public class StockLedger {
         }
         StockMovement saved = movements.saveAndFlush(movement);
         apply(saved);
+        restoreOnReceipt(saved);
         // Остаток и статус уехали в прайс — площадке надо сообщить.
         partChanges.changed(saved.getPartId());
         return saved;
+    }
+
+    /** Проведённый приход возвращает архивную позицию в работу (native R2). */
+    private void restoreOnReceipt(StockMovement movement) {
+        if (movement.getMovementType() != MovementType.INTAKE
+                || movement.getFromWarehouseId() != null
+                || movement.getToWarehouseId() == null
+                || movement.getQtyDelta().signum() <= 0) {
+            return;
+        }
+        // applyToPart уже обновил и запер part до конца той же транзакции.
+        // Сохраняем порядок stock → part; обратный порядок дал бы deadlock.
+        // refresh нужен для ранее загруженной JPA-карточки: native UPDATE
+        // уже пересчитал статус/остаток, их нельзя затереть старой сущностью.
+        Part part = entityManager.find(Part.class, movement.getPartId());
+        entityManager.refresh(part);
+        if (part.isArchived()) {
+            part.archive(false);
+            part.touchedBy(movement.getCreatedBy());
+            // Слушатель пишет прежнюю неизменяемую историю; отказ любого
+            // следующего шага откатывает её вместе с движением и outbox.
+            entityManager.flush();
+        }
     }
 
     /**
