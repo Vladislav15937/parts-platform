@@ -10,10 +10,12 @@ describe('архив позиции', () => {
   let writes: unknown[];
   let fits: unknown[];
   let catalogQueries: URLSearchParams[];
+  let archiveReply: () => Response;
   beforeEach(() => {
     writes = [];
     fits = [];
     catalogQueries = [];
+    archiveReply = () => new Response(null, { status: 204 });
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).startsWith('/api/parts/catalog?')) {
         catalogQueries.push(new URLSearchParams(String(input).split('?')[1]));
@@ -21,23 +23,36 @@ describe('архив позиции', () => {
       }
       if (String(input).endsWith('/archive')) {
         writes.push(JSON.parse(String(init?.body)));
-        return new Response(null, { status: 204 });
+        return archiveReply();
       }
       return json(String(input).endsWith('/applicability') ? fits : []);
     }));
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-  it('владелец отправляет ручной архив и перечитывает склад', async () => {
+  it('владелец архивирует нулевой остаток и перечитывает склад', async () => {
     const changed = vi.fn();
     render(<PartCard {...props(row())} rights={rightsAs('OWNER')} onChanged={changed} />);
     fireEvent.click(await screen.findByRole('button', { name: 'В архив' }));
     await waitFor(() => expect(changed).toHaveBeenCalledOnce());
     expect(writes).toEqual([{ archived: true, confirmed: false }]);
   });
+  it('показывает отказ сервера при остатке и не сообщает об успешном архиве', async () => {
+    const message = 'На складах есть остатки товара. Продайте или спишите его, чтобы переместить в архив.';
+    archiveReply = () => json({ message }, 409);
+    const changed = vi.fn();
+    render(<PartCard {...props(row(2))} rights={rightsAs('OWNER')} onChanged={changed} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'В архив' }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(changed).not.toHaveBeenCalled();
+    expect(writes).toEqual([{ archived: true, confirmed: false }]);
+    expect(screen.getByRole('button', { name: 'В архив' })).toBeTruthy();
+  });
   it('возврат требует подтверждения и сохраняет историю доступной', async () => {
     const confirm = vi.fn().mockReturnValue(false);
     vi.stubGlobal('confirm', confirm);
-    render(<PartCard {...props(row())} rights={rightsAs('OWNER')} archived />);
+    // Уже архивная позиция после последующего прихода: это возврат,
+    // а не успешная установка архива при положительном остатке.
+    render(<PartCard {...props(row(1))} rights={rightsAs('OWNER')} archived />);
     fireEvent.click(await screen.findByRole('button', { name: 'Вернуть из архива' }));
     expect(writes).toEqual([]);
     confirm.mockReturnValue(true);
@@ -50,7 +65,8 @@ describe('архив позиции', () => {
   it('архивная применимость доступна для чтения без удаления', async () => {
     fits = [{ id: 8, brand: 'Toyota', model: 'Camry', generation: null,
       yearFrom: null, yearTo: null, verified: true }];
-    render(<PartCard {...props(row())} rights={rightsAs('OWNER')} archived />);
+    // Defensive read существующей архивной позиции, запросов архива нет.
+    render(<PartCard {...props(row(1))} rights={rightsAs('OWNER')} archived />);
     fireEvent.click(await screen.findByRole('button', { name: 'Применимость' }));
     const remove = await screen.findByRole('button', { name: 'убрать' });
     expect((remove as HTMLButtonElement).disabled).toBe(true);
@@ -83,7 +99,7 @@ function props(row: CatalogRow) {
   };
 }
 
-function row(): CatalogRow {
+function row(qty = 0): CatalogRow {
   return {
     id: 42,
     number: 300042,
@@ -111,7 +127,7 @@ function row(): CatalogRow {
     cellCode: null,
     sideLr: null,
     sideFr: null,
-    qty: 1,
+    qty,
     oem: null,
     crosses: null,
     photoUrl: null,
@@ -133,13 +149,13 @@ function row(): CatalogRow {
     priceChangedAt: null,
     priceChangedByName: null,
     photoCount: 0,
-    stock: { '2': 1 },
+    stock: { '2': qty },
   };
 }
 
-function json(body: unknown): Response {
+function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
-    status: 200,
+    status,
     headers: { 'Content-Type': 'application/json' },
   });
 }
