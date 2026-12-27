@@ -498,6 +498,7 @@ export function WheelsScreen({ canIntake, rights }: { canIntake: boolean; rights
                           и «есть ноль штук» читаются одинаково, но первое
                           понятнее. */}
                       {row.wheel.stock[String(warehouse.id)] ?? '—'}
+                      {row.wheel.inTransit?.[warehouse.id] && <div>В пути {row.wheel.inTransit[warehouse.id]?.toLocaleString('ru-RU')}</div>}
                     </td>
                   ))}
                 </tr>

@@ -672,6 +672,7 @@ public class Deal {
     }
 
     public void setWarehouseId(Long warehouseId) {
+        if (!status.holdsStock()) throw new IllegalStateException("Сделка уже закрыта");
         this.warehouseId = warehouseId;
     }
 

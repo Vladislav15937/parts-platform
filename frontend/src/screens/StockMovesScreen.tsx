@@ -1,3 +1,5 @@
+import { useMovesEnabled } from '../features/availability';
+import { StagedMoves } from './StagedMoves';
 import { partNumber } from '../inventory/partNumber';
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import type { PermissionKey, Rights } from '../access/rights';
@@ -23,6 +25,8 @@ import { useMounted } from '../ui/useMounted';
  * ответ на «что уехало», но восемнадцать строк вместо тысячи с лишним.
  */
 export function StockMovesScreen({ rights }: { rights: Rights }) {
+  const enabled = useMovesEnabled();
+  const [opened, open] = useState<number | 'new' | null>(null);
   const [documents, setDocuments] = useState<MoveDocument[] | null>(null);
   const [error, setError] = useState('');
 
@@ -163,6 +167,11 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
 
   return (
     <section className="screen screen--wide">
+      {enabled && <>
+        <h2>Перемещения</h2>
+        <StagedMoves opened={opened} open={open} onChanged={reload} />
+      </>}
+      {(!enabled || opened === null) && <>
       <h2>Перевозки</h2>
 
       {error !== '' && <p className="note note--error">{error}</p>}
@@ -211,7 +220,9 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
                     >
                       <td>{new Date(doc.createdAt).toLocaleString('ru-RU')}</td>
                       <td>
-                        №{doc.number}
+                        {enabled ? <button type="button" className="button--ghost"
+                          onClick={event => { event.stopPropagation(); open(doc.id); }}>№{doc.number}</button>
+                          : <>№{doc.number}</>}
                         {/* Удалённая перевозка остаётся в журнале: её движения
                             в журнале склада никуда не делись (задача 0367). */}
                         {doc.deletedAt != null && (
@@ -312,6 +323,7 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
           </p>
         </>
       )}
+      </>}
     </section>
   );
 }

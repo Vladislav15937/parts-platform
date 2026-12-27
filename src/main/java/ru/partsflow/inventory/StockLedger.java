@@ -173,6 +173,23 @@ public class StockLedger {
         return taken;
     }
 
+    /** В пути товар ещё не доступен для продажи и не входит в физический остаток. */
+    public void transit(StockDocument doc, StockDocumentLine line, boolean receipt) {
+        int changed = entityManager.createNativeQuery(receipt ? """
+            UPDATE part_stock SET qty_in_transit=qty_in_transit-:qty, updated_at=now()
+             WHERE part_id=:part AND warehouse_id=:dest AND qty_in_transit>=:qty
+            """ : """
+            INSERT INTO part_stock(part_id,warehouse_id,qty,qty_in_transit)
+            VALUES (:part,:dest,0,:qty)
+            ON CONFLICT(part_id,warehouse_id) DO UPDATE
+               SET qty_in_transit=part_stock.qty_in_transit+:qty, updated_at=now()
+            """).setParameter("part",line.getPartId()).setParameter("dest",doc.getToWarehouseId())
+                .setParameter("qty",line.getQty()).executeUpdate();
+        if (changed != 1) throw new IllegalStateException("Количество в пути изменилось");
+        record(StockMovement.shipment(line.getPartId(), receipt ? doc.getToWarehouseId() : doc.getWarehouseId(),
+                line.getQty(), doc.getId(), receipt));
+    }
+
     /** Пачка движений одной транзакцией: приёмка и проведение документа. */
     public List<StockMovement> record(List<StockMovement> batch) {
         return batch.stream().map(this::record).toList();

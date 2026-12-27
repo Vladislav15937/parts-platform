@@ -1,0 +1,186 @@
+package ru.partsflow.inventory;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import ru.partsflow.platform.features.FeatureFlags;
+import ru.partsflow.platform.outbox.DomainEvent;
+import ru.partsflow.platform.outbox.DomainEventPublisher;
+import ru.partsflow.platform.outbox.EventPayloads;
+import ru.partsflow.platform.security.CurrentUser;
+import ru.partsflow.platform.security.MemberSignature;
+import ru.partsflow.sales.DealMoves;
+import ru.partsflow.shared.NotFound;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.*;
+
+@Service
+@Transactional
+public class StagedMoves {
+    private final FeatureFlags flags;
+    private final JdbcTemplate jdbc;
+    private final DealMoves requests;
+    private final StockDocumentRepository docs;
+    private final StockDocumentService documents;
+    private final StockDocumentHistory history;
+    private final StockLedger ledger;
+    private final StockReservationRepository stock;
+    private final DomainEventPublisher events;
+    private final MoveJournalService journal;
+
+    public StagedMoves(FeatureFlags flags, JdbcTemplate jdbc, DealMoves requests, StockDocumentRepository docs,
+                       StockDocumentService documents, StockDocumentHistory history, StockLedger ledger,
+                       StockReservationRepository stock, DomainEventPublisher events, MoveJournalService journal) {
+        this.flags = flags;
+        this.jdbc = jdbc;
+        this.requests = requests;
+        this.docs = docs;
+        this.documents = documents;
+        this.history = history;
+        this.ledger = ledger;
+        this.stock = stock;
+        this.events = events;
+        this.journal = journal;
+    }
+
+    public record QueueRow(long id, long fromWarehouseId, String fromWarehouse, long toWarehouseId,
+                           String toWarehouse, BigDecimal qty, String title, String condition, String primaryOem,
+                           long number, long dealNumber, long partId) { }
+
+    public List<QueueRow> queue() {
+        flags.requireMoves();
+        return rows(null);
+    }
+
+    private List<QueueRow> rows(Long document) {
+        return jdbc.query("""
+            SELECT r.id,r.from_warehouse_id,a.name,r.to_warehouse_id,b.name,r.qty,p.title,p.condition,
+            """ + " " + PartNaming.primaryOemSql("p") + """
+            ,p.number,d.number,p.id
+              FROM move_request r JOIN deal_item i ON i.id=r.deal_item_id JOIN deal d ON d.id=i.deal_id
+              JOIN part p ON p.id=r.part_id JOIN warehouse a ON a.id=r.from_warehouse_id
+              JOIN warehouse b ON b.id=r.to_warehouse_id
+             WHERE r.document_id IS NOT DISTINCT FROM CAST(? AS bigint)
+               AND (r.document_id IS NOT NULL OR r.closed_at IS NULL)
+             ORDER BY r.requested_at,r.id
+            """, (rs,n) -> new QueueRow(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getLong(4),
+                rs.getString(5),rs.getBigDecimal(6),rs.getString(7),rs.getString(8),rs.getString(9),
+                rs.getLong(10),rs.getLong(11),rs.getLong(12)), document);
+    }
+
+    public record Header(long id, long number, Instant createdAt, String fromWarehouse, String toWarehouse,
+                         String stage, String note, String author, boolean deleted) { }
+
+    public List<Header> list() {
+        flags.requireMoves();
+        return headers(null);
+    }
+
+    private List<Header> headers(Long id) {
+        return jdbc.query("""
+            SELECT d.id,d.number,d.created_at,a.name,b.name,coalesce(d.move_stage,d.status),d.note,
+            """ + " " + MemberSignature.sql("m") + """
+            ,d.deleted_at IS NOT NULL
+              FROM stock_document d JOIN warehouse a ON a.id=d.warehouse_id
+              JOIN warehouse b ON b.id=d.to_warehouse_id
+              LEFT JOIN tenant_member m ON m.id=d.created_by
+             WHERE d.doc_type='MOVE' AND (d.move_stage IS NOT NULL OR d.status IN ('DONE','CANCELLED'))
+               AND (CAST(? AS bigint) IS NULL OR d.id=?)
+             ORDER BY d.created_at DESC,d.id DESC
+            """, (rs,n) -> new Header(rs.getLong(1),rs.getLong(2),rs.getTimestamp(3).toInstant(),
+                rs.getString(4),rs.getString(5),rs.getString(6),rs.getString(7),rs.getString(8),rs.getBoolean(9)), id,id);
+    }
+
+    public record Detail(Header header, List<MoveJournalService.MoveLine> lines, List<QueueRow> requests,
+                         List<StockDocumentHistory.Entry> history) { }
+
+    public Detail detail(long id) {
+        flags.requireMoves();
+        Header head = headers(id).stream().findFirst().orElseThrow(() -> NotFound.STOCK_DOCUMENT.error(id));
+        return new Detail(head,journal.lines(id),rows(id),history.of(id));
+    }
+
+    public record Item(@NotNull Long partId, @NotNull @Positive @Digits(integer=9,fraction=3) BigDecimal quantity) { }
+    public record Create(@NotNull UUID requestId, @NotNull Long fromWarehouseId, @NotNull Long toWarehouseId,
+                         @NotNull List<@NotNull Long> requests, @NotNull List<@Valid @NotNull Item> items,
+                         String note) { }
+    public record Result(long id, String stage) { }
+
+    public Result create(Create input) {
+        flags.requireMoves();
+        String key = "move:" + input.requestId();
+        // Одновременный повтор должен вернуть документ до повторного захвата заявок.
+        jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", (rs,n) -> 0,key);
+        var previous = docs.findByClientRequestId(key);
+        if (previous.isPresent()) {
+            var d = previous.get();
+            if (d.getDocType() != StockDocument.DocumentType.MOVE) throw new IllegalStateException("Повтор другого документа");
+            return new Result(d.getId(),d.stage());
+        }
+        var doc = StockDocument.move(input.fromWarehouseId(),input.toWarehouseId());
+        var chosen = requests.lock(input.requests(),null,input.fromWarehouseId(),input.toWarehouseId(),false);
+        if (jdbc.queryForList("SELECT id FROM warehouse WHERE id IN (?,?) AND is_active ORDER BY id FOR SHARE",
+                Long.class,input.fromWarehouseId(),input.toWarehouseId()).size()!=2) {
+            throw new IllegalArgumentException("Выберите действующие склады");
+        }
+        Map<Long,BigDecimal> totals = new TreeMap<>();
+        for (var item : input.items()) totals.merge(item.partId(), item.quantity(), BigDecimal::add);
+        for (var item : totals.entrySet()) {
+            if (stock.availableQuantity(item.getKey(), input.fromWarehouseId()).compareTo(item.getValue())<0)
+                throw new IllegalStateException("На складе отправления недостаточно свободного товара");
+        }
+        for (var line : chosen) totals.merge(line.part(),line.qty(),BigDecimal::add);
+        if (!stock.archivedAmong(totals.keySet()).isEmpty()) throw new IllegalStateException("Товар в архиве");
+        totals.forEach((part,qty) -> {
+            if (qty.precision()-qty.scale()>9) throw new IllegalArgumentException("Слишком большое количество");
+            doc.addLine(part,qty,null);
+        });
+        doc.setCreatedBy(CurrentUser.memberId());
+        doc.setClientRequestId(key);
+        doc.setNote(input.note());
+        doc.startMove();
+        documents.save(doc);
+        history.record(doc.getId(),StockDocumentHistory.Kind.CREATED);
+        totals.keySet().forEach(p -> history.lineAdded(doc.getId(),p));
+        chosen.forEach(line -> requests.assign(line,doc.getId()));
+        return publish(doc);
+    }
+
+    public Result advance(long id, String target) {
+        flags.requireMoves();
+        var doc = docs.findByIdForUpdate(id).filter(d -> d.getDocType()==StockDocument.DocumentType.MOVE)
+                .orElseThrow(() -> NotFound.STOCK_DOCUMENT.error(id));
+        if (!doc.advance(target)) return new Result(id,doc.stage());
+        boolean receiving = target.equals("DONE");
+        var chosen = requests.lock(List.of(),id,doc.getWarehouseId(),doc.getToWarehouseId(),receiving);
+        if (target.equals("IN_TRANSIT") || receiving) {
+            if (!receiving) {
+                for (var line : chosen) stock.release(line.part(),doc.getWarehouseId(),line.qty());
+            }
+            for (var line : doc.getLines()) ledger.transit(doc,line,receiving);
+            if (receiving) {
+                for (var line : chosen) stock.reserveForExistingPreorder(line.part(),doc.getToWarehouseId(),line.qty());
+            }
+        }
+        if (!target.equals("READY")) requests.transition(chosen,id,doc.getToWarehouseId(),target);
+        history.record(id,switch (target) {
+            case "READY" -> StockDocumentHistory.Kind.MOVE_READY;
+            case "IN_TRANSIT" -> StockDocumentHistory.Kind.MOVE_SENT;
+            case "DONE" -> StockDocumentHistory.Kind.POSTED;
+            case "CANCELLED" -> StockDocumentHistory.Kind.CANCELLED;
+            default -> throw new IllegalArgumentException("Неизвестный этап перемещения");
+        });
+        docs.saveAndFlush(doc);
+        return publish(doc);
+    }
+
+    private Result publish(StockDocument doc) {
+        var result = new Result(doc.getId(),doc.stage());
+        events.publish(DomainEvent.of("stock_document", doc.getId(), "stock.movement.v1",EventPayloads.write(result)));
+        return result;
+    }
+}

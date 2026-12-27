@@ -179,6 +179,15 @@ public class StockMovement {
      * другого приход. Триггер смотрит не на знак, а на пару складов, и общий
      * остаток по детали в итоге не меняется.
      */
+    static StockMovement shipment(Long part, Long warehouse, BigDecimal qty, Long document, boolean receipt) {
+        StockMovement m = new StockMovement(part, receipt ? MovementType.MOVE_IN : MovementType.MOVE_OUT,
+                receipt ? qty : qty.negate());
+        if (receipt) m.toWarehouseId = warehouse;
+        else m.fromWarehouseId = warehouse;
+        m.documentId = document;
+        return m;
+    }
+
     public static StockMovement move(Long partId, BigDecimal quantity,
                                      Long fromWarehouseId, Long toWarehouseId, Long toCellId) {
         if (fromWarehouseId.equals(toWarehouseId)) {

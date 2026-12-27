@@ -359,4 +359,74 @@ class StockMoveControllerTest extends PostgresTestBase {
             TenantContext.clear();
         }
     }
+
+    @Test
+    void staged() throws Exception {
+        var owner = login("vladelec");
+        var seller = login("prodavets");
+        long part = partWithStock("Фара в пути", 2);
+        String deal = "/api/deals/" + postId("/api/deals", owner,
+                """
+                {"items":[{"partId":%d,"warehouseId":%d,"quantity":1}]}
+                """.formatted(part, fromWarehouse));
+        String base = "/api/stock/transfers";
+        mvc.perform(get(base + "/queue").session(owner)).andExpect(status().isForbidden());
+        jdbc.update("UPDATE public.feature_flag SET mode='PILOT' WHERE feature_key='staged_moves'");
+        jdbc.update("INSERT INTO public.feature_flag_pilot(feature_key,tenant_id) VALUES ('staged_moves',141)");
+        try {
+            mvc.perform(post(deal + "/pickup").session(seller).with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"warehouseId\":" + toWarehouse + "}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.warehouseId").value(toWarehouse));
+            for (int i = 0; i < 2; i++) {
+                mvc.perform(post(deal + "/moves").session(seller).with(csrf()))
+                        .andExpect(status().isOk());
+            }
+            mvc.perform(post(deal + "/issue").session(owner).with(csrf())).andExpect(status().isConflict());
+            mvc.perform(get(base + "/queue").session(seller)).andExpect(status().isForbidden());
+            String queue = mvc.perform(get(base + "/queue").session(owner)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(1))
+                    .andExpect(jsonPath("$[0].dealNumber").isNumber())
+                    .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+            Number request = com.jayway.jsonpath.JsonPath.read(queue, "$[0].id");
+            String body = """
+                {"requestId":"%s","fromWarehouseId":%d,"toWarehouseId":%d,
+                 "requests":[%d],"items":[{"partId":%d,"quantity":1}]}
+                """.formatted(java.util.UUID.randomUUID(), fromWarehouse, toWarehouse, request, part);
+            long id = postId(base, owner, body);
+            assertThat(postId(base, owner, body)).isEqualTo(id);
+            String doc = base + "/" + id;
+            mvc.perform(post(doc + "/send").session(owner).with(csrf())).andExpect(status().isConflict());
+            mvc.perform(post(doc + "/ready").session(owner).with(csrf())).andExpect(status().isOk());
+            assertThat(totalQty(part)).isEqualByComparingTo("2");
+            for (int i = 0; i < 2; i++) {
+                mvc.perform(post(doc + "/send").session(owner).with(csrf())).andExpect(status().isOk());
+            }
+            assertThat(totalQty(part)).isZero();
+            assertThat(qtyAt(part, toWarehouse)).isZero();
+            assertThat(inTenant(() -> jdbc.queryForObject(
+                    "SELECT qty_in_transit FROM part_stock WHERE part_id=? AND warehouse_id=?",
+                    BigDecimal.class, part, toWarehouse))).isEqualByComparingTo("2");
+            mvc.perform(post(deal + "/issue").session(owner).with(csrf())).andExpect(status().isConflict());
+            for (int i = 0; i < 2; i++) {
+                mvc.perform(post(doc + "/receive").session(owner).with(csrf())).andExpect(status().isOk());
+            }
+            assertThat(qtyAt(part, toWarehouse)).isEqualByComparingTo("2");
+            assertThat(inTenant(() -> jdbc.queryForObject(
+                    "SELECT qty_reserved FROM part_stock WHERE part_id=? AND warehouse_id=?",
+                    BigDecimal.class, part, toWarehouse))).isEqualByComparingTo("1");
+            mvc.perform(post(deal + "/issue").session(owner).with(csrf())).andExpect(status().isOk());
+            assertThat(qtyAt(part, toWarehouse)).isEqualByComparingTo("1");
+        } finally {
+            jdbc.update("DELETE FROM public.feature_flag_pilot WHERE feature_key='staged_moves' AND tenant_id=141");
+            jdbc.update("UPDATE public.feature_flag SET mode='DISABLED' WHERE feature_key='staged_moves'");
+        }
+    }
+
+    private long postId(String path, MockHttpSession user, String body) throws Exception {
+        var result = mvc.perform(post(path).session(user).with(csrf())
+                .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().is2xxSuccessful()).andReturn().getResponse();
+        Number id = com.jayway.jsonpath.JsonPath.read(result.getContentAsString(java.nio.charset.StandardCharsets.UTF_8), "$.id");
+        return id.longValue();
+    }
 }

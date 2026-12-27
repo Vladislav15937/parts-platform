@@ -53,6 +53,7 @@ class ScreenWritesJournaledTest {
      */
     static final Map<String, String> NOT_JOURNALED = Map.ofEntries(
             Map.entry("audit_log", "сам журнал"),
+            Map.entry("move_request", "состав перемещения в истории складского документа, заявка в истории и аудите сделки"),
             Map.entry("part_stock", "остаток — производное журнала движений (StockLedger)"),
             Map.entry("part_change", "отметка для площадки, не правка"),
             Map.entry("outbox", "транспорт событий"),

@@ -136,6 +136,7 @@ export interface CatalogRow {
   vehicleEnginesForBlock?: boolean | null;
   /** Остаток по складам: ключ — идентификатор склада, число колонок = число складов. */
   stock: Record<string, number>;
+  inTransit?: Record<string, number> | undefined;
   /**
    * Отложенное под клиента по складам (задача 0367): часть `stock`, которую
    * продать нельзя. Свободно — `stock - reserved`. Необязательное в типе:

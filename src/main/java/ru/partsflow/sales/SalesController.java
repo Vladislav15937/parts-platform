@@ -369,6 +369,14 @@ public class SalesController {
      * с клиентом — «подержите до пятницы» говорят тому, кто взял трубку,
      * и отправлять его за владельцем значит не продлить вовсе.
      */
+    @PostMapping("/{id}/pickup")
+    @PreAuthorize(SELLS)
+    public DealView pickup(@PathVariable Long id, @Valid @RequestBody Pickup request) {
+        return view(sales.pickup(id, request.warehouseId(), CurrentUser.memberId()));
+    }
+
+    public record Pickup(@NotNull Long warehouseId) { }
+
     @PostMapping("/{id}/reservation")
     @PreAuthorize(SELLS)
     public DealView extendReservation(@PathVariable Long id,

@@ -163,6 +163,7 @@ public final class AuditedColumns {
     public static final Map<String, String> DEAL = new LinkedHashMap<>();
 
     static {
+        DEAL.put("movement", "Перемещение");
         DEAL.put("status", "Состояние");
         DEAL.put("total_amount", "Сумма");
         DEAL.put("discount_amount", "Скидка");

@@ -960,6 +960,7 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
                           и «есть ноль штук» читаются одинаково, но первое
                           понятнее. */}
                       <StockCount stock={row.stock} reserved={row.reserved} warehouseId={warehouse.id} />
+                      {row.inTransit?.[warehouse.id] && <div>В пути {row.inTransit[warehouse.id]?.toLocaleString('ru-RU')}</div>}
                       {selling && (() => {
                         const stockRow: StockRow = {
                           partId: row.id, number: row.number, publicCode: row.code,

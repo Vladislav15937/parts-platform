@@ -1,4 +1,5 @@
-import { useReturnsEnabled } from '../features/availability';
+import { DealPickup, needsMove } from './DealPickup';
+import { useReturnsEnabled, useMovesEnabled } from '../features/availability';
 import { SIDE_FR_FILTER, SIDE_LR_FILTER } from '../inventory/catalog';
 import { partNumber } from '../inventory/partNumber';
 import type { Rights } from '../access/rights';
@@ -1458,6 +1459,7 @@ function DealCard({
   const [until, setUntil] = useState('');
   const [picked, setPicked] = useState<number[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const moves = useMovesEnabled();
   const returnsEnabled = useReturnsEnabled();
   const [docs, setDocs] = useState<ReturnDoc[]>([]);
   // Открыт ли подбор нового контрагента. Сделка заводится на «Частном лице»,
@@ -1573,6 +1575,9 @@ function DealCard({
       <h3>
         Сделка {deal.number === null ? '—' : `№${deal.number}`} · {dealStatusNameLower(state)}
       </h3>
+
+      {moves && open && <DealPickup key={deal.id} deal={deal} canSell={canSell}
+        onChanged={onChanged} />}
 
       {/* Срок резерва — сразу под номером, как у ориентира. Без него карточка
           говорила «отложена» и всё: продавец не знал, освободится деталь
@@ -1869,7 +1874,7 @@ function DealCard({
       <div className="row">
         <button
           type="button"
-          disabled={!canSell || !open}
+          disabled={!canSell || !open || (moves && needsMove(deal))}
           onClick={() => void act(() => issueDeal(deal.id))}
         >
           Выдать

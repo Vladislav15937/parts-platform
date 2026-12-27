@@ -31,6 +31,7 @@ export interface MoveDocument {
 }
 
 export interface MoveLine {
+  wheel?: boolean;
   partId: number;
   /** Порядковый номер позиции — им называют увезённое вслух (задача 0168). */
   number: number;

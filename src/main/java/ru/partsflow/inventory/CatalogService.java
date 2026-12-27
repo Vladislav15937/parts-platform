@@ -934,7 +934,8 @@ public class CatalogService {
             }
         }
         if (!withMissing) {
-            where.append(" AND p.qty_on_hand > 0");
+            where.append(" AND (p.qty_on_hand > 0 OR EXISTS (SELECT 1 FROM part_stock t"
+                    + " WHERE t.part_id=p.id AND t.qty_in_transit>0))");
         }
         if (!withReserved) {
             // «Не показывать отложенное» прячет то, что лежит, но обещано
@@ -951,7 +952,7 @@ public class CatalogService {
             where.append("""
 
                      AND EXISTS (SELECT 1 FROM part_stock s
-                                  WHERE s.part_id = p.id AND s.qty > 0
+                                  WHERE s.part_id = p.id AND (s.qty > 0 OR s.qty_in_transit>0)
                                     AND s.warehouse_id = ANY (?))""");
             args.add(warehouseIds.toArray(Long[]::new));
         }
@@ -1880,7 +1881,7 @@ public class CatalogService {
                         rs.getString("vehicle_body_source"), rs.getString("vehicle_engine_source"),
                         rs.getString("vehicle_body_series"),
                         rs.getBoolean("vehicle_engines_for_block"),
-                        Map.of(), Map.of()),
+                        Map.of(), Map.of(), Map.of()),
                 pageArgs.toArray());
 
         return new Page(total == null ? 0 : total, withStock(rows));
@@ -1953,15 +1954,19 @@ public class CatalogService {
             return rows;
         }
         Long[] ids = rows.stream().map(Row::id).toArray(Long[]::new);
+        Map<Long, Map<Long, BigDecimal>> transit = new java.util.HashMap<>();
         Map<Long, Map<Long, BigDecimal>> byPart = new java.util.HashMap<>();
         // Отложенное (задача 0367) берётся в том же проходе: отдельный запрос
         // на страницу удвоил бы обращения к базе ради одной колонки.
         Map<Long, Map<Long, BigDecimal>> reservedByPart = new java.util.HashMap<>();
         jdbc.query("""
-                SELECT part_id, warehouse_id, sum(qty) AS qty,
+                SELECT part_id, warehouse_id, sum(qty_in_transit) AS transit, sum(qty) AS qty,
                        sum(qty_reserved) AS reserved FROM part_stock
                  WHERE part_id = ANY (?) GROUP BY part_id, warehouse_id""",
                 rs -> {
+                    if (rs.getBigDecimal("transit").signum() > 0)
+                        transit.computeIfAbsent(rs.getLong("part_id"), key -> new java.util.HashMap<>())
+                                .put(rs.getLong("warehouse_id"), rs.getBigDecimal("transit"));
                     byPart.computeIfAbsent(rs.getLong("part_id"), key -> new java.util.HashMap<>())
                             .put(rs.getLong("warehouse_id"), rs.getBigDecimal("qty"));
                     reservedByPart.computeIfAbsent(rs.getLong("part_id"), key -> new java.util.HashMap<>())
@@ -1971,7 +1976,7 @@ public class CatalogService {
 
         return rows.stream()
                 .map(row -> row.withStock(byPart.getOrDefault(row.id(), Map.of()),
-                        reservedByPart.getOrDefault(row.id(), Map.of())))
+                        reservedByPart.getOrDefault(row.id(), Map.of()), transit.getOrDefault(row.id(), Map.of())))
                 .toList();
     }
 
@@ -2315,9 +2320,9 @@ public class CatalogService {
                        * {@code stock - reserved}; склад без записи в остатке
                        * ключа не имеет ни там, ни там.
                        */
-                      Map<Long, BigDecimal> reserved) {
+                      Map<Long, BigDecimal> reserved, Map<Long, BigDecimal> inTransit) {
 
-        Row withStock(Map<Long, BigDecimal> found, Map<Long, BigDecimal> held) {
+        Row withStock(Map<Long, BigDecimal> found, Map<Long, BigDecimal> held, Map<Long, BigDecimal> transit) {
             return new Row(id, number, code, title, qualityGrade, condition, brand, model,
                     generation,
                     yearFrom, yearTo, body, engine, year, donorCode, price, installationPrice,
@@ -2331,7 +2336,7 @@ public class CatalogService {
                     vehicleSpans, vehicleTitleBody, vehicleBlockBodies, vehicleGenerationBodies,
                     vehicleGenerationMerged, vehicleBodySource, vehicleEngineSource,
                     vehicleBodySeries, vehicleEnginesForBlock,
-                    found, held);
+                    found, held, transit);
         }
     }
 }

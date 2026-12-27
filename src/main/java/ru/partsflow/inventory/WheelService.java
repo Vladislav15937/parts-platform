@@ -399,7 +399,7 @@ public class WheelService {
                         rs.getString("updated_by_name"),
                         instant(rs, "price_changed_at"), rs.getString("price_changed_by_name"),
                         rs.getString("photo_key"),
-                        Map.of()),
+                        Map.of(), Map.of()),
                 args.toArray());
         return new Page(total == null ? 0 : total, withStock(rows));
     }
@@ -504,7 +504,8 @@ public class WheelService {
             args.add(kind);
         }
         if (!withMissing) {
-            where.append(" AND p.qty_on_hand > 0");
+            where.append(" AND (p.qty_on_hand > 0 OR EXISTS (SELECT 1 FROM part_stock t"
+                    + " WHERE t.part_id=p.id AND t.qty_in_transit>0))");
         }
 
         // Отбор колонками, как в кабинете: у каждой колонки свой список
@@ -1007,18 +1008,22 @@ public class WheelService {
             return rows;
         }
         Long[] ids = rows.stream().map(WheelRow::id).toArray(Long[]::new);
+        Map<Long, Map<Long, BigDecimal>> transit = new java.util.HashMap<>();
         Map<Long, Map<Long, BigDecimal>> byPart = new java.util.HashMap<>();
         jdbc.query("""
-                SELECT part_id, warehouse_id, sum(qty) AS qty FROM part_stock
+                SELECT part_id, warehouse_id, sum(qty_in_transit) AS transit, sum(qty) AS qty FROM part_stock
                  WHERE part_id = ANY (?) GROUP BY part_id, warehouse_id""",
                 rs -> {
+                    if (rs.getBigDecimal("transit").signum() > 0)
+                        transit.computeIfAbsent(rs.getLong("part_id"), key -> new java.util.HashMap<>())
+                                .put(rs.getLong("warehouse_id"), rs.getBigDecimal("transit"));
                     byPart.computeIfAbsent(rs.getLong("part_id"), key -> new java.util.HashMap<>())
                             .put(rs.getLong("warehouse_id"), rs.getBigDecimal("qty"));
                 },
                 (Object) ids);
 
         return rows.stream()
-                .map(row -> row.withStock(byPart.getOrDefault(row.id(), Map.of())))
+                .map(row -> row.withStock(byPart.getOrDefault(row.id(), Map.of()), transit.getOrDefault(row.id(), Map.of())))
                 .toList();
     }
 
@@ -1174,9 +1179,9 @@ public class WheelService {
                            Instant createdAt, Instant updatedAt, String updatedByName,
                            Instant priceChangedAt, String priceChangedByName,
                            String photoKey,
-                           Map<Long, BigDecimal> stock) {
+                           Map<Long, BigDecimal> stock, Map<Long, BigDecimal> inTransit) {
 
-        WheelRow withStock(Map<Long, BigDecimal> byWarehouse) {
+        WheelRow withStock(Map<Long, BigDecimal> byWarehouse, Map<Long, BigDecimal> transit) {
             return new WheelRow(id, number, publicCode, title, price, status, qty, kind, setNo,
                     setPieces, diameter,
                     tyreWidth, tyreHeight, construction, tyreType, season, wearPercent, madeYear,
@@ -1184,7 +1189,7 @@ public class WheelService {
                     discBrand, discModel, markingType, treadType, runFlat, lightTruck, speedIndex, loadIndex,
                     partName, condition, supply, donorCode, oem, description, note, section,
                     published, barcode, legacyCode, photoCount, createdAt, updatedAt,
-                    updatedByName, priceChangedAt, priceChangedByName, photoKey, byWarehouse);
+                    updatedByName, priceChangedAt, priceChangedByName, photoKey, byWarehouse, transit);
         }
     }
 }

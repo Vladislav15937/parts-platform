@@ -27,13 +27,17 @@ import java.util.Map;
 @Component
 public class StockDocumentHistory {
 
-    public enum Kind { CREATED, LINE_ADDED, POSTED, UNPOSTED, CANCELLED }
+    public enum Kind { CREATED, LINE_ADDED, POSTED, UNPOSTED, CANCELLED, MOVE_READY, MOVE_SENT }
 
     private static final Map<String, String> WORDS = Map.of(
             "CREATED", "Создано поступление",
             "POSTED", "Поступление проведено",
             "UNPOSTED", "Проводка отменена",
             "CANCELLED", "Отменено");
+
+    private static final Map<String, String> MOVE = Map.of(
+            "CREATED", "Создано перемещение", "POSTED", "Перемещение завершено",
+            "MOVE_READY", "Подготовлено", "MOVE_SENT", "Отправлено", "CANCELLED", "Отменено");
 
     private final JdbcTemplate jdbc;
 
@@ -75,9 +79,9 @@ public class StockDocumentHistory {
      */
     public List<Entry> of(Long documentId) {
         return jdbc.query("""
-                        SELECT e.kind, e.created_at, p.id AS part_id, p.number, p.title,
+                        SELECT d.doc_type, e.kind, e.created_at, p.id AS part_id, p.number, p.title,
                         """ + "       " + MemberSignature.sql("m") + " AS author\n" + """
-                          FROM stock_document_event e
+                          FROM stock_document_event e JOIN stock_document d ON d.id=e.document_id
                           LEFT JOIN part p ON p.id = e.part_id
                           LEFT JOIN tenant_member m ON m.id = e.created_by
                          WHERE e.document_id = ?
@@ -87,7 +91,7 @@ public class StockDocumentHistory {
                     Long partId = (Long) rs.getObject("part_id");
                     String text = "LINE_ADDED".equals(kind)
                             ? "Добавлена позиция " + rs.getLong("number")
-                            : WORDS.getOrDefault(kind, kind);
+                            : ("MOVE".equals(rs.getString("doc_type")) ? MOVE : WORDS).getOrDefault(kind, "—");
                     return new Entry(rs.getTimestamp("created_at").toInstant(),
                             rs.getString("author"), text, partId,
                             partId == null ? null : rs.getString("title"));
