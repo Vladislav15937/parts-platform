@@ -135,6 +135,7 @@
     <include file="tenant/115-donor-legacy-status-backfill.sql" relativeToChangelogFile="true"/>
     <include file="tenant/116-stock-document-editor.sql" relativeToChangelogFile="true"/>
     <include file="tenant/117-part-archive.sql" relativeToChangelogFile="true"/>
+    <include file="tenant/118-staged-moves.sql" relativeToChangelogFile="true"/>
     <!-- Вьюхи идут последними: они читают колонки, добавленные в 010. -->
     <include file="tenant/009-views.sql"                relativeToChangelogFile="true"/>
 

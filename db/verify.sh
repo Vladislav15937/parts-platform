@@ -137,6 +137,9 @@ if $PSQL -c "UPDATE t_000042.part_stock SET qty_reserved = 5;" >/dev/null 2>&1; 
 fi
 ok "резерв больше остатка отбит ограничением"
 
+$PSQL < verify-staged-moves.sql
+ok "заявка одна, отправка и приёмка сходятся с журналом"
+
 # Ссылочная целостность: удаление позиции уносит её раскладку каскадом.
 $PSQL -c "DELETE FROM t_000042.part_stock;" >/dev/null
 $PSQL -c "DELETE FROM t_000042.part;" >/dev/null
