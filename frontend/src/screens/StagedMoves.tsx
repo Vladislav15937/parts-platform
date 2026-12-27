@@ -1,13 +1,14 @@
+import { OemWord } from '../inventory/OemWord';
 import { createPortal } from 'react-dom';
 import { useEffect, useState } from 'react';
 import { ApiError, request } from '../api/client';
 import { useMounted } from '../ui/useMounted';
 import { count, shown } from '../ui/plural';
 import { listWarehouses, type Warehouse } from '../organization/warehouses';
-import { defaultQuery, loadCatalog, type CatalogRow } from '../inventory/catalog';
+import { defaultQuery, loadCatalog, moveTitle, type CatalogRow } from '../inventory/catalog';
 import { EMPTY_WHEEL_QUERY, listWheels, rowOfWheel } from '../inventory/wheels';
 import { partNumber } from '../inventory/partNumber';
-import { moveTitle, type MoveLine } from '../inventory/moves';
+import type { MoveLine } from '../inventory/moves';
 import { MoveProgress, MoveQueue, stageTitles, type MoveRequest, type MoveStage } from './MoveQueue';
 
 interface Header {
@@ -151,7 +152,7 @@ function NewMove({ queue, initial, open }: {
     {empty && <p>Документ пуст</p>}
     {!adding && rows.length > 0 && <MoveQueue rows={rows} total={rows.length} selected={selected} onToggle={choose} />}
     {items.map(({ row, quantity }) => <div className="row" key={row.id}>
-      <label className="field">{partNumber(row.number)} · {row.title}
+      <label className="field">{partNumber(row.number)} · {moveTitle(row.title, row.condition)}<OemWord number={row.oem} />
         <input type="number" step="0.001" min="0.001" value={quantity}
           onChange={e => setItems(items.map(i => i.row.id === row.id ? { row, quantity: e.target.value } : i))} />
       </label>
@@ -195,7 +196,7 @@ function Goods({ wheels, from, chosen, setItems }: {
         return <label key={row.id} className="row">
           <input type="checkbox" checked={picked} disabled={!picked && !!from && free <= 0}
             onChange={() => setItems(picked ? chosen.filter(i => i.row.id !== row.id) : [...chosen, { row, quantity: '1' }])} />
-          {partNumber(row.number)} · {moveTitle(row.title, row.condition)} {from && ' · ' + count(free)}
+          {partNumber(row.number)} · {moveTitle(row.title, row.condition)}<OemWord number={row.oem} /> {from && ' · ' + count(free)}
         </label>;
       })}
       <div className="row">
@@ -254,13 +255,13 @@ function Document({ id, close, onChanged }: { id: number; close: () => void; onC
     return [partNumber(row.number), moveTitle(row.title, row.condition),
       row.primaryOem ?? '', deals(row.partId), count(row.qty)];
   }
-  function table(rows: MoveLine[], detailed = false) {
+  function table(rows: MoveLine[], detailed = false, printing = false) {
     return <table className="report print-table"><thead><tr>
       {(detailed ? columns : ['Номер', 'Наименование', 'Кол-во', 'Сделка']).map(c => <th key={c}>{c}</th>)}
     </tr></thead>
     <tbody>{rows.map(row => <tr key={row.partId}>
-      {detailed ? values(row).map((text, i) => <td key={i}>{text}</td>) : <>
-        <td>{partNumber(row.number)}</td><td>{moveTitle(row.title, row.condition)} {row.primaryOem}</td>
+      {detailed ? values(row).map((text, i) => <td key={i}>{i === 2 ? <span className="oem-word">{text}</span> : text}</td>) : <>
+        <td>{partNumber(row.number)}</td><td>{moveTitle(row.title, row.condition)}<OemWord number={row.primaryOem} whole={printing} /></td>
         <td>{count(row.qty)}</td><td>{deals(row.partId)}</td>
       </>}
     </tr>)}</tbody></table>;
@@ -297,7 +298,7 @@ function Document({ id, close, onChanged }: { id: number; close: () => void; onC
           <p>Склад отправления — {header.fromWarehouse}</p>
           <p>Склад приёмки — {header.toWarehouse}</p>
           <p>{header.note}</p>
-          {table(lines)}
+          {table(lines, false, true)}
           <p>Отпустил _____________________</p><p>Принял _____________________</p>
         </article>
       </div>, document.body)}

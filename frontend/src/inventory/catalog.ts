@@ -992,6 +992,13 @@ export function titleWithCondition(title: string, code: string | null | undefine
   return word === null ? title : `${title} · ${word}`;
 }
 
+/** Складское название 0336 уже несёт «(б/у)». У контрактной та же
+ * пометка, поэтому её точное состояние обязательно оставляем. */
+export function moveTitle(title: string, condition?: string | null) {
+  return condition === 'USED' && /(?:^|\s)\(б\/у\)(?:$|\s)/iu.test(title)
+    ? title : titleWithCondition(title, condition);
+}
+
 /**
  * Порядок по умолчанию — номер позиции по убыванию, новые сверху.
  *

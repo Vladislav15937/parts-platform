@@ -64,10 +64,12 @@ public class StagedMoves {
         return jdbc.query("""
             SELECT r.id,r.from_warehouse_id,a.name,r.to_warehouse_id,b.name,r.qty,p.title,p.condition,
             """ + " " + PartNaming.primaryOemSql("p") + """
-            ,p.number,d.number,p.id
+            ,p.number,coalesce((e.payload->'dealNumbers'->>CAST(r.id AS text))::bigint,d.number),p.id
               FROM move_request r JOIN deal_item i ON i.id=r.deal_item_id JOIN deal d ON d.id=i.deal_id
               JOIN part p ON p.id=r.part_id JOIN warehouse a ON a.id=r.from_warehouse_id
               JOIN warehouse b ON b.id=r.to_warehouse_id
+              LEFT JOIN document_event e ON e.document_type='STOCK_DOCUMENT'
+                    AND e.document_id=r.document_id AND e.event_type='MOVE_REQUESTS'
              WHERE r.document_id IS NOT DISTINCT FROM CAST(? AS bigint)
                AND (r.document_id IS NOT NULL OR r.closed_at IS NULL)
              ORDER BY r.requested_at,r.id
@@ -151,7 +153,7 @@ public class StagedMoves {
         documents.save(doc);
         history.record(doc.getId(),StockDocumentHistory.Kind.CREATED);
         totals.keySet().forEach(p -> history.lineAdded(doc.getId(),p));
-        chosen.forEach(line -> requests.assign(line,doc.getId()));
+        requests.assign(chosen, doc.getId());
         return publish(doc);
     }
 

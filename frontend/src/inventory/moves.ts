@@ -1,4 +1,3 @@
-import { titleWithCondition } from './catalog';
 import { request } from '../api/client';
 
 /**
@@ -55,11 +54,4 @@ export function loadMoveJournal(): Promise<MoveDocument[]> {
 /** Состав документа — только по нажатию: список журнала от него не тяжелеет. */
 export function loadMoveLines(documentId: number): Promise<MoveLine[]> {
   return request<MoveLine[]>(`/api/stock/moves/${documentId}/lines`);
-}
-
-/** Складское название 0336 уже несёт «(б/у)». У контрактной та же
- * пометка, поэтому её точное состояние обязательно оставляем. */
-export function moveTitle(title: string, condition?: string | null) {
-  return condition === 'USED' && /(?:^|\s)\(б\/у\)(?:$|\s)/iu.test(title)
-    ? title : titleWithCondition(title, condition);
 }

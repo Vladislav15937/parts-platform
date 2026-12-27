@@ -77,7 +77,7 @@ public class DealMoves {
                 EventPayloads.write(Map.of("dealId", deal, "action", action))));
     }
 
-    public record Reservation(long request, long deal, long item, long part, BigDecimal qty) { }
+    public record Reservation(long request, long deal, long item, long part, BigDecimal qty, long dealNumber) { }
 
     // И выдача, и робот истечения запирают сделку до работы с резервом.
     // Держим тот же порядок, даже если в документе несколько сделок.
@@ -90,7 +90,7 @@ public class DealMoves {
                 + " JOIN move_request r ON r.deal_item_id=i.id WHERE " + where
                 + ") ORDER BY d.id FOR UPDATE", Long.class, key);
         var found = jdbc.query("""
-            SELECT r.id, i.deal_id, i.id, i.part_id, i.quantity
+            SELECT r.id, i.deal_id, i.id, i.part_id, i.quantity, d.number
               FROM move_request r JOIN deal_item i ON i.id=r.deal_item_id JOIN deal d ON d.id=i.deal_id
              WHERE r.closed_at IS NULL AND r.document_id IS NOT DISTINCT FROM CAST(? AS bigint)
                AND d.status='RESERVED' AND i.status=? AND i.warehouse_id=r.from_warehouse_id
@@ -98,7 +98,7 @@ public class DealMoves {
                AND r.from_warehouse_id=? AND r.to_warehouse_id=? AND
             """ + " " + where + " ORDER BY i.part_id, i.id FOR UPDATE OF r,i",
                 (rs,n) -> new Reservation(rs.getLong(1),rs.getLong(2),rs.getLong(3),
-                        rs.getLong(4),rs.getBigDecimal(5)),
+                        rs.getLong(4),rs.getBigDecimal(5),rs.getLong(6)),
                 document, receiving ? "IN_TRANSIT" : "RESERVED", from, to, key);
         int expected = document == null ? ids.size() : jdbc.queryForObject(
                 "SELECT count(*) FROM move_request WHERE document_id=? AND closed_at IS NULL",
@@ -115,9 +115,15 @@ public class DealMoves {
     }
 
     @Transactional
-    public void assign(Reservation line, long document) {
-        if (jdbc.update("UPDATE move_request SET document_id=? WHERE id=? AND document_id IS NULL AND closed_at IS NULL",
-                document, line.request()) != 1) throw new IllegalStateException("Заявка уже занята");
+    public void assign(List<Reservation> lines, long document) {
+        if (lines.isEmpty()) return;
+        Map<Long, Long> numbers = new java.util.LinkedHashMap<>();
+        for (var line : lines) {
+            if (jdbc.update("UPDATE move_request SET document_id=? WHERE id=? AND document_id IS NULL AND closed_at IS NULL",
+                    document, line.request()) != 1) throw new IllegalStateException("Заявка уже занята");
+            numbers.put(line.request(), line.dealNumber());
+        }
+        history.save(DocumentEvent.movement(document, numbers, CurrentUser.memberId()));
     }
 
     @Transactional

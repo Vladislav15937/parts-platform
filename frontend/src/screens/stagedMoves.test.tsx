@@ -164,7 +164,7 @@ it('реестр и «По товарам» показывают склад вы
 });
 
 it('складская пометка не повторяется в документе и не скрывает состояние контрактной детали', async () => {
-  const { moveTitle } = await import('../inventory/moves');
+  const { moveTitle } = await import('../inventory/catalog');
   expect(moveTitle('Руль (б/у) 7428', 'USED')).toBe('Руль (б/у) 7428');
   expect(moveTitle('Руль (б/у)', 'CONTRACT')).toContain('контрактная');
   expect(moveTitle('Руль', 'USED')).toBe('Руль · б/у');

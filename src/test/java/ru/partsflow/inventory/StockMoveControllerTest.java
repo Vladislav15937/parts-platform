@@ -537,6 +537,60 @@ class StockMoveControllerTest extends PostgresTestBase {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    @DisplayName("При разделении резерва сохраняются склад выдачи и исходный номер сделки в документе")
+    void splitAfterMove(boolean received) throws Exception {
+        var owner = login("vladelec");
+        long part = partWithStock("Руль для перемещения", 1);
+        long stays = partWithStock("Руль остаётся", 1);
+        String base = "/api/stock/transfers";
+        jdbc.update("UPDATE public.feature_flag SET mode='PILOT' WHERE feature_key='staged_moves'");
+        jdbc.update("INSERT INTO public.feature_flag_pilot(feature_key,tenant_id) VALUES ('staged_moves',141)");
+        try {
+            long deal = postId("/api/deals", owner, """
+                    {"pickupWarehouseId":%d,"items":[{"partId":%d,"warehouseId":%d,"quantity":1},
+                        {"partId":%d,"warehouseId":%d,"quantity":1}]}
+                    """.formatted(toWarehouse, part, fromWarehouse, stays, fromWarehouse));
+            mvc.perform(post("/api/deals/" + deal + "/moves").session(owner).with(csrf()))
+                    .andExpect(status().isOk());
+            long request = inTenant(() -> jdbc.queryForObject(
+                    "SELECT id FROM move_request WHERE part_id=? AND closed_at IS NULL", Long.class, part));
+            long item = inTenant(() -> jdbc.queryForObject(
+                    "SELECT deal_item_id FROM move_request WHERE id=?", Long.class, request));
+            long number = inTenant(() -> jdbc.queryForObject(
+                    "SELECT number FROM deal WHERE id=?", Long.class, deal));
+            String doc = base + "/" + postId(base, owner, """
+                    {"requestId":"%s","fromWarehouseId":%d,"toWarehouseId":%d,"requests":[%d],"items":[]}
+                    """.formatted(java.util.UUID.randomUUID(), fromWarehouse, toWarehouse, request));
+            if (received) {
+                for (String action : java.util.List.of("ready", "send", "receive")) {
+                    mvc.perform(post(doc + "/" + action).session(owner).with(csrf())).andExpect(status().isOk());
+                }
+            } else {
+                mvc.perform(post(doc + "/cancel").session(owner).with(csrf())).andExpect(status().isOk());
+            }
+            mvc.perform(post("/api/deals/" + deal + "/moves/cancel").session(owner).with(csrf()))
+                    .andExpect(status().isOk());
+            long next = postId("/api/deals/" + deal + "/transfer", owner,
+                    "{\"itemIds\":[" + item + "]}");
+            if (received) {
+                mvc.perform(get(doc).session(owner)).andExpect(jsonPath("$.requests[0].dealNumber").value(number));
+                mvc.perform(post("/api/deals/" + next + "/issue").session(owner).with(csrf()))
+                        .andExpect(status().isOk());
+            } else {
+                mvc.perform(post("/api/deals/" + next + "/issue").session(owner).with(csrf()))
+                        .andExpect(status().isConflict());
+                mvc.perform(get(doc).session(owner)).andExpect(jsonPath("$.requests[0].dealNumber").value(number));
+            }
+            mvc.perform(get("/api/deals/" + next).session(owner))
+                    .andExpect(jsonPath("$.warehouseId").value(toWarehouse));
+        } finally {
+            jdbc.update("DELETE FROM public.feature_flag_pilot WHERE feature_key='staged_moves' AND tenant_id=141");
+            jdbc.update("UPDATE public.feature_flag SET mode='DISABLED' WHERE feature_key='staged_moves'");
+        }
+    }
+
     private long postId(String path, MockHttpSession user, String body) throws Exception {
         var result = mvc.perform(post(path).session(user).with(csrf())
                 .contentType(MediaType.APPLICATION_JSON).content(body))

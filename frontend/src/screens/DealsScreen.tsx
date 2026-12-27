@@ -1,3 +1,4 @@
+import { OemWord } from '../inventory/OemWord';
 import { useEffect, useState } from 'react';
 import { useMovesEnabled } from '../features/availability';
 import { ApiError } from '../api/client';
@@ -9,7 +10,7 @@ import {
   reservationTerm,
 } from '../sales/sales';
 import { partNumber } from '../inventory/partNumber';
-import { moveTitle } from '../inventory/moves';
+import { moveTitle } from '../inventory/catalog';
 import { dealProductStatusName, customerName, dealStageStatus, dealStatusName } from '../sales/dealStatus';
 import type {
   DealBoard, DealBoardCard, DealBoardOption, DealFunnelKey, DealListRow, DealsPage,
@@ -403,7 +404,7 @@ function DealsList({ onOpenDeal, products }: { products: boolean; onOpenDeal: (d
                         <td><button type="button" className="button--ghost" onClick={() => onOpenDeal(deal.id)}>
                           №{deal.number}</button></td>
                         <td>{partNumber(item.number)}</td>
-                        <td>{moveTitle(item.title, item.condition)} {item.primaryOem}</td>
+                        <td>{moveTitle(item.title, item.condition)}<OemWord number={item.primaryOem} /></td>
                         <td>{deal.pickupName ?? '—'}</td>
                         <td>{dealProductStatusName(item.status)}</td>
                         <td>{dealStatusName(deal.status)}</td>

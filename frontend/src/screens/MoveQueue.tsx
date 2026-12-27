@@ -1,5 +1,5 @@
 import { PART_NUMBER_TITLE, partNumber } from '../inventory/partNumber';
-import { moveTitle } from '../inventory/moves';
+import { moveTitle } from '../inventory/catalog';
 import { OemWord } from '../inventory/OemWord';
 import { count, goods, shown } from '../ui/plural';
 

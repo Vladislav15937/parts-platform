@@ -1844,6 +1844,8 @@ public class SalesService {
         Deal source = lockedDeal(sourceId);
         if (pendingMove(sourceId)) throw new IllegalStateException("Сначала завершите перемещение");
         Deal target = new Deal(source.getCustomerId(), managerId);
+        // Разделение одного обещания не должно разрешать выдачу с другого склада.
+        target.setWarehouseId(source.getWarehouseId());
         target.setCreatedBy(managerId);
         dealRepository.saveAndFlush(target);
 
