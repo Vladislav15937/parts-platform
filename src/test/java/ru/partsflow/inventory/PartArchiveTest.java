@@ -24,6 +24,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import ru.partsflow.support.PostgresTestBase;
 import ru.partsflow.platform.security.Permission;
+import ru.partsflow.platform.tenant.TenantContext;
 
 import java.sql.Timestamp;
 import java.nio.charset.StandardCharsets;
@@ -31,9 +32,17 @@ import java.time.Instant;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.math.BigDecimal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -61,6 +70,9 @@ class PartArchiveTest extends PostgresTestBase {
 
     @Autowired
     private PartService parts;
+
+    @Autowired
+    private StockLedger ledger;
 
     @Autowired
     private PlatformTransactionManager transactionManager;
@@ -96,6 +108,116 @@ class PartArchiveTest extends PostgresTestBase {
                 + " VALUES (1, 'Фара', 1000, 'заметка', ?, ?) RETURNING id", Long.class, owner, BEFORE);
         jdbc.update("INSERT INTO " + TENANT + ".part_oem (part_id, raw_number, normalized) VALUES (?, ?, ?)",
                 partId, "ARCH4103", "ARCH4103");
+    }
+
+    @Test
+    void physicalStockAcrossWarehousesBlocksArchiveEvenWhenFullyReserved() throws Exception {
+        var session = login("vladelec4103");
+        long first = warehouse(session);
+        long branch = jdbc.queryForObject("SELECT branch_id FROM " + TENANT + ".warehouse WHERE id=?",
+                Long.class, first);
+        long other = postJson(session, "/api/organization/warehouses",
+                "{\"name\":\"Дальний склад архива\",\"branchId\":" + branch + "}", 201).path("id").asLong();
+        partId = receivedPart(session, other);
+        postJson(session, "/api/deals", dealBody(other, true).replace("\"quantity\":1", "\"quantity\":2"), 201);
+        assertThat(reserved()).isEqualByComparingTo("2");
+        var before = jdbc.queryForMap("SELECT * FROM " + TENANT + ".part WHERE id=?", partId);
+        var stock = jdbc.queryForList("SELECT * FROM " + TENANT + ".part_stock WHERE part_id=? ORDER BY warehouse_id", partId);
+        var changes = jdbc.queryForList("SELECT * FROM " + TENANT + ".part_change WHERE part_id=?", partId);
+        long movements = jdbc.queryForObject("SELECT count(*) FROM " + TENANT + ".stock_movement WHERE part_id=?", Long.class, partId);
+        long journal = jdbc.queryForObject("SELECT count(*) FROM " + TENANT + ".audit_log", Long.class);
+
+        mvc.perform(put("/api/parts/" + partId + "/archive").with(csrf()).session(session)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"archived\":true}"))
+                .andExpect(status().isConflict())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.message")
+                        .value("На складах есть остатки товара. Продайте или спишите его, чтобы переместить в архив."));
+
+        assertThat(jdbc.queryForMap("SELECT * FROM " + TENANT + ".part WHERE id=?", partId)).isEqualTo(before);
+        assertThat(jdbc.queryForList("SELECT * FROM " + TENANT + ".part_stock WHERE part_id=? ORDER BY warehouse_id", partId)).isEqualTo(stock);
+        assertThat(jdbc.queryForList("SELECT * FROM " + TENANT + ".part_change WHERE part_id=?", partId)).isEqualTo(changes);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM " + TENANT + ".stock_movement WHERE part_id=?", Long.class, partId)).isEqualTo(movements);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM " + TENANT + ".audit_log", Long.class)).isEqualTo(journal);
+    }
+
+    @Test
+    void archiveWaitsForEarlierReceiptAndRejectsItsCommittedPhysicalStock() throws Exception {
+        long warehouse = warehouse(login("vladelec4103"));
+        var receiptWritten = new CountDownLatch(1);
+        var archiveStarted = new CountDownLatch(1);
+        var releaseReceipt = new CountDownLatch(1);
+        var receiptPid = new AtomicInteger();
+        var archivePid = new AtomicInteger();
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> receipt = workers.submit(() -> inTx(() -> {
+                receiptPid.set(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                ledger.record(StockMovement.intake(partId, BigDecimal.ONE, warehouse, null));
+                receiptWritten.countDown();
+                awaitLatch(releaseReceipt);
+                return null;
+            }));
+            awaitLatch(receiptWritten);
+            Future<?> archive = workers.submit(() -> inTx(() -> {
+                archivePid.set(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                archiveStarted.countDown();
+                parts.archive(partId, true, false, owner);
+                return null;
+            }));
+            awaitLatch(archiveStarted);
+            awaitDatabaseBlock(archivePid.get(), receiptPid.get(), archive);
+            releaseReceipt.countDown();
+            receipt.get(15, TimeUnit.SECONDS);
+            assertThatThrownBy(() -> archive.get(15, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(IllegalStateException.class)
+                    .hasStackTraceContaining("На складах есть остатки товара");
+            assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?",
+                    Boolean.class, partId)).isFalse();
+            assertThat(jdbc.queryForObject("SELECT qty_on_hand FROM " + TENANT + ".part WHERE id=?",
+                    BigDecimal.class, partId)).isEqualByComparingTo("1");
+        } finally {
+            finishWorkers(workers, releaseReceipt);
+        }
+    }
+
+    @Test
+    void laterReceiptWaitsForArchiveCommitAndKeepsItsExistingWorkflow() throws Exception {
+        long warehouse = warehouse(login("vladelec4103"));
+        var archiveWritten = new CountDownLatch(1);
+        var receiptStarted = new CountDownLatch(1);
+        var releaseArchive = new CountDownLatch(1);
+        var archivePid = new AtomicInteger();
+        var receiptPid = new AtomicInteger();
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> archive = workers.submit(() -> inTx(() -> {
+                archivePid.set(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                parts.archive(partId, true, false, owner);
+                archiveWritten.countDown();
+                awaitLatch(releaseArchive);
+                return null;
+            }));
+            awaitLatch(archiveWritten);
+            Future<?> receipt = workers.submit(() -> inTx(() -> {
+                receiptPid.set(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                receiptStarted.countDown();
+                ledger.record(StockMovement.intake(partId, BigDecimal.ONE, warehouse, null));
+                return null;
+            }));
+            awaitLatch(receiptStarted);
+            awaitDatabaseBlock(receiptPid.get(), archivePid.get(), receipt);
+            releaseArchive.countDown();
+            archive.get(15, TimeUnit.SECONDS);
+            receipt.get(15, TimeUnit.SECONDS);
+            // P1 запретил переход при остатке, а не последующий приход.
+            // Существующий контракт Ledger не подменяется правилом Bazon.
+            assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?",
+                    Boolean.class, partId)).isTrue();
+            assertThat(jdbc.queryForObject("SELECT qty_on_hand FROM " + TENANT + ".part WHERE id=?",
+                    BigDecimal.class, partId)).isEqualByComparingTo("1");
+        } finally {
+            finishWorkers(workers, releaseArchive);
+        }
     }
 
     @Test
@@ -139,10 +261,8 @@ class PartArchiveTest extends PostgresTestBase {
     void staleBasketCannotMakeANewReserveButExistingDealKeepsItsWorkflow() throws Exception {
         var session = login("vladelec4103");
         long warehouse = warehouse(session);
-        partId = receivedPart(session, warehouse);
-        long oldDeal = postJson(session, "/api/deals", dealBody(warehouse, true), 201).path("id").asLong();
+        long oldDeal = archiveEmptyThenReceive(session, warehouse, true);
         assertThat(reserved()).isEqualByComparingTo("1");
-        archive(session, "{\"archived\":true}", 204);
 
         mvc.perform(post("/api/deals").with(csrf()).session(session)
                         .contentType(MediaType.APPLICATION_JSON).content(dealBody(warehouse, true)))
@@ -175,10 +295,13 @@ class PartArchiveTest extends PostgresTestBase {
         requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         var committedArchive = new AtomicBoolean(false);
         reserveCheckpoint.arm(partId, () -> {
-            // Вторая настоящая транзакция коммитит архив после проверки
-            // корзины, но до UPDATE. Ручной harness затем всегда вызывает super.
+            // Достижимое окно: товар выбыл целиком, архивирован при нуле,
+            // затем принят снова. Приход в уже архивную позицию — прежний
+            // контракт, по отказу P1 Bazon менять его не разрешено.
             requiresNew.execute(tx -> {
+                ledger.record(StockMovement.writeOff(partId, new BigDecimal("2"), warehouse));
                 parts.archive(partId, true, false, owner);
+                ledger.record(StockMovement.intake(partId, new BigDecimal("2"), warehouse, null));
                 return null;
             });
             committedArchive.set(true);
@@ -190,6 +313,8 @@ class PartArchiveTest extends PostgresTestBase {
         assertThat(committedArchive).isTrue();
         assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?",
                 Boolean.class, partId)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT qty_on_hand FROM " + TENANT + ".part WHERE id=?",
+                BigDecimal.class, partId)).isEqualByComparingTo("2");
         status().isConflict().match(reply);
         org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.message")
                 .value(org.hamcrest.Matchers.containsString("архив")).match(reply);
@@ -200,8 +325,7 @@ class PartArchiveTest extends PostgresTestBase {
     void marketplaceOrderIsRecordedWithoutANewReserveForArchivedPart() throws Exception {
         var session = login("vladelec4103");
         long warehouse = warehouse(session);
-        partId = receivedPart(session, warehouse);
-        archive(session, "{\"archived\":true}", 204);
+        archiveEmptyThenReceive(session, warehouse, false);
         String body = "{\"marketplace\":\"DROM\",\"orderNo\":\"archive-" + partId
                 + "\",\"items\":[{\"partId\":" + partId + ",\"warehouseId\":" + warehouse + ",\"quantity\":1}]}";
         JsonNode accepted = postJson(session, "/api/deals/orders", body, 201);
@@ -253,6 +377,33 @@ class PartArchiveTest extends PostgresTestBase {
                 "{\"name\":\"Архив4103\",\"branchId\":" + branch + "}", 201).path("id").asLong();
     }
 
+    /**
+     * Защитная positive-archive фикстура без обхода HTTP архива: ноль →
+     * архив → последующий приход. Это сохранённый контракт нашей приёмки,
+     * а не утверждение о ещё не исследованной политике Bazon.
+     */
+    private long archiveEmptyThenReceive(MockHttpSession session, long warehouse,
+                                         boolean oldPromise) throws Exception {
+        long supply = postJson(session, "/api/intake/supplies",
+                "{\"kind\":\"CONTAINER\",\"number\":\"later-archive-" + partId + "\"}", 201).path("id").asLong();
+        jdbc.update("UPDATE " + TENANT + ".part SET expected_origin=true, supply_id=?, quantity=2 WHERE id=?",
+                supply, partId);
+        long oldDeal = oldPromise
+                ? postJson(session, "/api/deals", dealBody(warehouse, true), 201).path("id").asLong() : 0;
+        archive(session, "{\"archived\":true}", 204);
+        postJson(session, "/api/intake/receipts", "{\"warehouseId\":" + warehouse
+                + ",\"supplyId\":" + supply + ",\"requestId\":\"later-archive-" + partId
+                + "\",\"items\":[{\"partId\":" + partId
+                + ",\"rawName\":\"Фара после архива\",\"quantity\":2,\"price\":1000,\"condition\":\"USED\"}]}", 201);
+        jdbc.update("INSERT INTO " + TENANT + ".part_oem (part_id, raw_number, normalized, is_primary)"
+                + " VALUES (?, 'ARCH-SALE4103', 'ARCHSALE4103', true)", partId);
+        assertThat(jdbc.queryForObject("SELECT is_archived FROM " + TENANT + ".part WHERE id=?",
+                Boolean.class, partId)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT qty_on_hand FROM " + TENANT + ".part WHERE id=?",
+                BigDecimal.class, partId)).isEqualByComparingTo("2");
+        return oldDeal;
+    }
+
     private long receivedPart(MockHttpSession session, long warehouse) throws Exception {
         long found = postJson(session, "/api/intake/receipts", "{\"warehouseId\":" + warehouse
                 + ",\"requestId\":\"archive-stock-" + partId
@@ -279,6 +430,48 @@ class PartArchiveTest extends PostgresTestBase {
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().is(expected)).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         return JSON.readTree(response);
+    }
+
+    private <T> T inTx(Supplier<T> action) {
+        TenantContext.set(TENANT);
+        try {
+            return new TransactionTemplate(transactionManager).execute(tx -> action.get());
+        } finally {
+            TenantContext.clear();
+        }
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            if (!latch.await(15, TimeUnit.SECONDS)) throw new AssertionError("Транзакция не дошла до контрольной точки");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Ожидание транзакции прервано", interrupted);
+        }
+    }
+
+    /** Ждём именно PostgreSQL lock wait, не предполагаем порядок по миллисекундам. */
+    private void awaitDatabaseBlock(int waitingPid, int holdingPid, Future<?> waiting) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        do {
+            if (Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT ?::integer = ANY(pg_blocking_pids(?::integer))", Boolean.class, holdingPid, waitingPid))) return;
+            if (waiting.isDone()) {
+                waiting.get();
+                throw new AssertionError("Операция завершилась, не дождавшись незавершённого изменения той же позиции");
+            }
+            Thread.yield();
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("Операция не встала в очередь блокировки той же позиции");
+    }
+
+    private static void finishWorkers(ExecutorService workers, CountDownLatch release) throws InterruptedException {
+        release.countDown();
+        workers.shutdown();
+        if (!workers.awaitTermination(15, TimeUnit.SECONDS)) {
+            workers.shutdownNow();
+            throw new AssertionError("Тестовые транзакции не завершились");
+        }
     }
 
     @TestConfiguration(proxyBeanMethods = false)

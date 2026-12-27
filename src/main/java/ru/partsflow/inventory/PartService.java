@@ -371,6 +371,18 @@ public class PartService {
         Part part = partRepository.findByIdForUpdate(partId)
                 .orElseThrow(() -> NotFound.PART.error(partId));
         if (part.isArchived() == archived) return;
+        // Запираем карточку до чтения раскладки. StockLedger после изменения
+        // part_stock обновляет эту же part и не сможет закоммитить приход
+        // между проверкой и архивом. Если приход взял замок первым, дождёмся
+        // его commit и прочитаем уже новый остаток (READ COMMITTED).
+        // Строки part_stock здесь не запираем: Ledger берёт их раньше part,
+        // и обратная очередь замков дала бы взаимную блокировку.
+        if (archived && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM part_stock WHERE part_id = ? AND qty > 0)
+                """, Boolean.class, partId))) {
+            throw new IllegalStateException("На складах есть остатки товара. "
+                    + "Продайте или спишите его, чтобы переместить в архив.");
+        }
         part.archive(archived);
         part.touchedBy(authorId);
         partChanges.changed(partId);
