@@ -248,6 +248,17 @@ public class Part {
     @Column(name = "is_published", nullable = false)
     private boolean published = true;
 
+    @Column(name = "is_archived", nullable = false)
+    private boolean archived;
+
+    public boolean isArchived() {
+        return archived;
+    }
+
+    public void archive(boolean archived) {
+        this.archived = archived;
+    }
+
     /**
      * «Двигатель важен» для применимости (задача 0363, как у Bazon). Умолчание
      * «не важен», как у колонки: список видов деталей, где «важен» ставится сам,

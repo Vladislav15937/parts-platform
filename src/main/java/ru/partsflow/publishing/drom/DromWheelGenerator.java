@@ -78,7 +78,7 @@ public class DromWheelGenerator {
                    WHERE status = 'PROCESSED'
                    GROUP BY part_id
               ) photos ON photos.part_id = p.id
-             WHERE p.is_published
+             WHERE p.is_published AND NOT p.is_archived
                AND p.product_line = 'WHEEL'
                AND p.status IN ('IN_STOCK', 'SOLD')
                -- Можно купить — тем же условием, что прайс запчастей и счётчик

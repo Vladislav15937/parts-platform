@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLockedScroll } from '../ui/useLockedScroll';
-import { ApiError } from '../api/client';
+import { request, ApiError } from '../api/client';
 import {
   addApplicability,
   loadApplicability,
@@ -53,8 +53,9 @@ import { useMounted } from '../ui/useMounted';
 /** Дата без времени: в карточке время правки — шум. */
 
 export function PartCard({ row, warehouses, rights, extraFields, applicability = true,
-                          quality = true, onClose, onChanged, onDonorParts }: {
+                          quality = true, archived = false, onClose, onChanged, onDonorParts }: {
   row: CatalogRow;
+  archived?: boolean;
   warehouses: Warehouse[];
   /** Права вошедшего (задача 0044): недоступное погашено и названо. */
   rights: Rights;
@@ -104,6 +105,9 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
 
   // Перевозит кладовщик наравне с владельцем: деталь у него в руках,
   // и решение «переставить на другой склад» — это работа, а не расход.
+  // Архивная карточка открыта для просмотра: право сотрудника от этого
+  // не меняется, поэтому нельзя объяснять погашенное действие отказом права.
+  const can = (permission: Parameters<Rights['has']>[0]) => !archived && rights.has(permission);
   const [moving, setMoving] = useState(false);
   const [moveFrom, setMoveFrom] = useState<number | null>(null);
   const [moveTo, setMoveTo] = useState<number | null>(null);
@@ -128,6 +132,23 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
   // и себестоимость — продавец, торгующийся с покупателем, не должен уметь
   // подвинуть себе нижнюю границу.
   const [editing, setEditing] = useState(false);
+  const [archiveError, setArchiveError] = useState('');
+  const [archiving, setArchiving] = useState(false);
+  async function changeArchive() {
+    if (archived && !window.confirm('Вернуть товар из архива?')) return;
+    setArchiving(true);
+    setArchiveError('');
+    try {
+      await request<void>(`/api/parts/${row.id}/archive`, {
+        method: 'PUT', body: { archived: !archived, confirmed: archived },
+      });
+      if (mounted.current) onChanged();
+    } catch (cause) {
+      if (mounted.current) setArchiveError(cause instanceof ApiError ? cause.message : 'Не удалось изменить архив');
+    } finally {
+      if (mounted.current) setArchiving(false);
+    }
+  }
   /**
    * Оценка, какой её видит карточка сейчас. Своя копия нужна ровно затем,
    * чтобы плашка показала выбранное, не закрывая окно: остальные действия
@@ -471,7 +492,7 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
                 {fitState !== null && typeof fitState.engineMatters === 'boolean' && (
                   <p>
                     <strong>{fitState.engineMatters ? 'Двигатель важен' : 'Двигатель не важен'}</strong>{' '}
-                    {rights.has('part.edit') && (
+                    {can('part.edit') && (
                       <button type="button" className="mark__link"
                               disabled={fitBusy} onClick={() => void toggleEngine(!fitState.engineMatters)}>
                         {fitState.engineMatters ? 'сделать «не важен»' : 'сделать «важен»'}
@@ -499,12 +520,12 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
                         <button
                           type="button"
                           className="mark__link"
-                          disabled={fitBusy} onClick={() => void drop(fit.id)}
+                          disabled={archived || fitBusy} onClick={() => void drop(fit.id)}
                         >
                           убрать
                         </button>
                         <FitSelection partId={row.id} fit={fit} engineMatters={fitState?.engineMatters ?? false}
-                                      editable={rights.has('part.edit') && !fitBusy} onSaved={setFits} onBusyChange={setFitBusy} />
+                                      editable={can('part.edit') && !fitBusy} onSaved={setFits} onBusyChange={setFitBusy} />
                       </li>
                     ))}
                   </ul>
@@ -527,7 +548,7 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
                     то, что там написано, а деталь подходит и к другим
                     машинам — знает об этом человек. */}
                 {fitError && <p role="alert" className="note note--error">{fitError}</p>}
-                {vehicles !== null && rights.has('part.edit') && (
+                {vehicles !== null && can('part.edit') && (
                   <div className="card-view__add">
                     <label className="field">
                       Марка
@@ -617,7 +638,7 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
               warehouses={warehouses}
               stock={row.stock}
               reserved={row.reserved}
-              canPlace={rights.has('part.cell')}
+              canPlace={can('part.cell')}
               onChanged={onChanged}
             />
             {/* Адрес из пяти частей в «Секцию» — вводом или сканом этикетки
@@ -625,7 +646,7 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
             <PartShelfBlock
               partId={row.id}
               section={row.section}
-              canPlace={rights.has('part.cell')}
+              canPlace={can('part.cell')}
               onChanged={onChanged}
             />
 
@@ -640,7 +661,13 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
               <span> ₽</span>
             </div>
 
-            {!editing && (rights.has('part.edit') ? (
+            <button type="button" className="button--ghost" disabled={!rights.owner || archiving}
+              onClick={() => void changeArchive()}>
+              {archived ? 'Вернуть из архива' : 'В архив'}
+            </button>
+            {!rights.owner && <p className="note">Архивом распоряжается владелец разборки</p>}
+            {archiveError && <p className="note note--error">{archiveError}</p>}
+            {!archived && !editing && (can('part.edit') ? (
               <button
                 type="button"
                 className="button--ghost"
@@ -668,10 +695,10 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
             {/* Перевозит и кладовщик: деталь у него в руках, а перестановка
                 между складами — работа, а не расход. Списывает только тот,
                 кто отвечает за деньги. */}
-            {!editing && !rights.has('stock.move') && (
+            {!archived && !editing && !can('stock.move') && (
               <LockedAction permission="stock.move" label="Перевезти" />
             )}
-            {!editing && rights.has('stock.move') && (
+            {!editing && can('stock.move') && (
               moving ? (
                 <div className="card-view__writeoff">
                   <label className="field">
@@ -758,10 +785,10 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
               )
             )}
 
-            {!editing && !rights.has('stock.write_off') && (
+            {!archived && !editing && !can('stock.write_off') && (
               <LockedAction permission="stock.write_off" label="Списать" />
             )}
-            {!editing && rights.has('stock.write_off') && (
+            {!editing && can('stock.write_off') && (
               writingOff ? (
                 <div className="card-view__writeoff">
                   <label className="field">
@@ -833,7 +860,7 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
                 (`TABS` в `tabs.ts`) — второе разошлось бы с первым. Ключ
                 по позиции: открыв следующую карточку, человек обязан увидеть
                 её наклейку, а не оставшуюся от предыдущей. */}
-            {!editing && rights.has('part.cell') && (
+            {!editing && can('part.cell') && (
               <PartLabelPrint
                 key={row.id}
                 number={row.number}
@@ -887,7 +914,7 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
               <PartQualityBlock
                 partId={row.id}
                 grade={grade}
-                canGrade={rights.has('part.edit')}
+                canGrade={can('part.edit')}
                 onGraded={(next) => { setGrade(next); setRegraded(true); }}
               />
             )}
@@ -960,10 +987,10 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
             {/* Досъёмка: снимок делают телефоном при приёмке, но деталь,
                 приехавшую переносом без картинок, доснять было негде вовсе —
                 а на разборке продаёт фотография. */}
-            {!rights.has('photos.manage') && (
+            {!archived && !can('photos.manage') && (
               <LockedAction permission="photos.manage" label="Добавить снимок" />
             )}
-            {rights.has('photos.manage') && (
+            {can('photos.manage') && (
               <div className="card-view__upload">
                 {main !== undefined && (
                   <div className="filter-row">

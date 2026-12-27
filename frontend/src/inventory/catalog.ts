@@ -555,6 +555,7 @@ export function loadVehicleOptions(): Promise<VehicleOption[]> {
 }
 
 export interface CatalogQuery {
+  archived?: boolean;
   /** Номер товара последней строки предыдущей страницы — курсор соседней. */
   after?: string | undefined;
   q: string;
@@ -597,6 +598,7 @@ function paramsOf(query: CatalogQuery): URLSearchParams {
     sort: query.sort,
     desc: String(query.desc),
   });
+  if (query.archived) params.set('archived', 'true');
   if (query.q.trim() !== '') {
     params.set('q', query.q.trim());
   }

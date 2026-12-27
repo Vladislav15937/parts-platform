@@ -364,6 +364,31 @@ public class PartService {
     }
 
     @Transactional
+    public void archive(Long partId, boolean archived, boolean confirmed, Long authorId) {
+        if (!archived && !confirmed) {
+            throw new IllegalArgumentException("Подтвердите возврат товара из архива");
+        }
+        Part part = partRepository.findByIdForUpdate(partId)
+                .orElseThrow(() -> NotFound.PART.error(partId));
+        if (part.isArchived() == archived) return;
+        // Запираем карточку до чтения раскладки. StockLedger после изменения
+        // part_stock обновляет эту же part и не сможет закоммитить приход
+        // между проверкой и архивом. Если приход взял замок первым, дождёмся
+        // его commit и прочитаем уже новый остаток (READ COMMITTED).
+        // Строки part_stock здесь не запираем: Ledger берёт их раньше part,
+        // и обратная очередь замков дала бы взаимную блокировку.
+        if (archived && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM part_stock WHERE part_id = ? AND qty > 0)
+                """, Boolean.class, partId))) {
+            throw new IllegalStateException("На складах есть остатки товара. "
+                    + "Продайте или спишите его, чтобы переместить в архив.");
+        }
+        part.archive(archived);
+        part.touchedBy(authorId);
+        partChanges.changed(partId);
+    }
+
+    @Transactional
     public Edited update(Long partId, PartUpdate request, Long authorId) {
         // Под блокировкой строки (задача 0307): две правки одной карточки идут
         // по очереди, и вторая сверяет увиденное уже с записанным первой.
@@ -1519,7 +1544,7 @@ public class PartService {
                                    GREATEST(pn.pending - COALESCE(pre.before, 0), 0)) END AS qty_reserved,
                    false AS expected, sup.expected_on, p.condition
               FROM part p
-              JOIN part_stock s ON s.part_id = p.id AND s.qty > 0
+              JOIN part_stock s ON s.part_id = p.id AND s.qty > 0 AND NOT p.is_archived
               LEFT JOIN (SELECT part_id, sum(quantity) AS pending FROM deal_item
                           WHERE status = 'PREORDER' GROUP BY part_id) pn ON pn.part_id = p.id
               LEFT JOIN (SELECT x.part_id, x.warehouse_id,
@@ -1551,7 +1576,7 @@ public class PartService {
 
     /** Для счёта и списков значений столбцы выдачи не нужны, склады и ячейки — тем более. */
     private static final String STOCK_FROM =
-            "FROM part p JOIN part_stock s ON s.part_id = p.id AND s.qty > 0\n";
+            "FROM part p JOIN part_stock s ON s.part_id = p.id AND s.qty > 0 AND NOT p.is_archived\n";
 
     private static final String EXPECTED_FROM = """
             FROM part p
@@ -1566,7 +1591,7 @@ public class PartService {
      * дубль при ручной правке схемы нельзя).
      */
     static final String EXPECTED_WHERE =
-            " p.expected_origin AND p.status = 'DRAFT'"
+            " p.expected_origin AND p.status = 'DRAFT' AND NOT p.is_archived"
             + " AND NOT EXISTS (SELECT 1 FROM part_stock x WHERE x.part_id = p.id AND x.qty > 0)";
 
     /**
