@@ -92,6 +92,10 @@ describe('копий словаря нет', () => {
    * бы следующую копию молча). Причина обязательна.
    */
   const NOT_DEAL_STATUSES: Record<string, { codes: string[]; why: string }> = {
+    'frontend/src/screens/MoveQueue.tsx': {
+      codes: ['READY', 'IN_TRANSIT', 'CANCELLED'],
+      why: 'этапы перемещения склада, задача 0370. «Ждет отправки» и «Перемещается» относятся к документу',
+    },
     'frontend/src/intake/incomes.ts': {
       codes: ['DRAFT', 'CANCELLED'],
       why: 'статус документа поступления (stock_document: DRAFT/DONE/CANCELLED, задача 0360),'

@@ -190,7 +190,13 @@ public class SalesService {
     public Deal createReserved(Long customerId, Long managerId, Instant reservedUntil,
                                Long dealSourceId, List<ItemRequest> items,
                                List<ServiceRequest> services) {
+        return createReserved(customerId, managerId, reservedUntil, dealSourceId, items, services, null);
+    }
 
+    @Transactional
+    public Deal createReserved(Long customerId, Long managerId, Instant reservedUntil,
+                               Long dealSourceId, List<ItemRequest> items,
+                               List<ServiceRequest> services, Long pickupWarehouse) {
         if (customerId == null) {
             customerId = customers.retail().id();
         }
@@ -199,6 +205,11 @@ public class SalesService {
 
         Deal deal = new Deal(customerId, managerId);
         deal.setCreatedBy(managerId);
+        if (pickupWarehouse != null) {
+            features.requireMoves();
+            activePickup(pickupWarehouse);
+            deal.setWarehouseId(pickupWarehouse);
+        }
         // Откуда пришла продажа. Заполняется при каждой сделке, а не только
         // у заказа с площадки: отчёт по каналам, в котором половина выручки
         // без источника, не отвечает ни на один вопрос.
@@ -1009,6 +1020,12 @@ public class SalesService {
      */
     @Transactional(readOnly = true)
     public DealsPage listDeals(List<DealStatus> statuses, String query, Long managerId, int limit) {
+        return listDeals(statuses, query, managerId, limit, false);
+    }
+
+    @Transactional
+    public DealsPage listDeals(List<DealStatus> statuses, String query, Long managerId, int limit, boolean products) {
+        if (products) features.requireMoves();
         StringBuilder where = new StringBuilder(" WHERE 1=1");
         List<Object> args = new ArrayList<>();
         if (!statuses.isEmpty()) {
@@ -1079,7 +1096,8 @@ public class SalesService {
                         + " d.manager_id, " + MemberSignature.sql("m") + " AS manager_name,"
                         + PREORDER_EXISTS + " AS preorder,"
                 + " (" + PREORDER_ONLY + ") AS preorder_only,"
-                        + " d.preorder_shift_from, d.preorder_shift_to"
+                        + " d.preorder_shift_from, d.preorder_shift_to,"
+                        + " (SELECT w.name FROM warehouse w WHERE w.id=d.warehouse_id) AS pickup_name"
                         + joins + where
                         + " ORDER BY d.id DESC LIMIT ?",
                 (rs, i) -> new DealListRow(
@@ -1094,10 +1112,20 @@ public class SalesService {
                         rs.getBoolean("preorder"), rs.getBoolean("preorder_only"),
                         dateOf(rs.getDate("preorder_shift_from")),
                         dateOf(rs.getDate("preorder_shift_to")),
-                        List.of()),
+                        rs.getString("pickup_name"), List.of()),
                 rowArgs.toArray());
 
-        return new DealsPage(withFoundBy(rows, query), total);
+        // Вкладка сохраняет отбор и предел по сделкам. Состав читается одной
+        // выборкой, включая товары, у которых сменился склад при приёмке.
+        List<DealProduct> goods = !products || rows.isEmpty() ? List.of() : jdbc.query(
+                "SELECT i.deal_id, i.status, p.number, p.title, p.condition, "
+                + ru.partsflow.inventory.PartNaming.primaryOemSql("p")
+                + " FROM deal_item i JOIN part p ON p.id=i.part_id"
+                + " WHERE i.deal_id=ANY(?) ORDER BY i.deal_id DESC,i.id",
+                (rs,n) -> new DealProduct(rs.getLong(1), rs.getString(2), rs.getLong(3),
+                        rs.getString(4), rs.getString(5), rs.getString(6)),
+                (Object) rows.stream().map(DealListRow::id).toArray(Long[]::new));
+        return new DealsPage(withFoundBy(rows, query), total, goods);
     }
 
     /**
@@ -1175,11 +1203,11 @@ public class SalesService {
                               Long managerId, String managerName,
                               boolean preorder, boolean preorderOnly,
                               java.time.LocalDate shiftFrom,
-                              java.time.LocalDate shiftTo, List<String> foundBy) {
+                              java.time.LocalDate shiftTo, String pickupName, List<String> foundBy) {
         DealListRow withFoundBy(List<String> found) {
             return new DealListRow(id, number, createdAt, customerId, customerName,
                     totalAmount, paidAmount, status, reservedUntil, managerId, managerName,
-                    preorder, preorderOnly, shiftFrom, shiftTo, found);
+                    preorder, preorderOnly, shiftFrom, shiftTo, pickupName, found);
         }
     }
 
@@ -1191,7 +1219,11 @@ public class SalesService {
      * @param total сколько нашлось по отбору — список обрезан пределом,
      *              и подвал обязан назвать, сколько показано из скольких
      */
-    public record DealsPage(List<DealListRow> items, long total) {
+    public record DealsPage(List<DealListRow> items, long total, List<DealProduct> products) {
+    }
+
+    public record DealProduct(long dealId, String status, long number, String title,
+                              String condition, String primaryOem) {
     }
 
     /**
@@ -2318,16 +2350,21 @@ public class SalesService {
     public Deal pickup(Long id, Long warehouse, Long author) {
         features.requireMoves();
         Deal deal = lockedDeal(id);
+        if (deal.getStatus() != DealStatus.RESERVED) throw new IllegalStateException("Нет резерва для перемещения");
         if (warehouse.equals(deal.getWarehouseId())) return detachable(deal);
         if (pendingMove(id)) throw new IllegalStateException("Сначала отмените перемещение");
-        String name = jdbc.queryForList("SELECT name FROM warehouse WHERE id=? AND is_active FOR SHARE",
-                String.class, warehouse).stream().findFirst()
-                .orElseThrow(() -> NotFound.WAREHOUSE.error(warehouse));
+        String name = activePickup(warehouse);
         deal.setWarehouseId(warehouse);
         log(deal, "PICKUP", "Склад выдачи — " + name, author);
         Deal saved = detachable(dealRepository.saveAndFlush(deal));
         eventPublisher.publish(DomainEvent.of("deal", id, "deal.pickup.v1", payloadOf(saved)));
         return saved;
+    }
+
+    private String activePickup(Long warehouse) {
+        return jdbc.queryForList("SELECT name FROM warehouse WHERE id=? AND is_active FOR SHARE",
+                String.class, warehouse).stream().findFirst()
+                .orElseThrow(() -> NotFound.WAREHOUSE.error(warehouse));
     }
 
     private Deal requireDeal(Long dealId) {

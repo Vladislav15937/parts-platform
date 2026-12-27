@@ -146,7 +146,7 @@ public class SalesController {
                         .map(i -> new SalesService.ItemRequest(
                                 i.partId(), i.quantity(), i.price(), i.warehouseId()))
                         .toList(),
-                servicesOf(request.services()));
+                servicesOf(request.services()), request.pickupWarehouseId());
 
         return ResponseEntity.status(HttpStatus.CREATED).body(view(deal));
     }
@@ -284,9 +284,10 @@ public class SalesController {
             @RequestParam(value = "status", required = false) List<String> status,
             @RequestParam(value = "q", required = false) String q,
             @RequestParam(value = "mine", defaultValue = "false") boolean mine,
+            @RequestParam(value = "products", defaultValue = "false") boolean products,
             @RequestParam(value = "size", defaultValue = "50") int size) {
         return sales.listDeals(parseStatuses(status), q,
-                mine ? CurrentUser.memberId() : null, size);
+                mine ? CurrentUser.memberId() : null, size, products);
     }
 
     private static List<DealStatus> parseStatuses(List<String> statuses) {
@@ -362,13 +363,6 @@ public class SalesController {
         return views(sales.expiredReservations());
     }
 
-    /**
-     * Продление срока резерва.
-     *
-     * <p>Продлевает продавец, а не только владелец: это его разговор
-     * с клиентом — «подержите до пятницы» говорят тому, кто взял трубку,
-     * и отправлять его за владельцем значит не продлить вовсе.
-     */
     @PostMapping("/{id}/pickup")
     @PreAuthorize(SELLS)
     public DealView pickup(@PathVariable Long id, @Valid @RequestBody Pickup request) {
@@ -377,6 +371,13 @@ public class SalesController {
 
     public record Pickup(@NotNull Long warehouseId) { }
 
+    /**
+     * Продление срока резерва.
+     *
+     * <p>Продлевает продавец, а не только владелец: это его разговор
+     * с клиентом — «подержите до пятницы» говорят тому, кто взял трубку,
+     * и отправлять его за владельцем значит не продлить вовсе.
+     */
     @PostMapping("/{id}/reservation")
     @PreAuthorize(SELLS)
     public DealView extendReservation(@PathVariable Long id,
@@ -783,7 +784,7 @@ public class SalesController {
      *                   пока поле было обязательным, продавец выдумывал имя,
      *                   чтобы кнопка ожила
      */
-    public record CreateRequest(Long customerId,
+    public record CreateRequest(Long customerId, Long pickupWarehouseId,
                                 /* Откуда пришла продажа: строка справочника источников. */
                                 Long dealSourceId,
                                 /* Пусто — резерв на трое суток. */
@@ -869,8 +870,8 @@ public class SalesController {
      * @param warehouseId   склад выдачи сделки. Экран возврата подставляет
      *                      его складом возврата: угаданный первым попавшимся
      *                      ставит деталь на чужую полку, а искать её будут
-     *                      по прежнему адресу. Пусто — колонку никто
-     *                      не заполняет, и откуда ушёл товар, знают позиции
+     *                      по прежнему адресу. Если склад не выбран,
+     *                      источник известен по позициям сделки
      * @param customerName  имя контрагента. Пусто — клиента нет вовсе (заказ
      *                      с площадки: покупателя она не называет). У обычной
      *                      продажи здесь либо имя покупателя, либо «Частное

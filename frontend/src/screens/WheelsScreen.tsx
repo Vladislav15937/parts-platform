@@ -1,3 +1,4 @@
+import { StockCount } from '../inventory/StockCount';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { goods } from '../ui/plural';
 import { ApiError } from '../api/client';
@@ -497,8 +498,8 @@ export function WheelsScreen({ canIntake, rights }: { canIntake: boolean; rights
                       {/* Прочерк, а не ноль: «на этом складе её нет»
                           и «есть ноль штук» читаются одинаково, но первое
                           понятнее. */}
-                      {row.wheel.stock[String(warehouse.id)] ?? '—'}
-                      {row.wheel.inTransit?.[warehouse.id] && <div>В пути {row.wheel.inTransit[warehouse.id]?.toLocaleString('ru-RU')}</div>}
+                      <StockCount stock={row.wheel.stock} reserved={row.wheel.reserved}
+                        inTransit={row.wheel.inTransit} warehouseId={warehouse.id} />
                     </td>
                   ))}
                 </tr>

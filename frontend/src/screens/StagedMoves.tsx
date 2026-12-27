@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useEffect, useState } from 'react';
 import { ApiError, request } from '../api/client';
 import { useMounted } from '../ui/useMounted';
@@ -206,11 +207,20 @@ function Goods({ wheels, from, chosen, setItems }: {
   </>;
 }
 
+// Кавычки защищают разделитель, но табличный редактор может выполнить
+// формулу даже в кавычках. Убираем управляющие символы и защищаем начало.
+export function csvCell(value: string) {
+  const clean = value.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f]/g, ' ');
+  const safe = /^[=+@\-＝＋＠－]/u.test(clean.trimStart()) ? "'" + clean : clean;
+  return '"' + safe.replaceAll('"', '""') + '"';
+}
+
 function Document({ id, close, onChanged }: { id: number; close: () => void; onChanged: () => void }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [wheels, setWheels] = useState(false);
   const mounted = useMounted();
   useEffect(() => {
     let current = true;
@@ -238,26 +248,30 @@ function Document({ id, close, onChanged }: { id: number; close: () => void; onC
   const lines = detail?.lines ?? [];
   const deals = (partId: number) => detail?.requests.filter(r => r.partId === partId)
     .map(r => count(r.dealNumber)).join(', ') || '—';
-  function table(rows: MoveLine[]) {
-    return <div className="table-scroll">
-      <table className="report"><thead><tr>
-        <th>Номер</th><th>Наименование</th><th>{expanded ? 'Кол-во в документе' : 'Кол-во'}</th><th>Сделка</th>
-      </tr></thead>
-      <tbody>{rows.map(row => <tr key={row.partId}>
+  const selected = lines.filter(r => Boolean(r.wheel) === wheels);
+  const columns = ['Номер', 'Наименование', 'Номер производителя', 'Сделка', 'Кол-во в документе'];
+  function values(row: MoveLine) {
+    return [partNumber(row.number), titleWithCondition(row.title, row.condition),
+      row.primaryOem ?? '', deals(row.partId), count(row.qty)];
+  }
+  function table(rows: MoveLine[], detailed = false) {
+    return <table className="report print-table"><thead><tr>
+      {(detailed ? columns : ['Номер', 'Наименование', 'Кол-во', 'Сделка']).map(c => <th key={c}>{c}</th>)}
+    </tr></thead>
+    <tbody>{rows.map(row => <tr key={row.partId}>
+      {detailed ? values(row).map((text, i) => <td key={i}>{text}</td>) : <>
         <td>{partNumber(row.number)}</td><td>{titleWithCondition(row.title, row.condition)} {row.primaryOem}</td>
         <td>{count(row.qty)}</td><td>{deals(row.partId)}</td>
-      </tr>)}</tbody></table>
-    </div>;
+      </>}
+    </tr>)}</tbody></table>;
   }
   function download() {
-    const cell = (text: string) => '"' + text.replace(/^[\s]*[=@+\-]/, value => "'" + value).replaceAll('"','""') + '"';
-    const rows = lines.map(r => [String(r.number), titleWithCondition(r.title, r.condition), count(r.qty), deals(r.partId)]);
-    const text = [['Номер','Наименование','Кол-во в документе','Сделка'], ...rows]
-      .map(row => row.map(cell).join(';')).join('\r\n');
+    const text = [columns, ...selected.map(values)]
+      .map(row => row.map(csvCell).join(';')).join('\r\n');
     const url = URL.createObjectURL(new Blob(['\uFEFF', text], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = `Перемещение-${header?.number}.csv`;
+    link.download = `Перемещение-${header?.number}-${wheels ? 'колёса' : 'запчасти'}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   }
@@ -266,7 +280,28 @@ function Document({ id, close, onChanged }: { id: number; close: () => void; onC
     {error && <p className="note note--error">{error}</p>}
     {!detail && !error && <p>Загружаем…</p>}
     {detail && header && <>
-      <div className="print-sheet">
+      {createPortal(<div className="move-invoice print-sheet">
+        <style>{`
+          @media screen { .move-invoice { display: none } }
+          @media print {
+            @page { size: A4 portrait; margin: 12mm }
+            body > :not(.move-invoice) { display:none !important }
+            .move-invoice table { min-width: 0; width:100%; overflow-wrap:anywhere; white-space: normal }
+            .move-invoice td { white-space: normal }
+            .move-invoice tr { break-inside: avoid }
+          }
+        `}</style>
+        <article className="print-doc">
+          <h1>Накладная на перемещение №{header.number}</h1>
+          <p>{new Date(header.createdAt).toLocaleString('ru-RU')} · {stageTitles[header.stage]}{header.deleted && ' (Удалён)'}</p>
+          <p>Склад отправления — {header.fromWarehouse}</p>
+          <p>Склад приёмки — {header.toWarehouse}</p>
+          <p>{header.note}</p>
+          {table(lines)}
+          <p>Отпустил _____________________</p><p>Принял _____________________</p>
+        </article>
+      </div>, document.body)}
+      <div>
         <h3>Перемещение №{header.number} · {new Date(header.createdAt).toLocaleString('ru-RU')}</h3>
         <MoveProgress stage={header.stage} />
         {header.deleted && <p className="moves__deleted">Выполнен (Удалён)</p>}
@@ -274,9 +309,12 @@ function Document({ id, close, onChanged }: { id: number; close: () => void; onC
         <p>{header.fromWarehouse} → {header.toWarehouse} · {detail.history.at(-1)?.author ?? header.author ?? '—'}</p>
         <p>{header.note}</p>
         {expanded ? <>
-          <h4>Автозапчасти</h4>{table(lines.filter(l => !l.wheel))}
-          <h4>Шины и диски</h4>{table(lines.filter(l => l.wheel))}
-        </> : table(lines)}
+          <div className="row">
+            <button type="button" aria-pressed={!wheels} onClick={() => setWheels(false)}>Автозапчасти</button>
+            <button type="button" aria-pressed={wheels} onClick={() => setWheels(true)}>Шины и диски</button>
+          </div>
+          {selected.length ? <div className="table-scroll">{table(selected, true)}</div> : <p>Ничего не найдено</p>}
+        </> : <div className="table-scroll">{table(lines)}</div>}
       </div>
       <div className="row">
         {stage === 'COLLECTING' && <button type="button" disabled={busy}
@@ -289,7 +327,7 @@ function Document({ id, close, onChanged }: { id: number; close: () => void; onC
           onClick={() => void advance(`/api/stock/transfers/${id}/cancel`)}>Отменить перемещение</button>}
         <button type="button" onClick={() => window.print()}>Печать накладной</button>
         <button type="button" onClick={() => setExpanded(!expanded)}>Товары подробно</button>
-        {expanded && <button type="button" onClick={download}>Скачать таблицу</button>}
+        {expanded && <button type="button" disabled={!selected.length} onClick={download}>Скачать таблицу</button>}
       </div>
       <h3>История документа</h3>
       {!detail.history.length && <p>Нет истории</p>}

@@ -108,6 +108,13 @@ public class DealMoves {
     }
 
     @Transactional
+    public boolean hasClosed(long document) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM move_request WHERE document_id=? AND closed_at IS NOT NULL)",
+                Boolean.class, document));
+    }
+
+    @Transactional
     public void assign(Reservation line, long document) {
         if (jdbc.update("UPDATE move_request SET document_id=? WHERE id=? AND document_id IS NULL AND closed_at IS NULL",
                 document, line.request()) != 1) throw new IllegalStateException("Заявка уже занята");
@@ -117,8 +124,18 @@ public class DealMoves {
     public void transition(List<Reservation> lines, long document, long destination, String stage) {
         for (var line : lines) {
             if ("CANCELLED".equals(stage)) {
-                if (jdbc.update("UPDATE move_request SET document_id=NULL WHERE id=? AND document_id=? AND closed_at IS NULL",
-                        line.request(),document) != 1) throw new IllegalStateException("Заявка уже закрыта");
+                // История отменённого документа должна сохранить номер сделки.
+                // Возвращаем в очередь открытый экземпляр с прежним временем и автором.
+                if (jdbc.update("""
+                        WITH previous AS (
+                            UPDATE move_request SET closed_at=now()
+                             WHERE id=? AND document_id=? AND closed_at IS NULL RETURNING *
+                        )
+                        INSERT INTO move_request(deal_item_id,part_id,from_warehouse_id,to_warehouse_id,
+                                                 qty,requested_by,requested_at)
+                        SELECT deal_item_id,part_id,from_warehouse_id,to_warehouse_id,qty,requested_by,requested_at
+                          FROM previous
+                        """, line.request(),document) != 1) throw new IllegalStateException("Заявка уже закрыта");
             } else {
                 boolean arrive = "DONE".equals(stage);
                 String old = arrive ? "IN_TRANSIT" : "RESERVED";

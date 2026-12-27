@@ -378,6 +378,11 @@ public class PartService {
         // Строки part_stock здесь не запираем: Ledger берёт их раньше part,
         // и обратная очередь замков дала бы взаимную блокировку.
         if (archived && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM part_stock WHERE part_id = ? AND qty_in_transit > 0)
+                """, Boolean.class, partId))) {
+            throw new IllegalStateException("Товар в пути. Дождитесь приёмки перед переносом в архив.");
+        }
+        if (archived && Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM part_stock WHERE part_id = ? AND qty > 0)
                 """, Boolean.class, partId))) {
             throw new IllegalStateException("На складах есть остатки товара. "

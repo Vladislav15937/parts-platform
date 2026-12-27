@@ -171,14 +171,7 @@ public class StockMovement {
         return movement;
     }
 
-    /**
-     * Перемещение между складами.
-     *
-     * <p>Здесь {@code qtyDelta} — перемещаемое количество, положительное:
-     * знак не несёт смысла, потому что для одного склада это расход, а для
-     * другого приход. Триггер смотрит не на знак, а на пару складов, и общий
-     * остаток по детали в итоге не меняется.
-     */
+    /** Отправка расходует остаток, приёмка возвращает его на складе назначения. */
     static StockMovement shipment(Long part, Long warehouse, BigDecimal qty, Long document, boolean receipt) {
         StockMovement m = new StockMovement(part, receipt ? MovementType.MOVE_IN : MovementType.MOVE_OUT,
                 receipt ? qty : qty.negate());

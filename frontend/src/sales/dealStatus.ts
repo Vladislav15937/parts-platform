@@ -95,6 +95,11 @@ export function dealStatusNameLower(status: string): string {
   return dealStatusName(status).toLowerCase();
 }
 
+/** Подлежащее в списке по товарам — «товар», в карточке — «позиция». */
+export function dealProductStatusName(status: string): string {
+  return status === 'RESERVED' ? 'Зарезервирован' : dealItemStatusName(status);
+}
+
 /** Состояние позиции сделки словом. */
 export function dealItemStatusName(status: string): string {
   return DEAL_ITEM_STATUS_NAMES[status] ?? status.toLowerCase();

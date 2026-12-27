@@ -81,3 +81,77 @@ function setNative(input: HTMLInputElement, value: string): void {
   setter.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
+
+it('настройка склада сохраняется отдельно для сотрудника на устройстве', async () => {
+  fixture(true);
+  const seller = (memberId: number) => <FeatureAvailability><SellerScreen canSell
+    rights={rightsAs('SELLER')} company="shop" memberId={memberId} /></FeatureAvailability>;
+  const first = render(seller(7));
+  const field = 'Склад выдачи по умолчанию';
+  const selector = await screen.findByLabelText(field);
+  await waitFor(() => expect(selector.hasAttribute('disabled')).toBe(false));
+  fireEvent.change(selector, { target: { value: '3' } });
+  first.unmount();
+  const next = render(seller(8));
+  expect((await screen.findByLabelText(field) as HTMLSelectElement).value).toBe('');
+  next.unmount();
+  render(seller(7));
+  await waitFor(() => expect((screen.getByLabelText(field) as HTMLSelectElement).value).toBe('3'));
+});
+
+it('выгрузка сохраняет кавычки и разделитель и не выполняет формулы', async () => {
+  const { csvCell } = await import('./StagedMoves');
+  expect(csvCell('Фара; "правая"')).toBe('"Фара; ""правая"""');
+  for (const prefix of ['=', '+', '-', '@', '\t=', '\r\n@', '\u200b＠', '  +']) {
+    const result = csvCell(prefix + '1');
+    expect(result.startsWith('"\'')).toBe(true);
+    expect(result).not.toMatch(/[\r\n\t]/);
+  }
+});
+
+it('вкладки подробностей разделяют запчасти и колёса, накладная содержит обе группы', async () => {
+  const { StagedMoves } = await import('./StagedMoves');
+  const header = { id: 4, number: 18, stage: 'DONE', createdAt: new Date().toISOString(),
+    fromWarehouse: 'Основной', toWarehouse: 'Дальний' };
+  const lines = [
+    { partId: 31, number: 347, title: 'Дверь задняя', primaryOem: 'A47', qty: 1 },
+    { partId: 42, number: 400, title: 'Шина зимняя', wheel: true, qty: 2 },
+  ];
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ header, lines, requests: [], history: [] })));
+  const print = vi.spyOn(window, 'print').mockImplementation(() => {});
+  try {
+    const { container } = render(<StagedMoves opened={4} open={() => {}} onChanged={() => {}} />);
+    fireEvent.click(await screen.findByText('Товары подробно'));
+    expect(container.textContent).toContain('Кол-во в документе');
+    expect(container.textContent).toContain('A47');
+    expect(container.textContent).not.toContain('Шина зимняя');
+    fireEvent.click(screen.getByText('Шины и диски'));
+    expect(container.textContent).not.toContain('Дверь задняя');
+    expect(container.textContent).toContain('Шина зимняя');
+    fireEvent.click(screen.getByText('Печать накладной'));
+    expect(print).toHaveBeenCalledOnce();
+    const sheet = document.querySelector('body > .move-invoice');
+    expect(sheet?.textContent).toContain('Накладная на перемещение №18');
+    expect(sheet?.textContent).toContain('Дверь задняя');
+    expect(sheet?.textContent).toContain('Шина зимняя');
+    expect(sheet?.textContent).not.toContain('История документа');
+    expect(sheet?.querySelector('button')).toBeNull();
+  } finally { print.mockRestore(); }
+});
+
+it('реестр и «По товарам» показывают склад выдачи, статусы сделки и товара различимы', async () => {
+  const { DealsScreen } = await import('./DealsScreen');
+  const row = { id: 30, number: 155, createdAt: new Date().toISOString(), status: 'RESERVED',
+    totalAmount: '100', paidAmount: '0', foundBy: [], pickupName: 'Дальний', reservedUntil: null };
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === '/api/features' ? Response.json({ stagedMoves: true }) :
+      Response.json({ items: [row], total: 1, products: String(input).includes('products=true')
+        ? [{ dealId: 30, number: 340, title: 'Дверь', status: 'RESERVED' }] : [] })));
+  render(<FeatureAvailability><DealsScreen onOpenDeal={() => {}} /></FeatureAvailability>);
+  expect(await screen.findByText('Дальний')).toBeTruthy();
+  fireEvent.click(await screen.findByText('По товарам'));
+  expect(await screen.findByText('Зарезервирован')).toBeTruthy();
+  expect(screen.getByText('Дальний')).toBeTruthy();
+  expect(screen.getByText('Статус сделки')).toBeTruthy();
+  expect(screen.getByText('Статус товара')).toBeTruthy();
+});

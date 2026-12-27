@@ -137,6 +137,13 @@ export function SellerScreen({
   // Склады берутся целиком, а не из найденного: продавец спрашивает
   // «а на Ткацкой есть?» и тогда, когда там ничего не нашлось.
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const movesEnabled = useMovesEnabled();
+  const pickupKey = `pickup:${company}:${memberId}`;
+  const [pickup, setPickup] = useState(() => {
+    try { return localStorage.getItem(pickupKey) ?? ''; } catch { return ''; }
+  });
+  const [localOnly, setLocalOnly] = useState(false);
+  const preferred = movesEnabled ? warehouses.find(w => String(w.id) === pickup) : undefined;
   const [localLines, setLocalLines] = useState<BasketLine[]>([]);
   const lines = basketLines ?? localLines;
   const setLines = onBasketChange ?? setLocalLines;
@@ -274,6 +281,21 @@ export function SellerScreen({
           была смена слова на кнопке строки. */}
       <div className="seller-head">
         <h2>Продажа</h2>
+        {movesEnabled && canSell && <details>
+          <summary>Настройка рабочего места</summary>
+          <label className="field">Склад выдачи по умолчанию
+            <select value={preferred?.id ?? ''} disabled={!warehouses.length} onChange={event => {
+              const value = event.target.value;
+              setPickup(value);
+              try { localStorage.setItem(pickupKey, value); setLocalOnly(false); }
+              catch { setLocalOnly(true); }
+            }}>
+              <option value="">- Не выбран -</option>
+              {warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+            </select>
+          </label>
+          <p>Для новых сделок на этом устройстве{localOnly && ' до закрытия страницы'}</p>
+        </details>}
         <BasketBadge
           lines={lines}
           services={services}
@@ -693,7 +715,7 @@ export function SellerScreen({
           sourceId === '' ? null : Number(sourceId),
           // Срок уезжает только у предзаказа: у обычной продажи его берёт
           // настройка компании на сервере, как и раньше.
-          preorderLines.length > 0 && termDay !== '' ? endOfDay(termDay) : null);
+          preorderLines.length > 0 && termDay !== '' ? endOfDay(termDay) : null, preferred?.id);
         if (!mounted.current) return;
         setDeal(created);
       }
@@ -1576,7 +1598,7 @@ function DealCard({
         Сделка {deal.number === null ? '—' : `№${deal.number}`} · {dealStatusNameLower(state)}
       </h3>
 
-      {moves && open && <DealPickup key={deal.id} deal={deal} canSell={canSell}
+      {moves && deal.status === 'RESERVED' && <DealPickup key={deal.id} deal={deal} canSell={canSell}
         onChanged={onChanged} />}
 
       {/* Срок резерва — сразу под номером, как у ориентира. Без него карточка

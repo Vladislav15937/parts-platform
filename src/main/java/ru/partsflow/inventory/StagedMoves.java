@@ -134,6 +134,7 @@ public class StagedMoves {
                 throw new IllegalStateException("На складе отправления недостаточно свободного товара");
         }
         for (var line : chosen) totals.merge(line.part(),line.qty(),BigDecimal::add);
+        if (totals.isEmpty()) throw new IllegalArgumentException("Документ пуст");
         if (!stock.archivedAmong(totals.keySet()).isEmpty()) throw new IllegalStateException("Товар в архиве");
         totals.forEach((part,qty) -> {
             if (qty.precision()-qty.scale()>9) throw new IllegalArgumentException("Слишком большое количество");
@@ -158,6 +159,15 @@ public class StagedMoves {
         boolean receiving = target.equals("DONE");
         var chosen = requests.lock(List.of(),id,doc.getWarehouseId(),doc.getToWarehouseId(),receiving);
         if (target.equals("IN_TRANSIT") || receiving) {
+            if (!receiving && requests.hasClosed(id)) {
+                throw new IllegalStateException("Резерв снят, отмените перемещение и создайте новое");
+            }
+            // Встречные маршруты должны брать обе клетки в одном порядке.
+            jdbc.queryForList("""
+                SELECT part_id FROM part_stock WHERE warehouse_id IN (?,?)
+                   AND part_id IN (SELECT part_id FROM stock_document_line WHERE document_id=?)
+                 ORDER BY part_id, warehouse_id FOR UPDATE
+                """, Long.class, doc.getWarehouseId(), doc.getToWarehouseId(), id);
             if (!receiving) {
                 for (var line : chosen) stock.release(line.part(),doc.getWarehouseId(),line.qty());
             }

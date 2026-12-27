@@ -115,8 +115,7 @@ export function PartCellBlock({ partId, warehouses, stock, reserved, inTransit, 
       {warehouses.map((warehouse) => (
         <div key={warehouse.id}>
           <span>{warehouse.name}{addressOf(cells, warehouse.id)}</span>
-          {inTransit?.[warehouse.id] && <span>В пути {inTransit[warehouse.id]?.toLocaleString('ru-RU')}</span>}
-          <b><StockCount stock={stock} reserved={reserved} warehouseId={warehouse.id} /></b>
+          <b><StockCount stock={stock} reserved={reserved} inTransit={inTransit} warehouseId={warehouse.id} /></b>
         </div>
       ))}
 

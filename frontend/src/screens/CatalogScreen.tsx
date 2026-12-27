@@ -959,8 +959,7 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
                       {/* Прочерк, а не ноль: «на этом складе её нет»
                           и «есть ноль штук» читаются одинаково, но первое
                           понятнее. */}
-                      <StockCount stock={row.stock} reserved={row.reserved} warehouseId={warehouse.id} />
-                      {row.inTransit?.[warehouse.id] && <div>В пути {row.inTransit[warehouse.id]?.toLocaleString('ru-RU')}</div>}
+                      <StockCount stock={row.stock} reserved={row.reserved} inTransit={row.inTransit} warehouseId={warehouse.id} />
                       {selling && (() => {
                         const stockRow: StockRow = {
                           partId: row.id, number: row.number, publicCode: row.code,
