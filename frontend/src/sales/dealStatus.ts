@@ -49,6 +49,7 @@ export const DEAL_ITEM_STATUS_NAMES: Record<string, string> = {
   // Предзаказ (задача 0170): деталь ещё не пришла, склад под неё ничего не
   // откладывал. Слово — «ожидается»: так владелец назвал это на экране.
   PREORDER: 'ожидается поставка',
+  IN_TRANSIT: 'в пути',
   RESERVED: 'отложена',
   ISSUED: 'выдана',
   RETURNED: 'возвращена',
@@ -92,6 +93,17 @@ export function dealStatusName(status: string): string {
  */
 export function dealStatusNameLower(status: string): string {
   return dealStatusName(status).toLowerCase();
+}
+
+/** Подлежащее в списке по товарам — «товар», в карточке — «позиция». */
+export function dealProductStatusName(status: string): string {
+  switch (status) {
+    case 'RESERVED': return 'Зарезервирован';
+    case 'ISSUED': return 'Выдан';
+    case 'RETURNED': return 'Возвращён';
+    case 'CANCELLED': return 'Снят';
+    default: return dealItemStatusName(status);
+  }
 }
 
 /** Состояние позиции сделки словом. */

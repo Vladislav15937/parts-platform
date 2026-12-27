@@ -1,4 +1,6 @@
+import { OemWord } from '../inventory/OemWord';
 import { useEffect, useState } from 'react';
+import { useMovesEnabled } from '../features/availability';
 import { ApiError } from '../api/client';
 import {
   DEAL_FUNNEL,
@@ -7,7 +9,9 @@ import {
   shiftNote,
   reservationTerm,
 } from '../sales/sales';
-import { customerName, dealStageStatus, dealStatusName } from '../sales/dealStatus';
+import { partNumber } from '../inventory/partNumber';
+import { moveTitle } from '../inventory/catalog';
+import { dealProductStatusName, customerName, dealStageStatus, dealStatusName } from '../sales/dealStatus';
 import type {
   DealBoard, DealBoardCard, DealBoardOption, DealFunnelKey, DealListRow, DealsPage,
 } from '../sales/sales';
@@ -40,7 +44,8 @@ export function DealsScreen({ onOpenDeal }: { onOpenDeal: (dealId: number) => vo
   // сделки. Открывается раздел на нём же: доска отвечает на «что делать
   // сегодня», список — на «найди мне вот эту сделку», и второе продавец
   // делает чаще.
-  const [view, setView] = useState<'list' | 'board'>('list');
+  const moves = useMovesEnabled();
+  const [view, setView] = useState<'list' | 'board' | 'products'>('list');
 
   return (
     <section className="screen screen--wide">
@@ -61,11 +66,17 @@ export function DealsScreen({ onOpenDeal }: { onOpenDeal: (dealId: number) => vo
           >
             По статусам
           </button>
+          {moves && <button type="button" className={view === 'products' ? 'tab tab--active' : 'tab'}
+            onClick={() => setView('products')}>По товарам</button>}
         </nav>
       </div>
 
-      {view === 'list'
-        ? <DealsList onOpenDeal={onOpenDeal} />
+      {moves && view === 'board' && <p className="note">
+        В «Готов к выдаче» попадают и оплаченные сделки. Если товар на другом складе,
+        выдать его можно только после приёмки на складе выдачи.
+      </p>}
+      {view !== 'board'
+        ? <DealsList key={String(moves && view === 'products')} products={moves && view === 'products'} onOpenDeal={onOpenDeal} />
         : <DealsBoard onOpenDeal={onOpenDeal} />}
     </section>
   );
@@ -286,8 +297,9 @@ function BoardCard({
  * <p>Вместо курсора — растущий предел, как у реестра возвратов: список читают
  * с конца и вглубь не листают.
  */
-function DealsList({ onOpenDeal }: { onOpenDeal: (dealId: number) => void }) {
+function DealsList({ onOpenDeal, products }: { products: boolean; onOpenDeal: (dealId: number) => void }) {
   const mounted = useMounted();
+  const moves = useMovesEnabled();
   // Отложенные первыми: это то, что требует действия.
   const [funnel, setFunnel] = useState<DealFunnelKey>('RESERVED');
   const [mine, setMine] = useState(false);
@@ -303,7 +315,7 @@ function DealsList({ onOpenDeal }: { onOpenDeal: (dealId: number) => void }) {
     let ignore = false;
     setPage(null);
     setError(null);
-    listDeals(funnel, query, mine, size)
+    listDeals(funnel, query, mine, size, products)
       .then((found) => {
         if (!ignore && mounted.current) {
           setPage(found);
@@ -315,8 +327,9 @@ function DealsList({ onOpenDeal }: { onOpenDeal: (dealId: number) => void }) {
         }
       });
     return () => { ignore = true; };
-  }, [funnel, query, mine, size, mounted]);
+  }, [funnel, query, mine, size, mounted, products]);
 
+  const byId = new Map(page?.items.map(r => [r.id, r]));
   const searching = query.trim() !== '';
 
   return (
@@ -383,6 +396,27 @@ function DealsList({ onOpenDeal }: { onOpenDeal: (dealId: number) => void }) {
               <p className="note">
                 {searching ? 'Ничего не найдено' : 'Сделок в этом состоянии нет'}
               </p>
+            ) : products ? (
+              <div className="table-scroll">
+                {!page.products?.length ? <p>Нет товаров в показанных сделках</p> :
+                  <table className="report">
+                    <thead><tr><th>Номер сделки</th><th>Номер товара</th><th>Наименование</th>
+                      <th>Склад выдачи</th><th>Статус товара</th><th>Статус сделки</th></tr></thead>
+                    <tbody>{page.products.map((item, index) => {
+                      const deal = byId.get(item.dealId);
+                      return deal && <tr key={index}>
+                        <td><button type="button" className="button--ghost" onClick={() => onOpenDeal(deal.id)}>
+                          №{deal.number}</button></td>
+                        <td>{partNumber(item.number)}</td>
+                        <td>{moveTitle(item.title, item.condition)}<OemWord number={item.primaryOem} /></td>
+                        <td>{deal.pickupName ?? '—'}</td>
+                        <td>{dealProductStatusName(item.status)}</td>
+                        <td>{dealStatusName(deal.status)}</td>
+                      </tr>;
+                    })}</tbody>
+                  </table>}
+                <p>{shown(page.items.length, page.total, 'сделка', 'сделки', 'сделок')}</p>
+              </div>
             ) : (
               /* Шесть колонок в телефон не помещаются, а без этой обёртки
                  вбок уезжает вся страница вместе с рельсом — записанная
@@ -393,6 +427,7 @@ function DealsList({ onOpenDeal }: { onOpenDeal: (dealId: number) => void }) {
                     <tr>
                       <th>Номер/дата</th>
                       <th>Клиент</th>
+                      {moves && <th>Склад выдачи</th>}
                       <th className="num">Сумма</th>
                       <th className="num">Оплачено</th>
                       <th>Состояние</th>
@@ -409,13 +444,13 @@ function DealsList({ onOpenDeal }: { onOpenDeal: (dealId: number) => void }) {
                         обрезан пределом, и счётчик, считающий строки экрана,
                         врал бы ровно на то, чего не видно. */}
                     <tr>
-                      <td colSpan={6}>
+                      <td colSpan={moves ? 7 : 6}>
                         Сделок: {count(page.total)}
                       </td>
                     </tr>
                     {page.items.length < page.total && (
                       <tr>
-                        <td colSpan={6} className="muted">
+                        <td colSpan={moves ? 7 : 6} className="muted">
                           Показаны первые{' '}
                           {shown(page.items.length, page.total, 'сделка', 'сделки', 'сделок')}
                         </td>
@@ -452,6 +487,7 @@ function Row({
   // не понять. Просроченный красным и словами, а не вчерашним числом:
   // у живого клиента просрочена больше половины отложенных сделок, и это
   // очередь на обзвон, а не срок.
+  const moves = useMovesEnabled();
   const term = reservationTerm(row);
   return (
     <tr className="row--clickable" onClick={() => onOpenDeal(row.id)}>
@@ -474,6 +510,7 @@ function Row({
           задача 0062). Своё «Без клиента» здесь читалось как потерянные
           данные, хотя это обычная розничная продажа. */}
       <td>{customerName(row.customerName)}</td>
+      {moves && <td>{row.pickupName ?? '—'}</td>}
       <td className="num">{money(row.totalAmount)}</td>
       <td className="num">{money(row.paidAmount)}</td>
       <td>

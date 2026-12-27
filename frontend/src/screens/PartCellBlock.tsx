@@ -27,10 +27,11 @@ import { listCells, type Cell } from '../organization/warehouses';
  * из нескольких задач подряд, и блок, который можно тронуть целиком, дешевле
  * блока, размазанного по чужому файлу.
  */
-export function PartCellBlock({ partId, warehouses, stock, reserved, canPlace, onChanged }: {
+export function PartCellBlock({ partId, warehouses, stock, reserved, inTransit, canPlace, onChanged }: {
   partId: number;
   warehouses: Warehouse[];
   /** Остаток по складам из строки витрины: ключ — идентификатор склада. */
+  inTransit?: Record<string, number> | undefined;
   stock: Record<string, number>;
   /** Отложенное по складам из той же строки (задача 0367); без него склад показан целым числом. */
   reserved?: Record<string, number> | undefined;
@@ -114,7 +115,7 @@ export function PartCellBlock({ partId, warehouses, stock, reserved, canPlace, o
       {warehouses.map((warehouse) => (
         <div key={warehouse.id}>
           <span>{warehouse.name}{addressOf(cells, warehouse.id)}</span>
-          <b><StockCount stock={stock} reserved={reserved} warehouseId={warehouse.id} /></b>
+          <b><StockCount stock={stock} reserved={reserved} inTransit={inTransit} warehouseId={warehouse.id} /></b>
         </div>
       ))}
 

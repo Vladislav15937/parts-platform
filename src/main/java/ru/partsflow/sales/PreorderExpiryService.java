@@ -79,7 +79,7 @@ public class PreorderExpiryService {
                    AND EXISTS (SELECT 1 FROM deal_item i
                                 WHERE i.deal_id = d.id
                                   AND (i.status = 'PREORDER'
-                                       OR (i.status = 'RESERVED' AND i.from_preorder)))
+                                       OR (i.status IN ('RESERVED','IN_TRANSIT') AND i.from_preorder)))
                  ORDER BY d.reserved_until
                  LIMIT ?""", Long.class, Timestamp.from(now), BATCH));
         int removed = 0;

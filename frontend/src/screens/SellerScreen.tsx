@@ -1,10 +1,11 @@
-import { useReturnsEnabled } from '../features/availability';
+import { DealPickup, needsMove } from './DealPickup';
+import { useReturnsEnabled, useMovesEnabled, useMovesAvailability } from '../features/availability';
 import { SIDE_FR_FILTER, SIDE_LR_FILTER } from '../inventory/catalog';
 import { partNumber } from '../inventory/partNumber';
 import type { Rights } from '../access/rights';
 import { LockedAction } from '../ui/LockedAction';
 import { useEffect, useRef, useState } from 'react';
-import { ApiError } from '../api/client';
+import { ApiError, request } from '../api/client';
 import { count, plural } from '../ui/plural';
 import { listWarehouses } from '../organization/warehouses';
 import type { Warehouse } from '../organization/warehouses';
@@ -136,6 +137,53 @@ export function SellerScreen({
   // Склады берутся целиком, а не из найденного: продавец спрашивает
   // «а на Ткацкой есть?» и тогда, когда там ничего не нашлось.
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const movesEnabled = useMovesAvailability();
+  const [pickupReload, setPickupReload] = useState(0);
+  const [warehousePending, setWarehousePending] = useState(true);
+  const [warehouseError, setWarehouseError] = useState('');
+  useEffect(() => {
+    let active = true;
+    setWarehousePending(true);
+    setWarehouseError('');
+    listWarehouses()
+      .then(rows => { if (active) setWarehouses(rows); })
+      .catch(() => {
+        if (active) { setWarehouses([]); setWarehouseError('Не удалось загрузить список складов'); }
+      })
+      .finally(() => { if (active) setWarehousePending(false); });
+    return () => { active = false; };
+  }, [company, memberId, pickupReload]);
+  const [pickup, setPickup] = useState('');
+  const [pickupPending, setPickupPending] = useState(true);
+  const [pickupError, setPickupError] = useState('');
+  useEffect(() => {
+    if (!movesEnabled || !canSell) {
+      setPickupPending(true);
+      return;
+    }
+    let active = true;
+    setPickup('');
+    setPickupPending(true);
+    setPickupError('');
+    request<{ value?: { warehouseId?: number } | null }>('/api/me/settings/deal-pickup')
+      .then(result => { if (active) setPickup(String(result.value?.warehouseId ?? '')); })
+      .catch(() => { if (active) setPickupError('Не удалось загрузить склад выдачи по умолчанию'); })
+      .finally(() => { if (active) setPickupPending(false); });
+    return () => { active = false; };
+  }, [movesEnabled, canSell, company, memberId, pickupReload]);
+  async function savePickup(value: string) {
+    setPickupPending(true);
+    setPickupError('');
+    try {
+      await request('/api/me/settings/deal-pickup', {
+        method: 'PUT', body: value ? { warehouseId: Number(value) } : {},
+      });
+      if (mounted.current) setPickup(value);
+    } catch {
+      if (mounted.current) setPickupError('Склад выдачи по умолчанию не сохранён');
+    } finally { if (mounted.current) setPickupPending(false); }
+  }
+  const preferred = movesEnabled ? warehouses.find(w => String(w.id) === pickup) : undefined;
   const [localLines, setLocalLines] = useState<BasketLine[]>([]);
   const lines = basketLines ?? localLines;
   const setLines = onBasketChange ?? setLocalLines;
@@ -191,11 +239,6 @@ export function SellerScreen({
     void paymentSources()
       .then((found) => { if (mounted.current) setPaymentSourceList(found); })
       .catch(() => { if (mounted.current) setPaymentSourceList([]); });
-    // Молча и здесь: без списка складов отбор по складу просто не предлагается,
-    // а поиск товара работает как раньше.
-    void listWarehouses()
-      .then((found) => { if (mounted.current) setWarehouses(found); })
-      .catch(() => { if (mounted.current) setWarehouses([]); });
     // Контрагент розничной продажи — только тем, кто продаёт: остальным
     // ролям экран открыт ради цены и наличия, и отказ по правам на запросе,
     // которым они не пользуются, был бы красной строкой ни о чём.
@@ -261,8 +304,16 @@ export function SellerScreen({
   const termDays = daysUntilTerm(termDay);
   const termWarning = preorderLines.length > 0
     ? preorderTermWarning(termDay, expectedDates) : null;
+  // При ошибке нельзя отличить пустую настройку от неизвестной.
+  // Даже если склады ещё грузятся, отсутствие preferred не означает «без склада».
+  const stalePickup = !!pickup && !preferred && !warehousePending && !warehouseError;
+  const pickupBlock = movesEnabled === null ? 'Проверяем доступность склада выдачи'
+    : !movesEnabled ? null
+    : pickupError || warehouseError || (pickupPending || warehousePending ? 'Загружаем настройку склада выдачи'
+      : stalePickup ? 'Склад выдачи недоступен. Выберите другой в настройке рабочего места.' : null);
   const orderBlock = orderObstacle(
-    canSell, marketplace, orderNo, customer, preorderLines.length > 0, termDay);
+    canSell, marketplace, orderNo, customer, preorderLines.length > 0, termDay)
+    ?? (marketplace ? null : pickupBlock);
 
   return (
     <section className="card">
@@ -273,6 +324,23 @@ export function SellerScreen({
           была смена слова на кнопке строки. */}
       <div className="seller-head">
         <h2>Продажа</h2>
+        {movesEnabled && canSell && <details>
+          <summary>Настройка рабочего места</summary>
+          <label className="field">Склад выдачи по умолчанию
+            <select value={stalePickup ? 'missing' : preferred?.id ?? ''}
+              disabled={warehousePending || !!warehouseError || pickupPending}
+              onChange={event => void savePickup(event.target.value)}>
+              {stalePickup && <option value="missing" disabled>Склад недоступен</option>}
+              <option value="">- Не выбран -</option>
+              {warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+            </select>
+          </label>
+          <p>Для ваших новых сделок на всех устройствах</p>
+        </details>}
+        {movesEnabled && canSell && (pickupError || warehouseError) && <div className="note note--error">
+          {pickupError || warehouseError}
+          <button type="button" onClick={() => setPickupReload(n => n + 1)}>Повторить загрузку</button>
+        </div>}
         <BasketBadge
           lines={lines}
           services={services}
@@ -692,7 +760,7 @@ export function SellerScreen({
           sourceId === '' ? null : Number(sourceId),
           // Срок уезжает только у предзаказа: у обычной продажи его берёт
           // настройка компании на сервере, как и раньше.
-          preorderLines.length > 0 && termDay !== '' ? endOfDay(termDay) : null);
+          preorderLines.length > 0 && termDay !== '' ? endOfDay(termDay) : null, preferred?.id);
         if (!mounted.current) return;
         setDeal(created);
       }
@@ -1458,6 +1526,7 @@ function DealCard({
   const [until, setUntil] = useState('');
   const [picked, setPicked] = useState<number[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const moves = useMovesEnabled();
   const returnsEnabled = useReturnsEnabled();
   const [docs, setDocs] = useState<ReturnDoc[]>([]);
   // Открыт ли подбор нового контрагента. Сделка заводится на «Частном лице»,
@@ -1573,6 +1642,12 @@ function DealCard({
       <h3>
         Сделка {deal.number === null ? '—' : `№${deal.number}`} · {dealStatusNameLower(state)}
       </h3>
+
+      {moves && needsMove(deal) && state === 'READY' && <p className="note">
+        Выдать товар можно только после приёмки на складе выдачи.
+      </p>}
+      {moves && deal.status === 'RESERVED' && <DealPickup key={deal.id} deal={deal} canSell={canSell}
+        onChanged={onChanged} />}
 
       {/* Срок резерва — сразу под номером, как у ориентира. Без него карточка
           говорила «отложена» и всё: продавец не знал, освободится деталь
@@ -1869,7 +1944,7 @@ function DealCard({
       <div className="row">
         <button
           type="button"
-          disabled={!canSell || !open}
+          disabled={!canSell || !open || (moves && needsMove(deal))}
           onClick={() => void act(() => issueDeal(deal.id))}
         >
           Выдать

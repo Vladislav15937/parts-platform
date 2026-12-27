@@ -102,6 +102,8 @@ export interface Wheel {
   priceChangedByName: string | null;
   /** Остаток по складам: ключ — идентификатор склада. */
   stock: Record<string, number>;
+  reserved?: Record<string, number>;
+  inTransit?: Record<string, number> | undefined;
 }
 
 /** Строка витрины: свойства колеса плюс подписанная ссылка на превью. */
@@ -585,7 +587,7 @@ export function rowOfWheel(row: WheelRow): CatalogRow {
     weightKg: null, dimensions: null, packageDimensions: null, packageWeightKg: null,
     createdAt: w.createdAt, updatedAt: w.updatedAt, updatedByName: w.updatedByName,
     priceChangedAt: w.priceChangedAt, priceChangedByName: w.priceChangedByName,
-    photoCount: w.photoCount, stock: w.stock,
+    photoCount: w.photoCount, stock: w.stock, reserved: w.reserved ?? {}, inTransit: w.inTransit,
   };
 }
 

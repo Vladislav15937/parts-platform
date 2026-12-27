@@ -16,6 +16,7 @@ import java.util.List;
 /** Признаки выкладки живут в public: восстановление компании не включает старый код заново. */
 @Service
 public class FeatureFlags {
+    public static final String MOVES = "staged_moves";
     public static final String RETURNS = "sales_returns";
     private final JdbcTemplate jdbc;
 
@@ -32,6 +33,15 @@ public class FeatureFlags {
                        JOIN public.tenant_registry t ON t.tenant_id = p.tenant_id
                        WHERE p.feature_key = f.feature_key AND t.schema_name = ?))))
                 """, Boolean.class, key, schema));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void requireMoves() {
+        jdbc.query("SELECT feature_key FROM public.feature_flag WHERE feature_key = ? FOR SHARE",
+                (rs, i) -> rs.getString(1), MOVES);
+        if (!enabled(MOVES, TenantContext.require())) {
+            throw new RightsRefusal("Перемещения временно выключены администратором сервиса");
+        }
     }
 
     /** Блокировка согласует выключение с уже начатой записью данных и outbox. */

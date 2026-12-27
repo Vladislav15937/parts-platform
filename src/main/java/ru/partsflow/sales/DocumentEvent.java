@@ -38,6 +38,10 @@ public class DocumentEvent {
     @Column(nullable = false)
     private String message;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb", nullable = false)
+    private java.util.Map<String, Object> payload = java.util.Map.of();
+
     @Column(name = "author_id")
     private Long authorId;
 
@@ -49,6 +53,14 @@ public class DocumentEvent {
 
     public static DocumentEvent forDeal(Long dealId, String eventType, String message, Long authorId) {
         return of("DEAL", dealId, eventType, message, authorId);
+    }
+
+    /** При разделении сделки строка меняет документ, а отгрузочная накладная — нет. */
+    static DocumentEvent movement(long document, java.util.Map<Long, Long> dealNumbers, Long author) {
+        DocumentEvent event = of("STOCK_DOCUMENT", document, "MOVE_REQUESTS",
+                "Заявки включены в перемещение", author);
+        event.payload = java.util.Map.of("dealNumbers", dealNumbers);
+        return event;
     }
 
     public static DocumentEvent forReturn(Long returnId, String eventType, String message,

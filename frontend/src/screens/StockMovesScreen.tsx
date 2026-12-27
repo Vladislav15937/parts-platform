@@ -1,3 +1,5 @@
+import { useMovesAvailability } from '../features/availability';
+import { StagedMoves } from './StagedMoves';
 import { partNumber } from '../inventory/partNumber';
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import type { PermissionKey, Rights } from '../access/rights';
@@ -23,6 +25,16 @@ import { useMounted } from '../ui/useMounted';
  * ответ на «что уехало», но восемнадцать строк вместо тысячи с лишним.
  */
 export function StockMovesScreen({ rights }: { rights: Rights }) {
+  const availability = useMovesAvailability();
+  const enabled = availability === true;
+  const [deletedId, setDeletedId] = useState<number | null>(null);
+  const [opened, open] = useState<number | 'new' | null>(null);
+  // При временном сбое сохраняем заполненную форму вместе с ключом
+  // повтора. При подтверждённом выключении закрываем документ.
+  const showMoves = enabled || (availability === null && opened === 'new');
+  useEffect(() => {
+    if (availability === false) open(null);
+  }, [availability]);
   const [documents, setDocuments] = useState<MoveDocument[] | null>(null);
   const [error, setError] = useState('');
 
@@ -72,6 +84,7 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
       const outcome = await deleteStockDocument(id);
       if (!mounted.current) return;
       setNotice({ text: deletionNotice(outcome), error: false });
+      setDeletedId(id);
       reload();
     } catch (cause) {
       if (mounted.current) setNotice({ text: describe(cause, 'Перевозка не удалена'), error: true });
@@ -163,6 +176,11 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
 
   return (
     <section className="screen screen--wide">
+      {showMoves && <>
+        <h2>Перемещения</h2>
+        <StagedMoves rights={rights} deletedId={deletedId} opened={opened} open={open} onChanged={reload} />
+      </>}
+      {(!showMoves || opened === null) && <>
       <h2>Перевозки</h2>
 
       {error !== '' && <p className="note note--error">{error}</p>}
@@ -211,7 +229,9 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
                     >
                       <td>{new Date(doc.createdAt).toLocaleString('ru-RU')}</td>
                       <td>
-                        №{doc.number}
+                        {enabled ? <button type="button" className="button--ghost"
+                          onClick={event => { event.stopPropagation(); open(doc.id); }}>№{doc.number}</button>
+                          : <>№{doc.number}</>}
                         {/* Удалённая перевозка остаётся в журнале: её движения
                             в журнале склада никуда не делись (задача 0367). */}
                         {doc.deletedAt != null && (
@@ -312,6 +332,7 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
           </p>
         </>
       )}
+      </>}
     </section>
   );
 }

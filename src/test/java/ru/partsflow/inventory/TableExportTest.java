@@ -81,7 +81,7 @@ class TableExportTest {
         assertThat(streams.keySet())
                 .as("перебор не нашёл выгрузок склада и колёс — признак выгрузки перестал работать, "
                         + "и проверка ниже прошла бы на пустом")
-                .contains("CatalogController#export", "WheelController#export");
+                .contains("CatalogController#export", "WheelController#export", "StagedMovesController#export");
 
         for (Map.Entry<String, String> stream : streams.entrySet()) {
             String key = stream.getKey();
@@ -142,6 +142,14 @@ class TableExportTest {
                     .as("%s: кнопку «Скачать таблицу» экран даёт не тем, кому сервер отдаёт файл",
                             screen)
                     .isEqualTo(key.group(1));
+        }
+    }
+
+    @Test
+    void moveTableGuardsFormulasAndQuotes() {
+        assertThat(MoveTable.csvCell("Фара; \"правая\"")).isEqualTo("\"Фара; \"\"правая\"\"\"");
+        for (String prefix : List.of("=", "+", "-", "@", "\t=", "\r\n@", "\u200b＠", "  +", "\uFEFF＝")) {
+            assertThat(MoveTable.csvCell(prefix + "1")).startsWith("\"'").doesNotContain("\r", "\n", "\t");
         }
     }
 

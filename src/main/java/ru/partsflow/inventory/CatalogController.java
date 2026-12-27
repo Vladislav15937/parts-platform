@@ -142,7 +142,7 @@ public class CatalogController {
                 row.vehicleGenerationMerged(),
                 row.vehicleBodySource(), row.vehicleEngineSource(), row.vehicleBodySeries(),
                 row.vehicleEnginesForBlock(),
-                row.stock());
+                row.stock(), row.reserved(), row.inTransit());
     }
 
     /**
@@ -399,7 +399,7 @@ public class CatalogController {
      * байт, статус ответа уже не сменить, и отказ уехал бы двухсотым с телом
      * склада внутри.
      */
-    @PreAuthorize("hasAuthority('export.table')")
+    @PreAuthorize(TableExport.ALLOWED)
     @GetMapping("/export")
     public void export(@RequestParam(required = false) String q,
                        @RequestParam(defaultValue = "true") boolean reserved,
@@ -524,6 +524,7 @@ public class CatalogController {
                       String vehicleBodySeries,
                       /** Двигатели названы для всего блока «Подходит», а не для этой машины. */
                       boolean vehicleEnginesForBlock,
-                      Map<Long, java.math.BigDecimal> stock) {
+                      Map<Long, java.math.BigDecimal> stock, Map<Long, java.math.BigDecimal> reserved,
+                      Map<Long, java.math.BigDecimal> inTransit) {
     }
 }

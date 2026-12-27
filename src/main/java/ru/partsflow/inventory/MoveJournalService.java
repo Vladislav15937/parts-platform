@@ -37,8 +37,8 @@ public class MoveJournalService {
     /**
      * Проведённые документы перевозки, свежие сверху.
      *
-     * <p>Только {@code DONE}: черновика у перевозки не бывает — она создаётся
-     * и проводится одним запросом, — а отменённый документ ничего не увёз.
+     * <p>Здесь только {@code DONE}, включая завершённые поэтапно.
+     * Документы в пути и отменённые показывает {@link StagedMoves}.
      *
      * <p><b>Удалённый (задача 0367) остаётся в журнале с отметкой, а не
      * пропадает.</b> Журнал отвечает на «что мы увозили в августе», и документ,
@@ -103,7 +103,7 @@ public class MoveJournalService {
         // Основной номер производителя (задача 0329): принимающий сверяет
         // деталь по номеру, когда наименование у двух одно.
         return jdbc.query("""
-                        SELECT p.id AS part_id, p.number, p.public_code, p.title, p.condition,
+                        SELECT p.id AS part_id, p.number, p.public_code, p.title, p.condition, p.product_line,
                                l.qty,
                         """ + "       " + PartNaming.primaryOemSql("p") + "\n" + """
                           FROM stock_document_line l
@@ -114,7 +114,7 @@ public class MoveJournalService {
                         rs.getString("public_code"),
                         rs.getString("title"), rs.getString("condition"),
                         rs.getString(PartNaming.OEM_COLUMN),
-                        rs.getBigDecimal("qty")),
+                        rs.getBigDecimal("qty"), "WHEEL".equals(rs.getString("product_line"))),
                 documentId);
     }
 
@@ -146,6 +146,6 @@ public class MoveJournalService {
      *                   основного нет — пусто, кросс-номер не подставляется
      */
     public record MoveLine(Long partId, Long number, String publicCode, String title,
-                           String condition, String primaryOem, BigDecimal qty) {
+                           String condition, String primaryOem, BigDecimal qty, boolean wheel) {
     }
 }

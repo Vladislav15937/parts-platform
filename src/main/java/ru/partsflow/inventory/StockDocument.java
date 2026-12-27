@@ -54,6 +54,38 @@ public class StockDocument {
     @Column(nullable = false)
     private DocumentStatus status = DocumentStatus.DRAFT;
 
+    @Column(name = "move_stage")
+    private String moveStage;
+
+    void startMove() {
+        if (docType != DocumentType.MOVE || !isDraft() || moveStage != null || lines.isEmpty()) {
+            throw new IllegalStateException("Добавьте товары в новое перемещение");
+        }
+        moveStage = "COLLECTING";
+    }
+
+    String stage() {
+        return moveStage != null ? moveStage : status.name();
+    }
+
+    boolean advance(String target) {
+        if (target.equals(stage())) return false;
+        boolean allowed = switch (stage()) {
+            case "COLLECTING" -> "READY".equals(target) || "CANCELLED".equals(target);
+            case "READY" -> "IN_TRANSIT".equals(target) || "CANCELLED".equals(target);
+            case "IN_TRANSIT" -> "DONE".equals(target);
+            default -> false;
+        };
+        if (!allowed) throw new IllegalStateException("Этап перемещения изменился, обновите документ");
+        moveStage = null;
+        switch (target) {
+            case "DONE" -> complete(Instant.now());
+            case "CANCELLED" -> cancel();
+            default -> moveStage = target;
+        }
+        return true;
+    }
+
     /** Склад операции. Для перемещения — откуда. */
     @Column(name = "warehouse_id", nullable = false)
     private Long warehouseId;
@@ -165,6 +197,7 @@ public class StockDocument {
      * не ошибка: человек нажал второй раз, документ уже такой, какой он хочет.
      */
     public void cancel() {
+        if (moveStage != null) throw new IllegalStateException("Откройте документ перемещения");
         if (status == DocumentStatus.DONE) {
             throw new IllegalStateException(
                     "Выполненный документ сразу не отменяют: сначала «Отменить проводку» — "
@@ -291,6 +324,7 @@ public class StockDocument {
     }
 
     private void requireDraft(String action) {
+        if (moveStage != null) throw new IllegalStateException("Откройте документ перемещения");
         if (status != DocumentStatus.DRAFT) {
             // Словом, а не кодом статуса: отказ уходит человеку как есть.
             throw new IllegalStateException("Нельзя %s: документ %s".formatted(action,

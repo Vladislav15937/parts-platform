@@ -17,7 +17,8 @@ public class FeatureFlagController {
 
     @GetMapping("/api/features")
     public Availability availability() {
-        return new Availability(flags.enabled(FeatureFlags.RETURNS, TenantContext.require()));
+        return new Availability(flags.enabled(FeatureFlags.RETURNS, TenantContext.require()),
+                flags.enabled(FeatureFlags.MOVES, TenantContext.require()));
     }
 
     @GetMapping("/api/admin/features")
@@ -37,5 +38,5 @@ public class FeatureFlagController {
         return flags.history(key);
     }
 
-    public record Availability(boolean returns) { }
+    public record Availability(boolean returns, boolean stagedMoves) { }
 }

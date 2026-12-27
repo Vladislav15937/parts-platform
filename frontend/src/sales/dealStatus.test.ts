@@ -6,6 +6,7 @@ import {
   SHARED_DEAL_STATUS_NAMES,
   customerName,
   dealItemStatusName,
+  dealProductStatusName,
   dealStatusName,
   dealStatusNameLower,
   sharedDealStatusName,
@@ -24,6 +25,12 @@ import {
  */
 
 describe('слово доезжает до экрана', () => {
+  it('в представлении по товарам статус согласуется со словом «товар»', () => {
+    expect(dealProductStatusName('ISSUED')).toBe('Выдан');
+    expect(dealProductStatusName('RETURNED')).toBe('Возвращён');
+    expect(dealProductStatusName('CANCELLED')).toBe('Снят');
+  });
+
   it.each(Object.keys(DEAL_STATUS_NAMES))('%s не показывается сырым кодом', (status) => {
     expect(dealStatusName(status), `состояние ${status} показано кодом`)
       .not.toBe(status);
@@ -92,6 +99,10 @@ describe('копий словаря нет', () => {
    * бы следующую копию молча). Причина обязательна.
    */
   const NOT_DEAL_STATUSES: Record<string, { codes: string[]; why: string }> = {
+    'frontend/src/screens/MoveQueue.tsx': {
+      codes: ['READY', 'IN_TRANSIT', 'CANCELLED'],
+      why: 'этапы перемещения склада, задача 0370. «Ждет отправки» и «Перемещается» относятся к документу',
+    },
     'frontend/src/intake/incomes.ts': {
       codes: ['DRAFT', 'CANCELLED'],
       why: 'статус документа поступления (stock_document: DRAFT/DONE/CANCELLED, задача 0360),'

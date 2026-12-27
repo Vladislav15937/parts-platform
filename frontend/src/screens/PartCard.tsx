@@ -637,7 +637,7 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
               partId={row.id}
               warehouses={warehouses}
               stock={row.stock}
-              reserved={row.reserved}
+              reserved={row.reserved} inTransit={row.inTransit}
               canPlace={can('part.cell')}
               onChanged={onChanged}
             />

@@ -66,7 +66,7 @@ public class PartHistoryService {
      * ради которой лент две.
      */
     private static final Map<String, String> MOVEMENTS = Map.of(
-            "INTAKE", "Поступление", "MOVE", "Перемещение", "SALE", "Продажа",
+            "INTAKE", "Поступление", "MOVE", "Перемещение", "MOVE_IN", "Принято", "MOVE_OUT", "Отправлено", "SALE", "Продажа",
             "RETURN", "Возврат", "WRITE_OFF", "Списание",
             "INVENTORY_ADJUST", "Корректировка");
 
@@ -75,7 +75,7 @@ public class PartHistoryService {
             "RETURN", "Возврат", "INVENTORY", "Пересчёт");
 
     private static final Map<String, String> DOC_STATUSES =
-            Map.of("DRAFT", "Черновик", "DONE", "Выполнен", "CANCELLED", "Отменён");
+            Map.of("COLLECTING", "Собирается", "READY", "Ждет отправки", "IN_TRANSIT", "Перемещается", "DRAFT", "Черновик", "DONE", "Выполнен", "CANCELLED", "Отменён");
 
     /**
      * Удалённый выполненный документ (задача 0367, решение владельца 23.10.2026):
@@ -411,7 +411,7 @@ public class PartHistoryService {
                                -- не восстановить ничем, кроме этой строки.
                                coalesce(m.reason, d.note) AS reason,
                                d.id AS doc_id, d.number AS doc_number, d.doc_type,
-                               d.status AS doc_status, d.deleted_at AS doc_deleted_at,
+                               coalesce(d.move_stage,d.status) AS doc_status, d.deleted_at AS doc_deleted_at,
                                m.from_warehouse_id, m.to_warehouse_id,
                                wf.name AS from_warehouse, wt.name AS to_warehouse,
                                -- Полки нужны перестановке: у неё склад один
@@ -456,7 +456,7 @@ public class PartHistoryService {
                     // Кнопку «Удалить» экран рисует по этому признаку, а не по
                     // своему списку ролей: право одно — PostedDocumentDeletion,
                     // правило «что удаляется» одно — StockDocument.isDeletable.
-                    boolean removable = StockDocument.isDeletable(
+                    boolean removable = "DONE".equals(rs.getString("doc_status")) && StockDocument.isDeletable(
                             rs.getString("doc_type"), rs.getString("doc_status"), deleted);
                     boolean deletable = mayDelete && removable;
                     return new Movement(

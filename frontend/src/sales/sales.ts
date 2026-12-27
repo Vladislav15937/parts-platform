@@ -137,9 +137,7 @@ export interface Deal {
   createdAt: string;
   issuedAt: string | null;
   /**
-   * Склад выдачи сделки. Пусто — его никто не проставил: колонка в схеме есть
-   * с самого начала, а пишущего в неё кода нет, и у всех сделок она `null`.
-   * Откуда ушёл товар, в таком случае знают сами позиции.
+   * Склад выдачи сделки. Без выбора действуют склады самих позиций.
    */
   warehouseId: number | null;
   /** Площадка, если сделка пришла заказом: DROM или AVITO. Иначе пусто. */
@@ -676,6 +674,7 @@ export function createDeal(
   services: ServiceLine[] = [],
   dealSourceId: number | null = null,
   reservedUntil: string | null = null,
+  pickupWarehouseId?: number,
 ): Promise<Deal> {
   return request<Deal>('/api/deals', {
     method: 'POST',
@@ -685,6 +684,7 @@ export function createDeal(
       // Пусто — срок по настройке компании; у предзаказа срок всегда
       // называет продавец (сервер без него откажет словами).
       reservedUntil,
+      pickupWarehouseId,
       items: lines.map((line) => ({
         partId: line.row.partId,
         quantity: line.quantity,
@@ -1084,6 +1084,7 @@ export type DealFunnelKey = (typeof DEAL_FUNNEL)[number]['key'];
  * @see listDeals
  */
 export interface DealListRow {
+  pickupName?: string | null;
   id: number;
   number: number | null;
   createdAt: string;
@@ -1118,6 +1119,8 @@ export interface DealListRow {
  *              обязан назвать, сколько показано из скольких
  */
 export interface DealsPage {
+  products?: { dealId: number; status: string; number: number; title: string;
+    condition: string | null; primaryOem: string | null }[];
   items: DealListRow[];
   total: number;
 }
@@ -1146,6 +1149,7 @@ export function listDeals(
   query: string,
   mine: boolean,
   size = 50,
+  products = false,
 ): Promise<DealsPage> {
   const params = new URLSearchParams();
   for (const status of DEAL_FUNNEL.find((f) => f.key === funnel)?.statuses ?? []) {
@@ -1158,6 +1162,7 @@ export function listDeals(
     params.set('mine', 'true');
   }
   params.set('size', String(size));
+  if (products) params.set('products', 'true');
   return request<DealsPage>(`/api/deals/registry?${params.toString()}`);
 }
 

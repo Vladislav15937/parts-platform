@@ -2311,6 +2311,16 @@ hr {
   --held-soft: #f3efff;
 }
 
+.stock-transit {
+  display: inline-grid;
+  grid-template-columns: auto auto;
+  gap: 0.6em;
+}
+
+.move-form {
+  min-inline-size: 0;
+}
+
 .stock-held {
   color: var(--held);
 }

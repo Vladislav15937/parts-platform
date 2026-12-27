@@ -136,6 +136,7 @@ export interface CatalogRow {
   vehicleEnginesForBlock?: boolean | null;
   /** Остаток по складам: ключ — идентификатор склада, число колонок = число складов. */
   stock: Record<string, number>;
+  inTransit?: Record<string, number> | undefined;
   /**
    * Отложенное под клиента по складам (задача 0367): часть `stock`, которую
    * продать нельзя. Свободно — `stock - reserved`. Необязательное в типе:
@@ -989,6 +990,13 @@ export function conditionTitle(code: string | null | undefined): string | null {
 export function titleWithCondition(title: string, code: string | null | undefined): string {
   const word = conditionTitle(code);
   return word === null ? title : `${title} · ${word}`;
+}
+
+/** Складское название 0336 уже несёт «(б/у)». У контрактной та же
+ * пометка, поэтому её точное состояние обязательно оставляем. */
+export function moveTitle(title: string, condition?: string | null) {
+  return condition === 'USED' && /(?:^|\s)\(б\/у\)(?:$|\s)/iu.test(title)
+    ? title : titleWithCondition(title, condition);
 }
 
 /**

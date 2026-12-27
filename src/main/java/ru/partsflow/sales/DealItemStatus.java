@@ -37,6 +37,7 @@ public enum DealItemStatus {
      */
     PREORDER,
     RESERVED,
+    IN_TRANSIT,
     ISSUED,
     RETURNED,
     CANCELLED

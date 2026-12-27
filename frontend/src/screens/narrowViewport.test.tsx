@@ -22,6 +22,7 @@ import { ReturnsScreen } from './ReturnsScreen';
 import { PaymentsScreen } from './PaymentsScreen';
 import { SellerScreen } from './SellerScreen';
 import { SettingsScreen } from './SettingsScreen';
+import { FeatureAvailability } from '../features/availability';
 import { StockMovesScreen } from './StockMovesScreen';
 import { IncomesScreen } from './IncomesScreen';
 import { AuditJournalScreen } from './AuditJournalScreen';
@@ -918,6 +919,33 @@ describe('на телефоне ни один раздел не уезжает �
       + 'не нашедшая экранов, зеленеет на чём угодно.',
     ).toEqual([]);
   });
+
+  it('длинные названия складов не расширяют форму и очередь перемещения', async () => {
+    const name = 'Основной склад на Ткацкой, второй этаж, дальний бокс выдачи товаров';
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/features') return Response.json({ stagedMoves: true });
+      if (url.includes('warehouses')) return Response.json([{ id: 1, name }]);
+      if (url.endsWith('/queue')) return Response.json([{ id: 1, fromWarehouse: name,
+        toWarehouse: 'Дальний', number: 350, title: 'Дверь', qty: 1, dealNumber: 12 }]);
+      return Response.json([]);
+    }));
+    const view = render(<FeatureAvailability><StockMovesScreen rights={rightsAs('OWNER')} /></FeatureAvailability>);
+    await view.findByText(name);
+    async function check() {
+      const html = await settled(view.container);
+      for (const width of [360, 390]) {
+        const { scrollWidth, clientWidth } = await measurePage(html, width);
+        expect(scrollWidth).toBe(clientWidth);
+      }
+    }
+    await check();
+    fireEvent.click(await view.findByText('Новое перемещение'));
+    await waitFor(() => expect(view.container.querySelectorAll('option[value="1"]')).toHaveLength(2));
+    fireEvent.click(await view.findByText('+ Добавить'));
+    await view.findByText('Добавить товары');
+    await check();
+  }, 30_000);
 
   /**
    * Доска сделок — второе состояние раздела «Сделки», и обход до него

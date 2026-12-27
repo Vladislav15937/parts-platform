@@ -89,7 +89,7 @@ public class DealItem {
         // ничего не откладывал, но в документе она есть, и оставить её
         // висеть значит показать отменённый заказ живым.
         if (status == DealItemStatus.RESERVED || status == DealItemStatus.DRAFT
-                || status == DealItemStatus.PREORDER) {
+                || status == DealItemStatus.PREORDER || status == DealItemStatus.IN_TRANSIT) {
             status = DealItemStatus.CANCELLED;
         }
     }
@@ -156,7 +156,7 @@ public class DealItem {
     /** Предзаказ до прихода либо резерв, в который его превратил приход, и он ещё открыт. */
     boolean isOpenPreorderBorn() {
         return status == DealItemStatus.PREORDER
-                || (status == DealItemStatus.RESERVED && fromPreorder);
+                || ((status == DealItemStatus.RESERVED || status == DealItemStatus.IN_TRANSIT) && fromPreorder);
     }
 
     public Long getPartId() {
