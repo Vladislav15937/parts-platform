@@ -38,7 +38,8 @@ public interface DealRepository extends JpaRepository<Deal, Long> {
                                  AND i.status = ru.partsflow.sales.DealItemStatus.PREORDER)
                    OR EXISTS (SELECT 1 FROM Deal d3 JOIN d3.items o
                               WHERE d3.id = d.id
-                                AND o.status = ru.partsflow.sales.DealItemStatus.RESERVED))
+                                AND o.status IN (ru.partsflow.sales.DealItemStatus.RESERVED,
+                                                 ru.partsflow.sales.DealItemStatus.IN_TRANSIT)))
             ORDER BY d.reservedUntil
             """)
     List<Deal> findExpiredReservations(@Param("now") Instant now);
