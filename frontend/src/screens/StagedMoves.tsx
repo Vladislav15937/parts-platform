@@ -1,3 +1,5 @@
+import type { Rights } from '../access/rights';
+import { LockedAction } from '../ui/LockedAction';
 import { OemWord } from '../inventory/OemWord';
 import { createPortal } from 'react-dom';
 import { useEffect, useState } from 'react';
@@ -28,7 +30,8 @@ function message(cause: unknown) {
   return cause instanceof ApiError ? cause.message : 'Не удалось загрузить перемещения';
 }
 
-export function StagedMoves({ opened, open, onChanged, deletedId }: {
+export function StagedMoves({ rights, opened, open, onChanged, deletedId }: {
+  rights: Rights;
   deletedId?: number | null;
   opened: number | 'new' | null; open: (id: number | 'new' | null) => void; onChanged: () => void;
 }) {
@@ -50,7 +53,7 @@ export function StagedMoves({ opened, open, onChanged, deletedId }: {
       .catch(cause => { if (active) setError(message(cause)); });
     return () => { active = false; };
   }, [opened, deletedId]);
-  if (typeof opened === 'number') return <Document key={`${opened}-${opened === deletedId}`} id={opened} close={() => open(null)} onChanged={onChanged} />;
+  if (typeof opened === 'number') return <Document rights={rights} key={`${opened}-${opened === deletedId}`} id={opened} close={() => open(null)} onChanged={onChanged} />;
   if (opened === 'new') return <NewMove queue={queue ?? []} initial={selected} open={open} />;
   if (error) return <p className="note note--error">{error}</p>;
   if (!queue || !docs) return <p>Загружаем…</p>;
@@ -210,15 +213,7 @@ function Goods({ wheels, from, chosen, setItems }: {
   </>;
 }
 
-// Кавычки защищают разделитель, но табличный редактор может выполнить
-// формулу даже в кавычках. Убираем управляющие символы и защищаем начало.
-export function csvCell(value: string) {
-  const clean = value.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f]/g, ' ');
-  const safe = /^[=+@\-＝＋＠－]/u.test(clean.trimStart()) ? "'" + clean : clean;
-  return '"' + safe.replaceAll('"', '""') + '"';
-}
-
-function Document({ id, close, onChanged }: { id: number; close: () => void; onChanged: () => void }) {
+function Document({ rights, id, close, onChanged }: { rights: Rights; id: number; close: () => void; onChanged: () => void }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -270,16 +265,6 @@ function Document({ id, close, onChanged }: { id: number; close: () => void; onC
         <td>{count(row.qty)}</td><td>{deals(row.partId)}</td>
       </>}
     </tr>)}</tbody></table>;
-  }
-  function download() {
-    const text = [columns, ...selected.map(values)]
-      .map(row => row.map(csvCell).join(';')).join('\r\n');
-    const url = URL.createObjectURL(new Blob(['\uFEFF', text], { type: 'text/csv;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `Перемещение-${header?.number}-${wheels ? 'колёса' : 'запчасти'}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
   }
   return <>
     <button type="button" className="button--ghost" disabled={busy} onClick={close}>Назад</button>
@@ -333,7 +318,11 @@ function Document({ id, close, onChanged }: { id: number; close: () => void; onC
           onClick={() => void advance(`/api/stock/transfers/${id}/cancel`)}>Отменить перемещение</button>}
         <button type="button" onClick={() => window.print()}>Печать накладной</button>
         <button type="button" onClick={() => setExpanded(!expanded)}>Товары подробно</button>
-        {expanded && <button type="button" disabled={!selected.length} onClick={download}>Скачать таблицу</button>}
+        {expanded && (!rights.has('export.table') ? (
+          <LockedAction permission="export.table" label="Скачать таблицу" />
+        ) : selected.length ? (
+          <a className="button" download href={`/api/stock/transfers/${id}/export?wheels=${wheels}`}>Скачать таблицу</a>
+        ) : <button type="button" disabled>Скачать таблицу</button>)}
       </div>
       <h3>История документа</h3>
       {!detail.history.length && <p>Нет истории</p>}

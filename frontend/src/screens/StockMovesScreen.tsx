@@ -171,7 +171,7 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
     <section className="screen screen--wide">
       {enabled && <>
         <h2>Перемещения</h2>
-        <StagedMoves deletedId={deletedId} opened={opened} open={open} onChanged={reload} />
+        <StagedMoves rights={rights} deletedId={deletedId} opened={opened} open={open} onChanged={reload} />
       </>}
       {(!enabled || opened === null) && <>
       <h2>Перевозки</h2>

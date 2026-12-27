@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, waitFor, screen } from '@testing-library/re
 import { SellerScreen } from './SellerScreen';
 import { StockMovesScreen } from './StockMovesScreen';
 import { FeatureAvailability } from '../features/availability';
-import { rightsAs } from '../test/rights';
+import { rightsAs, rightsWith } from '../test/rights';
 
 afterEach(() => {
   cleanup();
@@ -106,16 +106,6 @@ it('настройка склада сохраняется за сотрудни
   await waitFor(() => expect((screen.getByLabelText(field) as HTMLSelectElement).value).toBe('3'));
 });
 
-it('выгрузка сохраняет кавычки и разделитель и не выполняет формулы', async () => {
-  const { csvCell } = await import('./StagedMoves');
-  expect(csvCell('Фара; "правая"')).toBe('"Фара; ""правая"""');
-  for (const prefix of ['=', '+', '-', '@', '\t=', '\r\n@', '\u200b＠', '  +']) {
-    const result = csvCell(prefix + '1');
-    expect(result.startsWith('"\'')).toBe(true);
-    expect(result).not.toMatch(/[\r\n\t]/);
-  }
-});
-
 it('вкладки подробностей разделяют запчасти и колёса, накладная содержит обе группы', async () => {
   const { StagedMoves } = await import('./StagedMoves');
   const header = { id: 4, number: 18, stage: 'DONE', createdAt: new Date().toISOString(),
@@ -127,12 +117,17 @@ it('вкладки подробностей разделяют запчасти 
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ header, lines, requests: [], history: [] })));
   const print = vi.spyOn(window, 'print').mockImplementation(() => {});
   try {
-    const { container } = render(<StagedMoves opened={4} open={() => {}} onChanged={() => {}} />);
+    const props = { opened: 4, open: () => {}, onChanged: () => {} };
+    const { container, rerender } = render(<StagedMoves {...props} rights={rightsWith('stock.move')} />);
     const details = await screen.findByText('Товары подробно');
     expect(container.querySelectorAll('input[type="checkbox"]:disabled')).toHaveLength(2);
     fireEvent.click(details);
     expect(container.textContent).toContain('Кол-во в документе');
     expect(container.textContent).toContain('A47');
+    const download = screen.getByRole('button', { name: 'Скачать таблицу' });
+    expect(download.hasAttribute('disabled')).toBe(true);
+    expect(download.getAttribute('title')).toBeTruthy();
+    expect(container.querySelector('a[download]')).toBeNull();
     expect(container.textContent).not.toContain('Шина зимняя');
     fireEvent.click(screen.getByText('Шины и диски'));
     expect(container.textContent).not.toContain('Дверь задняя');
@@ -145,6 +140,11 @@ it('вкладки подробностей разделяют запчасти 
     expect(sheet?.textContent).toContain('Шина зимняя');
     expect(sheet?.textContent).not.toContain('История документа');
     expect(sheet?.querySelector('button')).toBeNull();
+    rerender(<StagedMoves {...props} rights={rightsWith('stock.move', 'export.table')} />);
+    const link = () => screen.getByRole('link', { name: 'Скачать таблицу' }).getAttribute('href');
+    expect(link()).toBe('/api/stock/transfers/4/export?wheels=true');
+    fireEvent.click(screen.getByText('Автозапчасти'));
+    expect(link()).toBe('/api/stock/transfers/4/export?wheels=false');
   } finally { print.mockRestore(); }
 });
 

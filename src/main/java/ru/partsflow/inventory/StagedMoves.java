@@ -11,6 +11,9 @@ import ru.partsflow.platform.outbox.DomainEvent;
 import ru.partsflow.platform.outbox.DomainEventPublisher;
 import ru.partsflow.platform.outbox.EventPayloads;
 import ru.partsflow.platform.security.CurrentUser;
+import ru.partsflow.platform.security.Permission;
+import ru.partsflow.platform.security.PathRightRefusal;
+import ru.partsflow.platform.security.RightsRefusal;
 import ru.partsflow.platform.security.MemberSignature;
 import ru.partsflow.sales.DealMoves;
 import ru.partsflow.shared.NotFound;
@@ -104,7 +107,11 @@ public class StagedMoves {
     public record Detail(Header header, List<MoveJournalService.MoveLine> lines, List<QueueRow> requests,
                          List<StockDocumentHistory.Entry> history) { }
 
+    // И для просмотра, и для CSV — одно право на чтение документа.
     public Detail detail(long id) {
+        if (!CurrentUser.require().can(Permission.STOCK_MOVE)) {
+            throw new RightsRefusal(PathRightRefusal.words(List.of(Permission.STOCK_MOVE)));
+        }
         flags.requireMoves();
         Header head = headers(id).stream().findFirst().orElseThrow(() -> NotFound.STOCK_DOCUMENT.error(id));
         return new Detail(head,journal.lines(id),rows(id),history.of(id));

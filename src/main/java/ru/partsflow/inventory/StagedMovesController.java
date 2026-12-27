@@ -1,9 +1,13 @@
 package ru.partsflow.inventory;
 
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import org.springframework.http.ContentDisposition;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 @RestController
@@ -24,6 +28,22 @@ public class StagedMovesController {
 
     @GetMapping("/{id}")
     public StagedMoves.Detail detail(@PathVariable long id) { return moves.detail(id); }
+
+    // Аннотация метода замещает право класса. Общее право на CSV
+    // проверяет контроллер, доступ к накладной — StagedMoves.detail.
+    @GetMapping("/{id}/export")
+    @PreAuthorize(TableExport.ALLOWED)
+    public void export(@PathVariable long id, @RequestParam boolean wheels,
+                       HttpServletResponse response) throws IOException {
+        var detail = moves.detail(id);
+        String filename = "Перемещение-" + detail.header().number()
+                + (wheels ? "-колёса.csv" : "-запчасти.csv");
+        response.setContentType("text/csv");
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        response.setHeader("Content-Disposition", ContentDisposition.attachment()
+                .filename(filename, StandardCharsets.UTF_8).build().toString());
+        MoveTable.write(response.getWriter(), detail, wheels);
+    }
 
     @PostMapping
     public StagedMoves.Result create(@Valid @RequestBody StagedMoves.Create input) { return moves.create(input); }

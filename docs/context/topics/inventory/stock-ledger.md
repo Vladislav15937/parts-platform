@@ -835,6 +835,10 @@ Wheel.createSet использует INTAKE, но создаёт новую ак
 
 За выключенным по умолчанию признаком `staged_moves` появились
 `StagedMoves` и `/api/stock/transfers` с правом `stock.move`.
+Для CSV одной накладной нужны оба права. У метода выгрузки
+`@PreAuthorize(TableExport.ALLOWED)` по 0175 заменяет аннотацию класса.
+Поэтому `stock.move` проверяется на чтении документа в `StagedMoves.detail`.
+Снятие любой проверки ловит HTTP-тест `tableRequiresBothPermissionsOverHttp`.
 Мгновенные перевозки через `/api/stock/moves` и журнал проведённых
 документов остались. У MOVE в работе основной статус DRAFT, этап в
 `move_stage`. После завершения или отмены этап пуст, итог берётся из
