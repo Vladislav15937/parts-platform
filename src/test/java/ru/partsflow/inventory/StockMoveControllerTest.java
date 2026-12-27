@@ -381,6 +381,10 @@ class StockMoveControllerTest extends PostgresTestBase {
             mvc.perform(post(deal + "/pickup").session(seller).with(csrf())
                     .contentType(MediaType.APPLICATION_JSON).content("{\"warehouseId\":" + toWarehouse + "}"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.warehouseId").value(toWarehouse));
+            assertThat(inTenant(() -> jdbc.queryForObject("""
+                    SELECT count(*) FROM audit_log WHERE table_name='deal' AND new_value->>'pickup'='Ангар'
+                      AND record_id=? AND changed_by IS NOT NULL
+                    """, Integer.class, Long.valueOf(deal.substring(deal.lastIndexOf('/') + 1))))).isEqualTo(1);
             for (int i = 0; i < 2; i++) {
                 mvc.perform(post(deal + "/moves").session(seller).with(csrf()))
                         .andExpect(status().isOk());
@@ -419,6 +423,10 @@ class StockMoveControllerTest extends PostgresTestBase {
                 mvc.perform(post(doc + "/receive").session(owner).with(csrf())).andExpect(status().isOk());
             }
             assertThat(qtyAt(part, toWarehouse)).isEqualByComparingTo("2");
+            assertThat(inTenant(() -> jdbc.queryForObject("""
+                    SELECT count(*) FROM audit_log WHERE table_name='part' AND new_value->>'movement' IS NOT NULL
+                      AND record_id=? AND changed_by IS NOT NULL
+                    """, Integer.class, part))).isEqualTo(4);
             assertThat(inTenant(() -> jdbc.queryForObject(
                     "SELECT qty_reserved FROM part_stock WHERE part_id=? AND warehouse_id=?",
                     BigDecimal.class, part, toWarehouse))).isEqualByComparingTo("1");

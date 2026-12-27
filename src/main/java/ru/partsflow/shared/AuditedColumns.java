@@ -54,6 +54,7 @@ public final class AuditedColumns {
     public static final Map<String, String> PART = new LinkedHashMap<>();
 
     static {
+        PART.put("movement", "Перемещение");
         PART.put("price", "Цена");
         PART.put("min_price", "Минимальная цена");
         PART.put("cost_price", "Себестоимость");
@@ -163,6 +164,7 @@ public final class AuditedColumns {
     public static final Map<String, String> DEAL = new LinkedHashMap<>();
 
     static {
+        DEAL.put("pickup", "Склад выдачи");
         DEAL.put("movement", "Перемещение");
         DEAL.put("status", "Состояние");
         DEAL.put("total_amount", "Сумма");

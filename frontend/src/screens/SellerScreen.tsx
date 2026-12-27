@@ -5,7 +5,7 @@ import { partNumber } from '../inventory/partNumber';
 import type { Rights } from '../access/rights';
 import { LockedAction } from '../ui/LockedAction';
 import { useEffect, useRef, useState } from 'react';
-import { ApiError } from '../api/client';
+import { ApiError, request } from '../api/client';
 import { count, plural } from '../ui/plural';
 import { listWarehouses } from '../organization/warehouses';
 import type { Warehouse } from '../organization/warehouses';
@@ -138,11 +138,33 @@ export function SellerScreen({
   // «а на Ткацкой есть?» и тогда, когда там ничего не нашлось.
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const movesEnabled = useMovesEnabled();
-  const pickupKey = `pickup:${company}:${memberId}`;
-  const [pickup, setPickup] = useState(() => {
-    try { return localStorage.getItem(pickupKey) ?? ''; } catch { return ''; }
-  });
-  const [localOnly, setLocalOnly] = useState(false);
+  const [pickup, setPickup] = useState('');
+  const [pickupPending, setPickupPending] = useState(true);
+  const [pickupError, setPickupError] = useState('');
+  useEffect(() => {
+    if (!movesEnabled || !canSell) return;
+    let active = true;
+    setPickup('');
+    setPickupPending(true);
+    setPickupError('');
+    request<{ value?: { warehouseId?: number } | null }>('/api/me/settings/deal-pickup')
+      .then(result => { if (active) setPickup(String(result.value?.warehouseId ?? '')); })
+      .catch(() => { if (active) setPickupError('Не удалось загрузить склад выдачи по умолчанию'); })
+      .finally(() => { if (active) setPickupPending(false); });
+    return () => { active = false; };
+  }, [movesEnabled, canSell, company, memberId]);
+  async function savePickup(value: string) {
+    setPickupPending(true);
+    setPickupError('');
+    try {
+      await request('/api/me/settings/deal-pickup', {
+        method: 'PUT', body: value ? { warehouseId: Number(value) } : {},
+      });
+      if (mounted.current) setPickup(value);
+    } catch {
+      if (mounted.current) setPickupError('Склад выдачи по умолчанию не сохранён');
+    } finally { if (mounted.current) setPickupPending(false); }
+  }
   const preferred = movesEnabled ? warehouses.find(w => String(w.id) === pickup) : undefined;
   const [localLines, setLocalLines] = useState<BasketLine[]>([]);
   const lines = basketLines ?? localLines;
@@ -269,7 +291,8 @@ export function SellerScreen({
   const termDays = daysUntilTerm(termDay);
   const termWarning = preorderLines.length > 0
     ? preorderTermWarning(termDay, expectedDates) : null;
-  const orderBlock = orderObstacle(
+  const orderBlock = movesEnabled && canSell && !marketplace && pickupPending
+    ? 'Загружаем настройку склада выдачи' : orderObstacle(
     canSell, marketplace, orderNo, customer, preorderLines.length > 0, termDay);
 
   return (
@@ -284,18 +307,15 @@ export function SellerScreen({
         {movesEnabled && canSell && <details>
           <summary>Настройка рабочего места</summary>
           <label className="field">Склад выдачи по умолчанию
-            <select value={preferred?.id ?? ''} disabled={!warehouses.length} onChange={event => {
-              const value = event.target.value;
-              setPickup(value);
-              try { localStorage.setItem(pickupKey, value); setLocalOnly(false); }
-              catch { setLocalOnly(true); }
-            }}>
+            <select value={preferred?.id ?? ''} disabled={!warehouses.length || pickupPending}
+              onChange={event => void savePickup(event.target.value)}>
               <option value="">- Не выбран -</option>
               {warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
             </select>
           </label>
-          <p>Для новых сделок на этом устройстве{localOnly && ' до закрытия страницы'}</p>
+          <p>Для ваших новых сделок на всех устройствах</p>
         </details>}
+        {movesEnabled && pickupError && <p className="note note--error">{pickupError}</p>}
         <BasketBadge
           lines={lines}
           services={services}

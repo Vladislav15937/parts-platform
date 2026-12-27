@@ -1,5 +1,5 @@
 import { PART_NUMBER_TITLE, partNumber } from '../inventory/partNumber';
-import { titleWithCondition } from '../inventory/catalog';
+import { moveTitle } from '../inventory/moves';
 import { OemWord } from '../inventory/OemWord';
 import { count, goods, shown } from '../ui/plural';
 
@@ -82,7 +82,7 @@ export function MoveQueue({ rows, total, selected, onToggle }: {
                   <td>{row.fromWarehouse}</td>
                   <td>{row.toWarehouse}</td>
                   <td>{count(row.qty)}</td>
-                  <td>{titleWithCondition(row.title, row.condition)}<OemWord number={row.primaryOem} /></td>
+                  <td>{moveTitle(row.title, row.condition)}<OemWord number={row.primaryOem} /></td>
                   <td>{partNumber(row.number)}</td>
                   <td>{count(row.dealNumber)}</td>
                 </tr>

@@ -35,6 +35,7 @@ import java.util.Optional;
 public class SalesService {
 
     private final ru.partsflow.platform.features.FeatureFlags features;
+    private final ru.partsflow.platform.audit.AuditJournal audit;
     private final DealRepository dealRepository;
     private final DealReturnRepository dealReturnRepository;
     private final PaymentRepository paymentRepository;
@@ -68,7 +69,9 @@ public class SalesService {
                         PreorderService preorders,
                         ru.partsflow.inventory.PartNaming partNaming,
                         org.springframework.jdbc.core.JdbcTemplate jdbc,
-                        ru.partsflow.platform.features.FeatureFlags features) {
+                        ru.partsflow.platform.features.FeatureFlags features,
+                        ru.partsflow.platform.audit.AuditJournal audit) {
+        this.audit = audit;
         this.features = features;
         this.partNaming = partNaming;
         this.customers = customers;
@@ -205,9 +208,10 @@ public class SalesService {
 
         Deal deal = new Deal(customerId, managerId);
         deal.setCreatedBy(managerId);
+        String pickupName = null;
         if (pickupWarehouse != null) {
             features.requireMoves();
-            activePickup(pickupWarehouse);
+            pickupName = activePickup(pickupWarehouse);
             deal.setWarehouseId(pickupWarehouse);
         }
         // Откуда пришла продажа. Заполняется при каждой сделке, а не только
@@ -265,6 +269,8 @@ public class SalesService {
         deal.reserve(reservedUntil);
 
         Deal saved = detachable(dealRepository.saveAndFlush(deal));
+        if (pickupName != null) audit.changed("deal", saved.getId(), java.util.Map.of(),
+                java.util.Map.of("pickup", pickupName));
         log(saved, "CREATED", "Сделка создана и зарезервирована. Позиций: "
                 + saved.getItems().size()
                 + (preordered.isEmpty() ? ""
@@ -1274,7 +1280,7 @@ public class SalesService {
      */
     static final String PREORDER_ONLY = PREORDER_EXISTS
             + " AND NOT EXISTS (SELECT 1 FROM deal_item oi"
-            + " WHERE oi.deal_id = d.id AND oi.status = 'RESERVED')";
+            + " WHERE oi.deal_id = d.id AND oi.status IN ('RESERVED','IN_TRANSIT'))";
 
     /** Незакрытая сделка: товар ещё числится обещанным, и по ней есть работа. */
     private static final String BOARD_OPEN = " d.status IN ('DRAFT', 'RESERVED', 'READY')";
@@ -2354,6 +2360,10 @@ public class SalesService {
         if (warehouse.equals(deal.getWarehouseId())) return detachable(deal);
         if (pendingMove(id)) throw new IllegalStateException("Сначала отмените перемещение");
         String name = activePickup(warehouse);
+        var old = deal.getWarehouseId() == null ? java.util.Map.<String, String>of()
+                : java.util.Map.of("pickup", jdbc.queryForObject("SELECT name FROM warehouse WHERE id=?",
+                        String.class, deal.getWarehouseId()));
+        audit.changed("deal", id, old, java.util.Map.of("pickup", name));
         deal.setWarehouseId(warehouse);
         log(deal, "PICKUP", "Склад выдачи — " + name, author);
         Deal saved = detachable(dealRepository.saveAndFlush(deal));

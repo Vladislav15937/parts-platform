@@ -12,6 +12,7 @@ afterEach(() => {
 });
 
 function fixture(enabled: boolean) {
+  let pickup: unknown = null;
   const deal = {
     id: 19, number: 19, customerId: 1, customerName: 'Иванов Пётр', managerId: 7,
     status: 'RESERVED', reservedUntil: null, warehouseId: 3,
@@ -20,8 +21,12 @@ function fixture(enabled: boolean) {
       quantity: '1', price: '5200', discount: null, warehouseId: 2, status: 'RESERVED' }],
     services: [],
   };
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url === '/api/me/settings/deal-pickup') {
+      if (init?.method === 'PUT') pickup = JSON.parse(String(init.body));
+      return Response.json({ value: pickup });
+    }
     if (url === '/api/features') return Response.json({ returns: true, stagedMoves: enabled });
     if (url.includes('/api/customers/1/account')) return Response.json({ customerId: 1, balance: 0, entries: [] });
     if (url.includes('/api/customers?')) return Response.json([{ id: 1, name: 'Иванов Пётр', phone: '+79990001122', email: null, customerType: 'PERSON' }]);
@@ -82,7 +87,7 @@ function setNative(input: HTMLInputElement, value: string): void {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-it('настройка склада сохраняется отдельно для сотрудника на устройстве', async () => {
+it('настройка склада сохраняется за сотрудником на сервере', async () => {
   fixture(true);
   const seller = (memberId: number) => <FeatureAvailability><SellerScreen canSell
     rights={rightsAs('SELLER')} company="shop" memberId={memberId} /></FeatureAvailability>;
@@ -91,10 +96,12 @@ it('настройка склада сохраняется отдельно дл
   const selector = await screen.findByLabelText(field);
   await waitFor(() => expect(selector.hasAttribute('disabled')).toBe(false));
   fireEvent.change(selector, { target: { value: '3' } });
+  await waitFor(() => expect((selector as HTMLSelectElement).value).toBe('3'));
+  expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+    url === '/api/me/settings/deal-pickup' && init?.method === 'PUT'
+    && init.body === '{"warehouseId":3}')).toBe(true);
   first.unmount();
-  const next = render(seller(8));
-  expect((await screen.findByLabelText(field) as HTMLSelectElement).value).toBe('');
-  next.unmount();
+  localStorage.clear();
   render(seller(7));
   await waitFor(() => expect((screen.getByLabelText(field) as HTMLSelectElement).value).toBe('3'));
 });
@@ -154,4 +161,11 @@ it('реестр и «По товарам» показывают склад вы
   expect(screen.getByText('Дальний')).toBeTruthy();
   expect(screen.getByText('Статус сделки')).toBeTruthy();
   expect(screen.getByText('Статус товара')).toBeTruthy();
+});
+
+it('складская пометка не повторяется в документе и не скрывает состояние контрактной детали', async () => {
+  const { moveTitle } = await import('../inventory/moves');
+  expect(moveTitle('Руль (б/у) 7428', 'USED')).toBe('Руль (б/у) 7428');
+  expect(moveTitle('Руль (б/у)', 'CONTRACT')).toContain('контрактная');
+  expect(moveTitle('Руль', 'USED')).toBe('Руль · б/у');
 });

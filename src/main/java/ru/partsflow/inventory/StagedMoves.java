@@ -6,6 +6,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.partsflow.platform.features.FeatureFlags;
+import ru.partsflow.platform.audit.AuditJournal;
 import ru.partsflow.platform.outbox.DomainEvent;
 import ru.partsflow.platform.outbox.DomainEventPublisher;
 import ru.partsflow.platform.outbox.EventPayloads;
@@ -22,6 +23,7 @@ import java.util.*;
 @Transactional
 public class StagedMoves {
     private final FeatureFlags flags;
+    private final AuditJournal audit;
     private final JdbcTemplate jdbc;
     private final DealMoves requests;
     private final StockDocumentRepository docs;
@@ -34,7 +36,9 @@ public class StagedMoves {
 
     public StagedMoves(FeatureFlags flags, JdbcTemplate jdbc, DealMoves requests, StockDocumentRepository docs,
                        StockDocumentService documents, StockDocumentHistory history, StockLedger ledger,
-                       StockReservationRepository stock, DomainEventPublisher events, MoveJournalService journal) {
+                       StockReservationRepository stock, DomainEventPublisher events, MoveJournalService journal,
+                       AuditJournal audit) {
+        this.audit = audit;
         this.flags = flags;
         this.jdbc = jdbc;
         this.requests = requests;
@@ -189,6 +193,20 @@ public class StagedMoves {
     }
 
     private Result publish(StockDocument doc) {
+        String stage = switch (doc.stage()) {
+            case "COLLECTING" -> "Собирается";
+            case "READY" -> "Ждет отправки";
+            case "IN_TRANSIT" -> "Перемещается";
+            case "DONE" -> "Выполнен";
+            case "CANCELLED" -> "Отменено";
+            default -> throw new IllegalStateException("Неизвестный этап перемещения");
+        };
+        Map<Long, AuditJournal.Change> changes = new LinkedHashMap<>();
+        for (var line : doc.getLines()) {
+            String text = "№" + doc.getNumber() + " · " + stage + " · " + line.getQty().stripTrailingZeros().toPlainString();
+            changes.put(line.getPartId(), new AuditJournal.Change(Map.of(), Map.of("movement", text)));
+        }
+        audit.changedEach("part", changes);
         var result = new Result(doc.getId(),doc.stage());
         events.publish(DomainEvent.of("stock_document", doc.getId(), "stock.movement.v1",EventPayloads.write(result)));
         return result;

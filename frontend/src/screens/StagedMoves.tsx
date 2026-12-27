@@ -4,10 +4,10 @@ import { ApiError, request } from '../api/client';
 import { useMounted } from '../ui/useMounted';
 import { count, shown } from '../ui/plural';
 import { listWarehouses, type Warehouse } from '../organization/warehouses';
-import { defaultQuery, loadCatalog, titleWithCondition, type CatalogRow } from '../inventory/catalog';
+import { defaultQuery, loadCatalog, type CatalogRow } from '../inventory/catalog';
 import { EMPTY_WHEEL_QUERY, listWheels, rowOfWheel } from '../inventory/wheels';
 import { partNumber } from '../inventory/partNumber';
-import type { MoveLine } from '../inventory/moves';
+import { moveTitle, type MoveLine } from '../inventory/moves';
 import { MoveProgress, MoveQueue, stageTitles, type MoveRequest, type MoveStage } from './MoveQueue';
 
 interface Header {
@@ -195,7 +195,7 @@ function Goods({ wheels, from, chosen, setItems }: {
         return <label key={row.id} className="row">
           <input type="checkbox" checked={picked} disabled={!picked && !!from && free <= 0}
             onChange={() => setItems(picked ? chosen.filter(i => i.row.id !== row.id) : [...chosen, { row, quantity: '1' }])} />
-          {partNumber(row.number)} · {titleWithCondition(row.title, row.condition)} {from && ' · ' + count(free)}
+          {partNumber(row.number)} · {moveTitle(row.title, row.condition)} {from && ' · ' + count(free)}
         </label>;
       })}
       <div className="row">
@@ -251,7 +251,7 @@ function Document({ id, close, onChanged }: { id: number; close: () => void; onC
   const selected = lines.filter(r => Boolean(r.wheel) === wheels);
   const columns = ['Номер', 'Наименование', 'Номер производителя', 'Сделка', 'Кол-во в документе'];
   function values(row: MoveLine) {
-    return [partNumber(row.number), titleWithCondition(row.title, row.condition),
+    return [partNumber(row.number), moveTitle(row.title, row.condition),
       row.primaryOem ?? '', deals(row.partId), count(row.qty)];
   }
   function table(rows: MoveLine[], detailed = false) {
@@ -260,7 +260,7 @@ function Document({ id, close, onChanged }: { id: number; close: () => void; onC
     </tr></thead>
     <tbody>{rows.map(row => <tr key={row.partId}>
       {detailed ? values(row).map((text, i) => <td key={i}>{text}</td>) : <>
-        <td>{partNumber(row.number)}</td><td>{titleWithCondition(row.title, row.condition)} {row.primaryOem}</td>
+        <td>{partNumber(row.number)}</td><td>{moveTitle(row.title, row.condition)} {row.primaryOem}</td>
         <td>{count(row.qty)}</td><td>{deals(row.partId)}</td>
       </>}
     </tr>)}</tbody></table>;

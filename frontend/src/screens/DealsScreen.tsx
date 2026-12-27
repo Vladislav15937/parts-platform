@@ -9,7 +9,7 @@ import {
   reservationTerm,
 } from '../sales/sales';
 import { partNumber } from '../inventory/partNumber';
-import { titleWithCondition } from '../inventory/catalog';
+import { moveTitle } from '../inventory/moves';
 import { dealProductStatusName, customerName, dealStageStatus, dealStatusName } from '../sales/dealStatus';
 import type {
   DealBoard, DealBoardCard, DealBoardOption, DealFunnelKey, DealListRow, DealsPage,
@@ -403,7 +403,7 @@ function DealsList({ onOpenDeal, products }: { products: boolean; onOpenDeal: (d
                         <td><button type="button" className="button--ghost" onClick={() => onOpenDeal(deal.id)}>
                           №{deal.number}</button></td>
                         <td>{partNumber(item.number)}</td>
-                        <td>{titleWithCondition(item.title, item.condition)} {item.primaryOem}</td>
+                        <td>{moveTitle(item.title, item.condition)} {item.primaryOem}</td>
                         <td>{deal.pickupName ?? '—'}</td>
                         <td>{dealProductStatusName(item.status)}</td>
                         <td>{dealStatusName(deal.status)}</td>

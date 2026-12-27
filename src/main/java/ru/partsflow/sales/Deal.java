@@ -505,7 +505,8 @@ public class Deal {
     /** Предзаказ есть, и обычной отложенной позиции рядом нет: срок резерва такой сделки не «истекает». */
     public boolean hasOnlyPreorder() {
         return hasPreorder()
-                && items.stream().noneMatch(i -> i.getStatus() == DealItemStatus.RESERVED);
+                && items.stream().noneMatch(i -> i.getStatus() == DealItemStatus.RESERVED
+                        || i.getStatus() == DealItemStatus.IN_TRANSIT);
     }
 
     /**
