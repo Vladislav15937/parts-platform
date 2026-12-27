@@ -2,7 +2,8 @@ import type { Rights } from '../access/rights';
 import { LockedAction } from '../ui/LockedAction';
 import { OemWord } from '../inventory/OemWord';
 import { createPortal } from 'react-dom';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useMovesEnabled } from '../features/availability';
 import { ApiError, request } from '../api/client';
 import { useMounted } from '../ui/useMounted';
 import { count, shown } from '../ui/plural';
@@ -102,6 +103,7 @@ function NewMove({ queue, initial, open }: {
   const [items, setItems] = useState<Pick[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const enabled = useMovesEnabled();
   const [requestId] = useState(() => crypto.randomUUID());
   const mounted = useMounted();
   useEffect(() => {
@@ -119,6 +121,7 @@ function NewMove({ queue, initial, open }: {
     {warehouses?.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
   </>;
   async function create() {
+    if (!enabled || busy) return;
     setBusy(true);
     setError('');
     try {
@@ -131,7 +134,7 @@ function NewMove({ queue, initial, open }: {
       if (mounted.current) { setError(message(cause)); setBusy(false); }
     }
   }
-  return <fieldset className="move-form" disabled={busy}>
+  return <fieldset className="move-form" disabled={busy || !enabled}>
     <legend>Новое перемещение</legend>
     <MoveProgress stage="NEW" />
     {error && <p className="note note--error">{error}</p>}
@@ -166,7 +169,7 @@ function NewMove({ queue, initial, open }: {
     {mismatch && <p>Выберите склады отправления и приёмки всех отмеченных заявок</p>}
     {from && from === to && <p>Выберите разные склады</p>}
     <div className="row">
-      <button type="button" disabled={empty || !from || !to || from === to || mismatch || adding
+      <button type="button" disabled={!enabled || busy || empty || !from || !to || from === to || mismatch || adding
         || items.some(i => !(Number(i.quantity) > 0))} onClick={() => void create()}>Создать перемещение</button>
       <button type="button" onClick={() => open(null)}>Отменить</button>
     </div>
@@ -244,8 +247,16 @@ function Document({ rights, id, close, onChanged }: { rights: Rights; id: number
   const header = detail?.header;
   const stage = header?.stage;
   const lines = detail?.lines ?? [];
-  const deals = (partId: number) => detail?.requests.filter(r => r.partId === partId)
-    .map(r => count(r.dealNumber)).join(', ') || '—';
+  const dealNumbers = useMemo(() => {
+    const grouped = new Map<number, string[]>();
+    for (const row of detail?.requests ?? []) {
+      const numbers = grouped.get(row.partId) ?? [];
+      numbers.push(count(row.dealNumber));
+      grouped.set(row.partId, numbers);
+    }
+    return grouped;
+  }, [detail]);
+  const deals = (partId: number) => dealNumbers.get(partId)?.join(', ') ?? '—';
   const selected = lines.filter(r => Boolean(r.wheel) === wheels);
   const columns = ['Номер', 'Наименование', 'Номер производителя', 'Сделка', 'Кол-во в документе'];
   function values(row: MoveLine) {

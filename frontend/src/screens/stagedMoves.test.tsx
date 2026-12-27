@@ -114,7 +114,9 @@ it('вкладки подробностей разделяют запчасти 
     { partId: 31, number: 347, title: 'Дверь задняя', primaryOem: 'A47', qty: 1 },
     { partId: 42, number: 400, title: 'Шина зимняя', wheel: true, qty: 2 },
   ];
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ header, lines, requests: [], history: [] })));
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ header, lines, requests: [
+    { partId: 31, dealNumber: 16 }, { partId: 42, dealNumber: 17 }, { partId: 31, dealNumber: 18 },
+  ], history: [] })));
   const print = vi.spyOn(window, 'print').mockImplementation(() => {});
   try {
     const props = { opened: 4, open: () => {}, onChanged: () => {} };
@@ -124,6 +126,7 @@ it('вкладки подробностей разделяют запчасти 
     fireEvent.click(details);
     expect(container.textContent).toContain('Кол-во в документе');
     expect(container.textContent).toContain('A47');
+    expect(container.textContent).toContain('16, 18');
     const download = screen.getByRole('button', { name: 'Скачать таблицу' });
     expect(download.hasAttribute('disabled')).toBe(true);
     expect(download.getAttribute('title')).toBeTruthy();
@@ -137,6 +140,7 @@ it('вкладки подробностей разделяют запчасти 
     const sheet = document.querySelector('body > .move-invoice');
     expect(sheet?.textContent).toContain('Накладная на перемещение №18');
     expect(sheet?.textContent).toContain('Дверь задняя');
+    expect(sheet?.textContent).toContain('16, 18');
     expect(sheet?.textContent).toContain('Шина зимняя');
     expect(sheet?.textContent).not.toContain('История документа');
     expect(sheet?.querySelector('button')).toBeNull();
@@ -310,4 +314,64 @@ it('удаление из журнала обновляет реестр пер�
   expect(await screen.findByText('Удалён')).toBeTruthy();
   expect(await screen.findByText('Выполнен (Удалён)')).toBeTruthy();
   expect(screen.getByText('Выполненные').getAttribute('aria-pressed')).toBe('true');
+});
+
+it('при сбое проверки сохраняются форма и ключ повтора, при выключении доступ закрывается', async () => {
+  let available: boolean | null = true;
+  const sent: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/features') return available === null
+      ? new Response('', { status: 503 }) : Response.json({ stagedMoves: available });
+    if (url.includes('warehouses')) return Response.json([{ id: 2, name: 'Север' }, { id: 3, name: 'Юг' }]);
+    if (url.endsWith('/queue')) return Response.json([{ id: 21, fromWarehouseId: 2, toWarehouseId: 3,
+      fromWarehouse: 'Север', toWarehouse: 'Юг', qty: 1, title: 'Руль', number: 5, dealNumber: 128, partId: 4 }]);
+    if (url.includes('/api/parts/catalog')) return Response.json({
+      total: 1, rows: [{ id: 7, number: 8, title: 'Дверь', stock: { 2: 3 } }],
+    });
+    if (url === '/api/stock/transfers' && init?.method === 'POST') {
+      sent.push(JSON.parse(String(init.body)));
+      throw new Error('Обрыв');
+    }
+    return Response.json([]);
+  }));
+  render(<FeatureAvailability><StockMovesScreen rights={rightsAs('OWNER')} /></FeatureAvailability>);
+  fireEvent.click(await screen.findByRole('checkbox'));
+  fireEvent.click(screen.getByText('Новое перемещение'));
+  await screen.findAllByRole('option', { name: 'Север' });
+  fireEvent.change(screen.getByLabelText('Откуда'), { target: { value: '2' } });
+  fireEvent.change(screen.getByLabelText('Куда'), { target: { value: '3' } });
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Рейс в пятницу' } });
+  fireEvent.click(screen.getByText('+ Добавить'));
+  fireEvent.click(screen.getByText('Автозапчасти'));
+  fireEvent.click(await screen.findByRole('checkbox'));
+  fireEvent.click(screen.getByText('Закрыть'));
+  fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '2' } });
+  const create = () => screen.getByRole('button', { name: 'Создать перемещение' }) as HTMLButtonElement;
+  fireEvent.click(create());
+  await screen.findByText('Нет связи с сервером');
+  expect(sent[0]).toMatchObject({ requests: [21], items: [{ partId: 7, quantity: 2 }],
+    fromWarehouseId: 2, toWarehouseId: 3, note: 'Рейс в пятницу', requestId: expect.any(String) });
+  available = null;
+  fireEvent.focus(window);
+  await screen.findByText(/Не удалось узнать доступность/);
+  expect(create().disabled).toBe(true);
+  fireEvent.click(create());
+  expect(sent).toHaveLength(1);
+  available = true;
+  fireEvent.focus(window);
+  await waitFor(() => expect(create().disabled).toBe(false));
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+  expect(screen.getByDisplayValue('Рейс в пятницу')).toBeTruthy();
+  fireEvent.click(create());
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent[1]).toEqual(sent[0]);
+  available = false;
+  fireEvent.focus(window);
+  await waitFor(() => expect(screen.queryByText('Создать перемещение')).toBeNull());
+  expect(screen.queryByText('Новое перемещение')).toBeNull();
+  available = true;
+  fireEvent.focus(window);
+  await screen.findByRole('button', { name: 'Новое перемещение' });
+  expect(screen.queryByText('Создать перемещение')).toBeNull();
 });

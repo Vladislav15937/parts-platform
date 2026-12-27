@@ -33,8 +33,9 @@ final class MoveTable {
             for (Line line : page) {
                 String deals = line.dealNumbers().stream().map(numbers::format).collect(Collectors.joining(", "));
                 var condition = line.condition() == null ? null : PartCondition.valueOf(line.condition());
+                // Номер производителя у таблицы в собственной колонке.
                 String title = condition == PartCondition.USED && USED_MARK.matcher(line.title()).find()
-                        ? line.title() : PartCondition.named(line.title(), condition);
+                        ? line.title() : PartNaming.format(line.title(), condition, null);
                 row(out, numbers.format(line.number()), title, line.primaryOem(),
                         deals.isEmpty() ? "—" : deals, numbers.format(line.qty()));
             }

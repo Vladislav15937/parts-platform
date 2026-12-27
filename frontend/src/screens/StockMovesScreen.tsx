@@ -1,4 +1,4 @@
-import { useMovesEnabled } from '../features/availability';
+import { useMovesAvailability } from '../features/availability';
 import { StagedMoves } from './StagedMoves';
 import { partNumber } from '../inventory/partNumber';
 import { Fragment, useCallback, useEffect, useState } from 'react';
@@ -25,9 +25,16 @@ import { useMounted } from '../ui/useMounted';
  * ответ на «что уехало», но восемнадцать строк вместо тысячи с лишним.
  */
 export function StockMovesScreen({ rights }: { rights: Rights }) {
-  const enabled = useMovesEnabled();
+  const availability = useMovesAvailability();
+  const enabled = availability === true;
   const [deletedId, setDeletedId] = useState<number | null>(null);
   const [opened, open] = useState<number | 'new' | null>(null);
+  // При временном сбое сохраняем заполненную форму вместе с ключом
+  // повтора. При подтверждённом выключении закрываем документ.
+  const showMoves = enabled || (availability === null && opened === 'new');
+  useEffect(() => {
+    if (availability === false) open(null);
+  }, [availability]);
   const [documents, setDocuments] = useState<MoveDocument[] | null>(null);
   const [error, setError] = useState('');
 
@@ -169,11 +176,11 @@ export function StockMovesScreen({ rights }: { rights: Rights }) {
 
   return (
     <section className="screen screen--wide">
-      {enabled && <>
+      {showMoves && <>
         <h2>Перемещения</h2>
         <StagedMoves rights={rights} deletedId={deletedId} opened={opened} open={open} onChanged={reload} />
       </>}
-      {(!enabled || opened === null) && <>
+      {(!showMoves || opened === null) && <>
       <h2>Перевозки</h2>
 
       {error !== '' && <p className="note note--error">{error}</p>}
