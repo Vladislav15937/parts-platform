@@ -149,8 +149,54 @@ it('при переполнении очереди останавливает н
   fireEvent.click(await screen.findByText('Привязать товары'));
   for (let i = 0; i < 65; i++) read('Этикетка товара или той же полки', String(i + 100));
   await screen.findByText(/Сканер опередил ответы склада/);
-  release();
-  await screen.findByText(/Добавлен товар № 731/);
+  await act(async () => { release(); await gate; });
+  expect(screen.queryByText(/Добавлен товар № 731/)).toBeNull();
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(put).not.toHaveBeenCalled();
+});
+
+it('отложенный ответ переполненного набора не подтверждает его после открытия следующего', async () => {
+  let releaseLabel!: () => void;
+  let releaseWrite!: () => void;
+  const label = new Promise<void>(resolve => { releaseLabel = resolve; });
+  const write = new Promise<void>(resolve => { releaseWrite = resolve; });
+  const put = vi.fn();
+  let firstLabel = true;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, options: RequestInit) => {
+    if (path.includes('/label?')) {
+      if (firstLabel) { firstLabel = false; await label; }
+      return new Response('[]');
+    }
+    if (path.includes('/item?')) return new Response(JSON.stringify(path.includes('732') ? second : first));
+    if (options.method === 'PUT') {
+      put(JSON.parse(String(options.body)));
+      await write;
+      return new Response('{}');
+    }
+    return new Response(JSON.stringify({ items: [], total: 0 }));
+  }));
+  render(<ShelfBinding onChanged={() => {}} />);
+  const scanner = 'Этикетка товара или той же полки';
+  async function start(number: string) {
+    fireEvent.click(screen.getByText('Сканировать полку'));
+    read('Этикетка полки', shelf);
+    fireEvent.click(await screen.findByText('Привязать товары'));
+    read(scanner, number);
+    await screen.findByText(new RegExp('Добавлен товар № ' + number));
+  }
+  await start('731');
+  read(scanner, shelf);
+  for (let i = 0; i < 64; i++) read(scanner, '732');
+  await screen.findByText(/Сканер опередил ответы склада/);
+  fireEvent.click(screen.getByText('Отмена'));
+  await start('732');
+  await act(async () => { releaseLabel(); await label; });
+  expect(put).not.toHaveBeenCalled();
+  read(scanner, shelf);
+  await screen.findByText('Сохраняем набор на складе…');
+  expect((screen.getByRole('button', { name: 'Отмена' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(put.mock.calls).toEqual([[[{number: 732, revision: 'r2'}]]]);
+  await act(async () => { releaseWrite(); await write; });
+  await screen.findByText(/Привязано к полке/);
 });

@@ -29,6 +29,12 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
   const [error, setError] = useState('');
   const mounted = useMounted();
   const pending = useRef(false);
+  const scope = useRef<AbortController | null>(null);
+  const session = scope.current;
+  const current = () => mounted.current && session !== null && !session.signal.aborted;
+  const writing = useRef(false);
+  const [uncertain, setUncertain] = useState(false);
+  const [saving, setSaving] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const [queue, setQueue] = useState<Array<{ code: string; manual: boolean }>>([]);
   const queued = useRef(queue);
@@ -42,14 +48,25 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
     if (!next || activeScan.current === next || busy || pending.current || !open) return;
     activeScan.current = next;
     void scan(next.code, next.manual).then(() => {
-      if (mounted.current) setQueue(rest => rest[0] === next ? rest.slice(1) : rest);
+      if (current()) setQueue(rest => rest[0] === next ? rest.slice(1) : rest);
     });
   });
 
-  function close() {
+  function invalidate() {
+    scope.current?.abort();
+    queued.current = [];
     setQueue([]);
+    pending.current = false;
+    setBusy(false);
+    writing.current = false;
+    setSaving(false);
+  }
+
+  function close() {
+    invalidate();
     setChoice(null);
     setOverflow(false);
+    setUncertain(false);
     setOpen(false);
     setAddress('');
     setContents(null);
@@ -62,24 +79,30 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
   }
 
   async function run(work: () => Promise<void>) {
-    if (pending.current) return;
+    if (!current() || pending.current) return;
     pending.current = true;
     setBusy(true);
     setError('');
     try {
       await work();
     } catch (cause) {
-      if (!mounted.current) return;
+      if (!current()) return;
       setCamera(false);
-      const problem = cause instanceof ApiError && cause.kind !== 'transient'
+      const lostConfirmation = writing.current && (!(cause instanceof ApiError) || cause.kind === 'transient');
+      if (lostConfirmation) setUncertain(true);
+      const problem = lostConfirmation
+        ? 'Нет подтверждения от склада. Запись могла сохраниться. Повторите подтверждение той же полки.'
+        : cause instanceof ApiError && cause.kind !== 'transient'
         ? cause.message : 'Нет ответа от склада. Повторите сканирование.';
       const missed = queued.current.length > 1;
       setQueue([]);
       setError(!missed ? problem
         : problem + ' Следующие этикетки нужно отсканировать ещё раз.');
     } finally {
-      pending.current = false;
-      if (mounted.current) {
+      if (current()) {
+        pending.current = false;
+        writing.current = false;
+        setSaving(false);
         setBusy(false);
         input.current?.focus();
       }
@@ -87,10 +110,10 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
   }
 
   function enqueue(code: string, manual: boolean) {
-    if (overflow || choice) return;
+    if (!current() || writing.current || overflow || choice) return;
     if (queued.current.length >= 64) {
+      invalidate();
       setCamera(false);
-      setQueue([]);
       setOverflow(true);
       setError('Сканер опередил ответы склада. Отмените набор и отсканируйте товары заново.');
       return;
@@ -110,11 +133,15 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
   }
 
   async function confirm() {
+    if (!current() || writing.current) return;
     if (!selected.length) throw new ApiError('permanent', 400, 'Сначала добавьте товары.');
+    writing.current = true;
+    setSaving(true);
+    setCamera(false);
     await request(`/api/parts/shelves/${address}`, {
       method: 'PUT', body: selected.map(({ number, revision }) => ({ number, revision })),
     });
-    if (!mounted.current) return;
+    if (!current()) return;
     close();
     setMessage(`Привязано к полке ${address}: ${goods(selected.length)}.`);
     onChanged();
@@ -125,16 +152,19 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
       const code = raw.trim();
       const shelf = byNumber ? null : normalizeAddress(code);
       setMessage('');
-      if (!address) {
+      if (uncertain) {
+        if (shelf !== address) throw new ApiError('permanent', 400, 'Для повтора отсканируйте ту же полку.');
+        await confirm();
+      } else if (!address) {
         setCamera(false);
         if (!shelf) throw new ApiError('permanent', 400, 'Отсканируйте этикетку полки с адресом из пяти частей.');
         const found = await readShelf(shelf);
-        if (!mounted.current) return;
+        if (!current()) return;
         setAddress(shelf);
         setContents(found);
       } else if (collecting && shelf !== null) {
         const matches = await request<Item[]>(`/api/parts/shelves/label?code=${encodeURIComponent(code)}`);
-        if (!mounted.current) return;
+        if (!current()) return;
         if (matches.length) {
           setChoice({ items: matches, same: shelf === address });
           setCamera(false);
@@ -147,7 +177,7 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
       } else if (collecting) {
         const params = new URLSearchParams({ code, manual: String(byNumber) });
         const item = await request<Item>(`/api/parts/shelves/item?${params}`);
-        if (!mounted.current) return;
+        if (!current()) return;
         add(item);
         setManual(false);
       }
@@ -156,7 +186,7 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
 
   const hint = !address ? 'Этикетка полки' : manual ? PART_NUMBER_TITLE : 'Этикетка товара или той же полки';
   return <>
-    {!open ? <button type="button" onClick={() => { setOpen(true); setMessage(''); }}>
+    {!open ? <button type="button" onClick={() => { scope.current = new AbortController(); setOpen(true); setMessage(''); }}>
       Сканировать полку
     </button> : <div className="card">
       {address && <h3>Полка {address}</h3>}
@@ -167,7 +197,7 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
           <p>Показано {contents.items.length} из {contents.total}</p>
           <button type="button" disabled={busy} onClick={() => void run(async () => {
             const next = await readShelf(address, contents.items.at(-1)?.number);
-            if (mounted.current) setContents({ items: [...contents.items, ...next.items], total: next.total });
+            if (current()) setContents({ items: [...contents.items, ...next.items], total: next.total });
           })}>Показать ещё</button>
         </>}
       </>}
@@ -187,7 +217,7 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
           setChoice(null); void run(confirm);
         }}>Завершить набор на полке {address}</button>}
       </>}
-      {!choice && !overflow && (!address || collecting) && <form onSubmit={event => {
+      {!choice && !overflow && !saving && (!address || collecting) && <form onSubmit={event => {
         event.preventDefault();
         const code = typed.trim();
         if (!code) return;
@@ -200,12 +230,12 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
         <div className="filter-row">
           <button type="submit" disabled={!typed.trim()}>{manual ? 'Добавить' : 'Прочитать'}</button>
           <button type="button" disabled={busy} onClick={() => { setManual(false); setCamera(true); }}>Сканировать</button>
-          {collecting && !manual && <button type="button" disabled={busy}
+          {collecting && !manual && !uncertain && <button type="button" disabled={busy}
             onClick={() => { setManual(true); setTyped(''); }}>Вручную</button>}
         </div>
       </form>}
-      <button type="button" className="button--ghost" disabled={busy} onClick={() => { close(); setMessage(''); }}>Отмена</button>
-      {busy && <p role="status">Ждём ответ склада…</p>}
+      <button type="button" className="button--ghost" disabled={saving} onClick={() => { if (writing.current) return; close(); setMessage(''); if (uncertain) onChanged(); }}>{uncertain ? 'Закрыть' : 'Отмена'}</button>
+      {busy && <p role="status">{saving ? 'Сохраняем набор на складе…' : 'Ждём ответ склада…'}</p>}
     </div>}
     {error && <p className="note note--error" role="alert">{error}</p>}
     {message && <p className="note" role="status">{message}</p>}
