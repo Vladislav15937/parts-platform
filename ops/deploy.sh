@@ -1248,7 +1248,7 @@ undo_copy() {
     # Профили — обратно на одну сборку. Оставленные «blue,green», они
     # подняли бы неудавшуюся сборку первым же `up -d` без имени сервиса.
     run set_env COMPOSE_PROFILES "$ACTIVE_COLOR" || bad=1
-    run unfreeze_db "$SOURCE_DB" || bad=1
+    run unfreeze_if_frozen "$SOURCE_DB" || bad=1
     if [ "$bad" != 0 ]; then
         red "Откат прошёл не целиком — метку незаконченной выкладки оставляю: ops/deploy.sh --abort"
         return 1
@@ -2505,7 +2505,7 @@ selftest() {
     before "тег ячейки переносится после остановки старой" "stop app-blue" "set_env APP_IMAGE_TAG $sha"
     absent "СТАРАЯ СБОРКА НА КОПИЮ НЕ СМОТРИТ: её база не переписывается" "set_env APP_DB_BLUE"
     absent "старая сборка не перезапускается" "up -d app-blue"
-    absent "старая база остаётся замороженной — возврат первых минут" "unfreeze_db $blue_db"
+    absent "старая база остаётся замороженной — возврат первых минут" "unfreeze_if_frozen $blue_db"
     absent "удачная выкладка копию не удаляет" "drop_db $copy"
     case "$plan" in
         *"ЗАПИСЬ:"*) say "выкладка оставляет запись" ;;
@@ -2528,9 +2528,9 @@ selftest() {
         before "отказ на «${broken}»: новая сборка гаснет раньше удаления копии" \
             "stop app-green" "drop_db $copy"
         before "отказ на «${broken}»: копия удаляется раньше открытия записи в прежней базе" \
-            "drop_db $copy" "unfreeze_db $blue_db"
+            "drop_db $copy" "unfreeze_if_frozen $blue_db"
         before "отказ на «${broken}»: метка снимается последней" \
-            "unfreeze_db $blue_db" "=set_env DEPLOY_COPY_DB "
+            "unfreeze_if_frozen $blue_db" "=set_env DEPLOY_COPY_DB "
         present "отказ на «${broken}»: зелёной возвращается прежняя база" "set_env APP_DB_GREEN $green_db"
         before "отказ на «${broken}»: профили возвращаются на одну сборку" \
             "drop_db $copy" "=set_env COMPOSE_PROFILES blue"
@@ -2555,7 +2555,7 @@ selftest() {
     absent "отказ продажи: самопроверки не гонялись" "deploy-checks.sh"
     absent "отказ продажи: копия даже не замораживалась" "freeze_db $copy"
     present "отказ продажи: копия удаляется вместе с записанным в неё" "drop_db $copy"
-    present "отказ продажи: запись в прежней базе открывается" "unfreeze_db $blue_db"
+    present "отказ продажи: запись в прежней базе открывается" "unfreeze_if_frozen $blue_db"
     fresh_env
     plan_of app-blue --tag "$sha"
 
@@ -2692,7 +2692,7 @@ selftest() {
     plan_of app-blue --abort
     [ "$code" = 0 ] && say "--abort по метке проходит" || nope "--abort по метке упал: $plan"
     before "--abort: трафик возвращается раньше удаления копии" "switch-build.sh blue" "drop_db $copy"
-    before "--abort: копия удаляется раньше открытия записи" "drop_db $copy" "unfreeze_db $blue_db"
+    before "--abort: копия удаляется раньше открытия записи" "drop_db $copy" "unfreeze_if_frozen $blue_db"
     absent "--abort: запись в копии не открывается" "unfreeze_db $copy"
     fresh_env
     plan_of app-blue --abort

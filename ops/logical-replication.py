@@ -237,6 +237,24 @@ class Copy:
         if same_locale != 't':
             raise ValueError("Шаблон PostgreSQL имеет другую локаль, кодировку или табличное пространство. Выберите снимок")
 
+    def database_settings(self, db):
+        # Эти свойства хранятся в общем каталоге кластера. pg_dump без
+        # --create их не включает. Собственная заморозка выкладки временная.
+        return self.sql("postgres", f"""
+            SELECT md5(jsonb_build_array(
+                d.datdba, d.datconnlimit, d.datallowconn, d.datistemplate, d.dattablespace,
+                d.encoding, d.datlocprovider, d.datcollate, d.datctype, d.daticulocale,
+                d.daticurules, d.datcollversion, shobj_description(d.oid,'pg_database'),
+                (SELECT jsonb_agg(jsonb_build_array(l.provider,l.label) ORDER BY l.provider)
+                 FROM pg_shseclabel l WHERE l.classoid='pg_database'::regclass AND l.objoid=d.oid),
+                (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.grantor,a.grantee,a.privilege_type)
+                 FROM aclexplode(coalesce(d.datacl,acldefault('d',d.datdba))) a),
+                (SELECT jsonb_agg(jsonb_build_array(s.setrole, val) ORDER BY s.setrole,val)
+                 FROM pg_db_role_setting s CROSS JOIN LATERAL unnest(s.setconfig) val
+                 WHERE s.setdatabase=d.oid AND (s.setrole<>0 OR
+                     split_part(val,'=',1)<>'default_transaction_read_only'))
+            )::text) FROM pg_database d WHERE d.datname={literal(db)}""")
+
     def create_db(self):
         owner = self.sql("postgres", "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=" + literal(self.src))
         self.sql("postgres", f"CREATE DATABASE {ident(self.dst)} TEMPLATE template0 OWNER {ident(owner)}")
@@ -253,6 +271,7 @@ class Copy:
         script = self.schema()
         self.name = "pf_" + uuid.uuid4().hex
         self.state = dict(source=self.src, target=self.dst, name=self.name, ddl=self.digest(script))
+        self.state["database_settings"] = self.database_settings(self.src)
         with self.path.open("x") as f:
             json.dump(self.state, f)
         self.create_db()
@@ -332,6 +351,9 @@ class Copy:
         raise ValueError("Состояния последовательностей источника и копии различаются")
 
     def late_schemas(self):
+        for db in (self.src, self.dst):
+            if self.database_settings(db) != self.state.get("database_settings"):
+                raise ValueError("Настройки или права базы изменились либо не перенесены в копию")
         late = self.namespaces(self.src) - self.namespaces(self.dst)
         if any(not re.fullmatch(r't_\d{6,}', ns) for ns in late):
             raise ValueError("В источнике появилась неизвестная схема")

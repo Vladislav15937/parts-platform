@@ -591,6 +591,33 @@ class Cell:
         if remains != "0" or list(self.root.glob(".logical-*.json")):
             raise ProbeError("После выкладки остались слот, подписка, публикация или метка подготовки")
 
+    def early_refusal(self):
+        # Незавершённая запись должна закоммититься в том же соединении
+        # после отказа подготовки. Откат не должен оборвать пул источника.
+        self.sql(self.source_db, "CREATE UNLOGGED TABLE early_refusal_probe(value int)")
+        args = ["docker", "compose", "-p", self.project, "-f", str(self.root / "docker-compose.prod.yml"),
+                "--env-file", str(self.root / ".env"), "exec", "-T", "-e", "PGAPPNAME=early_refusal_0119",
+                "postgres", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "cellowner", "-d", self.source_db]
+        with subprocess.Popen(args, cwd=self.root, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as client:
+            try:
+                client.stdin.write("BEGIN; INSERT INTO early_refusal_probe VALUES(17);\n")
+                client.stdin.flush()
+                wait_for(lambda: self.sql(self.source_db, """SELECT count(*) FROM pg_stat_activity
+                    WHERE application_name='early_refusal_0119' AND state='idle in transaction'""") == "1")
+                refused = subprocess.run(["bash", "ops/deploy.sh", "--tag", self.sha], cwd=self.root,
+                    env=dict(self.env, DEPLOY_COPY_METHOD="logical"), capture_output=True, text=True, timeout=180)
+                if not refused.returncode or "вне договора репликации" not in refused.stdout + refused.stderr:
+                    raise ProbeError("Выкладка не отказала до заморозки на неподдерживаемой таблице")
+                client.communicate("COMMIT;\n", timeout=15)
+                if client.returncode or self.sql(self.source_db, "TABLE early_refusal_probe") != "17":
+                    raise ProbeError("Ранний отказ оборвал клиентскую транзакцию")
+            finally:
+                if client.poll() is None:
+                    client.kill()
+                self.sql(self.source_db, "DROP TABLE early_refusal_probe")
+        log("Открытая транзакция сохранила запись после раннего отказа выкладки")
+
     def replication_rules(self):
         # Своя пара баз в том же кластере. У рабочего писателя другая база.
         source = "rules_" + uuid.uuid4().hex[:12]
@@ -638,6 +665,19 @@ class Cell:
             self.sql("postgres", f"DROP DATABASE {target};")
             self.sql("postgres", f"ALTER DATABASE {source} RESET default_transaction_read_only")
             invoke("prepare")
+            self.sql("postgres", f"ALTER DATABASE {source} SET statement_timeout='5s'")
+            invoke("refresh", failure="Настройки или права базы")
+            self.sql("postgres", f"ALTER DATABASE {source} SET default_transaction_read_only=on")
+            invoke("finish", failure="Настройки или права базы")
+            self.sql("postgres", f"ALTER DATABASE {source} RESET default_transaction_read_only")
+            self.sql("postgres", f"ALTER DATABASE {source} RESET statement_timeout")
+            self.sql("postgres", f"ALTER ROLE cellowner IN DATABASE {target} SET work_mem='8MB'")
+            invoke("refresh", failure="Настройки или права базы")
+            self.sql("postgres", f"ALTER ROLE cellowner IN DATABASE {target} RESET work_mem")
+            self.sql("postgres", f"REVOKE TEMP ON DATABASE {source} FROM PUBLIC")
+            invoke("refresh", failure="Настройки или права базы")
+            self.sql("postgres", f"GRANT TEMP ON DATABASE {source} TO PUBLIC")
+            log("Изменения настройки базы, настройки роли и прав доступа остановили переключение")
             self.sql(source, "ALTER TABLE items ADD COLUMN note text")
             if self.sql(target, "SELECT count(*) FROM information_schema.columns WHERE table_name='items' AND column_name='note'") != "0":
                 raise ProbeError("Проба не отличила DDL источника от DDL нового образа")
@@ -661,6 +701,8 @@ class Cell:
     def run(self):
         try:
             self.start()
+            if self.logical_pair:
+                self.early_refusal()
             baseline = self.exercise("snapshot")
             if self.logical_pair:
                 require_complete(baseline)
