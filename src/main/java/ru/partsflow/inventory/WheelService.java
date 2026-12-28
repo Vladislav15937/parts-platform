@@ -147,23 +147,6 @@ public class WheelService {
     }
 
     /**
-     * Износ в миллиметрах для прежнего образа — до снятия {@code wear_mm}.
-     *
-     * <p>Колонка остаётся одним релизом (expand/contract, {@code tenant/093}):
-     * откатанное приложение читает только её, и колесо, заведённое после
-     * перехода на проценты, иначе уехало бы у него на Дром без износа. Пересчёт
-     * тот же, каким переносы клали проценты в миллиметры до 0340: от восьми мм
-     * новой шины. Снимается вместе с колонкой — следующим changeset'ом.
-     */
-    static BigDecimal legacyMillimetres(Integer percent) {
-        if (percent == null) {
-            return null;
-        }
-        return new BigDecimal("8").multiply(BigDecimal.valueOf(100 - percent))
-                .divide(BigDecimal.valueOf(100), 1, java.math.RoundingMode.HALF_UP);
-    }
-
-    /**
      * Заводит комплект: {@code quantity} одинаковых колёс под общим номером.
      *
      * @return номера заведённых карточек
@@ -280,18 +263,18 @@ public class WheelService {
         return jdbc.update("""
                 INSERT INTO part_wheel (part_id, kind, set_no, set_pieces, diameter,
                                         tyre_width, tyre_height, construction, tyre_type,
-                                        season, wear_percent, wear_mm, made_year,
+                                        season, wear_percent, made_year,
                                         disc_type, disc_width, offset_mm, bolt_pattern,
                                         hub_bore, brand, model, disc_brand, disc_model,
                                         marking_type, tread_type, run_flat, light_truck,
                                         speed_index, load_index)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?, ?, ?)
+                        ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (part_id) DO NOTHING""",
                 partId, request.kind(), setNo, setPieces, request.diameter(),
                 request.tyreWidth(), request.tyreHeight(), request.construction(),
                 request.tyreType(), request.season(), request.wearPercent(),
-                legacyMillimetres(request.wearPercent()), request.madeYear(),
+                request.madeYear(),
                 request.discType(), request.discWidth(), request.offsetMm(),
                 request.boltPattern(), request.hubBore(), request.brand(), request.model(),
                 request.discBrand(), request.discModel(),
