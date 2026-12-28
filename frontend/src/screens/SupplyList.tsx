@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 
 import { ApiError } from '../api/client';
 import {
@@ -30,6 +30,7 @@ import { SupplySummaryBlock } from './SupplySummaryBlock';
  */
 interface Props {
   supplies: SupplyRef[];
+  revision?: number;
   online: boolean;
   /** Поставка изменилась: справочник приёмки надо перечитать. */
   onChanged: () => void;
@@ -68,7 +69,7 @@ export function supplyStatusTitle(status: string): string {
   return STATUSES[status] ?? status;
 }
 
-export function SupplyList({ supplies, online, onChanged, canExpect = false }: Props) {
+export function SupplyList({ supplies, online, onChanged, canExpect = false, revision = 0 }: Props) {
   const [openId, setOpenId] = useState<number | null>(null);
   // Ожидаемый товар — своя панель под строкой, независимая от списка машин.
   const [expectedId, setExpectedId] = useState<number | null>(null);
@@ -84,6 +85,20 @@ export function SupplyList({ supplies, online, onChanged, canExpect = false }: P
   const [failure, setFailure] = useState<string | null>(null);
   // Почему это общий хук, а не ref с эффектом на месте, — в ui/useMounted.ts.
   const mounted = useMounted();
+
+  useEffect(() => {
+    if (openId === null) return;
+    let active = true;
+    setLoadingCars(true);
+    setCarsFailure(null);
+    donorsOfSupply(openId)
+      .then((found) => { if (active) setCars(found); })
+      .catch((cause: unknown) => {
+        if (active) setCarsFailure(cause instanceof ApiError ? cause.message : 'Машины партии не загрузились');
+      })
+      .finally(() => { if (active) setLoadingCars(false); });
+    return () => { active = false; };
+  }, [openId, revision]);
 
   if (supplies.length === 0) {
     return (
@@ -158,7 +173,7 @@ export function SupplyList({ supplies, online, onChanged, canExpect = false }: P
                     <button
                       type="button"
                       className="button--ghost"
-                      onClick={() => void toggle(supply.id)}
+                      onClick={() => setOpenId(openId === supply.id ? null : supply.id)}
                     >
                       {openId === supply.id ? 'Свернуть' : 'Машины'}
                     </button>
@@ -176,7 +191,7 @@ export function SupplyList({ supplies, online, onChanged, canExpect = false }: P
                 {summaryId === supply.id && (
                   <tr>
                     <td colSpan={5}>
-                      <SupplySummaryBlock supplyId={supply.id} />
+                      <SupplySummaryBlock key={revision} supplyId={supply.id} />
                     </td>
                   </tr>
                 )}
@@ -227,28 +242,6 @@ export function SupplyList({ supplies, online, onChanged, canExpect = false }: P
         </ul>
       </>
     );
-  }
-
-  async function toggle(id: number): Promise<void> {
-    if (openId === id) {
-      setOpenId(null);
-      return;
-    }
-    setOpenId(id);
-    setCars(null);
-    setCarsFailure(null);
-    setLoadingCars(true);
-    try {
-      const found = await donorsOfSupply(id);
-      if (mounted.current) setCars(found);
-    } catch (cause) {
-      if (mounted.current) {
-        setCarsFailure(
-          cause instanceof ApiError ? cause.message : 'Машины партии не загрузились');
-      }
-    } finally {
-      if (mounted.current) setLoadingCars(false);
-    }
   }
 
   async function arrive(supply: SupplyRef): Promise<void> {

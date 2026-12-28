@@ -32,9 +32,12 @@ describe('карточка машины', () => {
       if (url.includes('/api/catalog/vehicles')) {
         return json({
           loadedAt: new Date().toISOString(),
-          brands: [{ id: 1, slug: 'toyota', name: 'Toyota', nameRu: 'Тойота' }],
-          models: [],
-          generations: [],
+          brands: [
+            { id: 1, slug: 'toyota', name: 'Toyota', nameRu: 'Тойота' },
+            { id: 2, slug: 'nissan', name: 'Nissan', nameRu: 'Ниссан' },
+          ],
+          models: [{ id: 10, brandId: 1, name: 'Camry' }, { id: 20, brandId: 2, name: 'Note' }],
+          generations: [{ id: 100, modelId: 10, name: 'XV30' }, { id: 200, modelId: 20, name: 'E11' }],
         });
       }
       if (url.endsWith('/api/intake/donor-vocabulary')) {
@@ -45,10 +48,19 @@ describe('карточка машины', () => {
           drive: [{ code: 'FWD', title: 'Передний' }, { code: 'AWD', title: 'Полный' }],
         });
       }
+      if (url.endsWith('/api/intake/supplies/5/summary')) {
+        const zero = { count: 0, amount: 0 };
+        return json({
+          receipts: { drafts: zero, done: zero, cancelled: zero, total: zero },
+          goods: { remaining: 0, sold: 0, writtenOff: 0, total: 0 },
+          donors: { count: put === null || put.supplyId === 5 ? 1 : 0, cost: 0 },
+        });
+      }
       if (url.endsWith('/api/intake/donors/7') && method === 'PUT') {
         puts += 1;
         put = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        return json({ ...details({ year: put.year as number }), renamed });
+        const saved = details({ year: put.year as number });
+        return json({ ...saved, form: { ...saved.form, ...put }, renamed });
       }
       if (url.endsWith('/api/intake/donors/7')) {
         return json(details({ year: 2003 }));
@@ -147,6 +159,50 @@ describe('карточка машины', () => {
     expect(screen.getByText('2004')).toBeTruthy();
   });
 
+  it('исправляет машину и поставку у донора с позициями', async () => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
+    fireEvent.click(await screen.findByRole('button', { name: '✎ Изменить' }));
+    const card = within(screen.getByText('Сохранить').closest('.donor-view') as HTMLElement);
+    for (const field of ['Марка', 'Модель', 'Поколение', 'Поставка']) {
+      fireEvent.click(card.getByRole('button', { name: `Изменить: ${field}` }));
+    }
+    const select = (name: string) => card.getByLabelText<HTMLSelectElement>(name);
+    expect(select('Марка').selectedOptions[0]?.textContent).toBe('Toyota');
+    expect(select('Модель').value).toBe('10');
+    expect(select('Поколение').value).toBe('100');
+    expect(select('Поставка').value).toBe('5');
+    fireEvent.change(card.getByLabelText('Поиск марки'), { target: { value: 'нисс' } });
+    expect(card.getByRole('option', { name: 'Nissan' })).toBeTruthy();
+    fireEvent.change(select('Марка'), { target: { value: '2' } });
+    expect(select('Модель').value).toBe('');
+    expect(card.queryByLabelText('Поколение')).toBeNull();
+    expect(card.queryByRole('option', { name: 'Camry' })).toBeNull();
+    fireEvent.change(select('Модель'), { target: { value: '20' } });
+    fireEvent.change(select('Поколение'), { target: { value: '200' } });
+    fireEvent.change(card.getByLabelText('Поиск поставки'), { target: { value: '17' } });
+    fireEvent.change(select('Поставка'), { target: { value: '6' } });
+    fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(put).toMatchObject({
+      brandId: 2, modelId: 20, generationId: 200, supplyId: 6, color: 'Черный',
+    }));
+  });
+
+  it('пустая поставка отправляет null', async () => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    const row = (await screen.findByText('Контейнер №16')).closest('tr') as HTMLElement;
+    fireEvent.click(within(row).getByRole('button', { name: 'Итоги' }));
+    expect(await screen.findByText('Всего — 1 шт. (себестоимость 0 руб.)')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
+    fireEvent.click(await screen.findByRole('button', { name: '✎ Изменить' }));
+    const card = within(screen.getByText('Сохранить').closest('.donor-view') as HTMLElement);
+    fireEvent.click(card.getByRole('button', { name: 'Изменить: Поставка' }));
+    fireEvent.change(card.getByLabelText('Поставка'), { target: { value: '' } });
+    fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(put).toMatchObject({ brandId: 1, modelId: 10, generationId: 100, supplyId: null }));
+    expect(await screen.findByText('Всего — 0 шт. (себестоимость 0 руб.)')).toBeTruthy();
+  });
+
   // Задача 0383: правка года тянет за собой названия деталей машины, и экран
   // называет, сколько их; ноль про позиции не говорит ничего.
   it('правка, переименовавшая позиции, называет их число', async () => {
@@ -213,7 +269,7 @@ function details({ year }: { year: number }) {
       location: 'ряд 2', note: null, partsCount: 12,
     },
     form: {
-      brandId: 1, modelId: null, generationId: null, year, bodyCode: 'ACV30',
+      brandId: 1, modelId: 10, generationId: 100, year, bodyCode: 'ACV30',
       engineCode: null, steering: 'RIGHT', transmissionType: 'AT', transmissionModel: 'U340E',
       driveType: 'FWD', color: 'Черный', equipmentCode: '500000', vin: null,
       mileageKm: 158000, supplyId: 5, note: null,
@@ -222,7 +278,9 @@ function details({ year }: { year: number }) {
 }
 
 function reference(): never {
-  return { warehouses: [], supplies: [], donors: [], cells: [], partNames: [] } as never;
+  return { warehouses: [], supplies: [5, 6].map(id => ({
+    id, number: String(id + 11), kind: 'CONTAINER', status: 'ARRIVED', supplierName: null, arrivedOn: '2026-01-02',
+  })), donors: [], cells: [], partNames: [] } as never;
 }
 
 function json(body: unknown, status = 200): Response {

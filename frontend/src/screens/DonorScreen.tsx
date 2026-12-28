@@ -97,6 +97,7 @@ export function DonorScreen({
   const [photosOf, setPhotosOf] = useState<number | null>(null);
   // Карточка машины — под своей строкой, как затраты и снимки (задача 0364).
   const [cardOf, setCardOf] = useState<number | null>(null);
+  const [supplyRevision, setSupplyRevision] = useState(0);
   const [vocabulary, setVocabulary] = useState<VocabularyState>('loading');
   // Где стоит машина — правится прямо в строке: значение и поле ввода
   // в одной клетке, иначе владелец ищет, куда делась строка после нажатия.
@@ -662,8 +663,12 @@ export function DonorScreen({
                   <tr>
                     <td colSpan={4}>
                       <DonorCard donorId={donor.id} vocabulary={vocabulary} online={online}
-                                 onParts={onDonorParts}
-                                 onSaved={() => { void reloadDonors(); onChanged(); }} />
+                                 catalog={catalog} supplies={reference.supplies} onParts={onDonorParts}
+                                 onSaved={(supplyChanged) => {
+                                   if (supplyChanged) setSupplyRevision((rev) => rev + 1);
+                                   void reloadDonors();
+                                   onChanged();
+                                 }} />
                     </td>
                   </tr>
                 )}
@@ -699,7 +704,7 @@ export function DonorScreen({
           на них нельзя вовсе, и заводил бы детали без машины. */}
       <hr />
 
-      <SupplyList supplies={reference.supplies} online={online} onChanged={onChanged}
+      <SupplyList revision={supplyRevision} supplies={reference.supplies} online={online} onChanged={onChanged}
                   canExpect={canExpect} />
 
       <hr />

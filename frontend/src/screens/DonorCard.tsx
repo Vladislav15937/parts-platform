@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { generationForYear, generationsOf, modelsOf, type VehicleCatalog } from '../catalog/vehicles';
+import type { SupplyRef } from '../reference/reference';
 import { ApiError } from '../api/client';
 import {
   donorCard,
@@ -308,28 +310,77 @@ function Choice({ label, value, options, pick, onChange }: {
   );
 }
 
-/**
- * Карточка машины под её строкой (задача 0364): плитка «N запчастей —
- * Посмотреть», строки машины словами и «карандаш» — правка той же формой,
- * что заведение.
- *
- * <p>Марка, модель, поколение и поставка здесь не правятся — уезжают тем,
- * что лежало. Ошибаются при заведении годом, пробегом и комплектацией,
- * а марку выбирают подсказкой; правка марки потянула бы на эту форму
- * справочник машин целиком.
- */
-export function DonorCard({ donorId, vocabulary, online, onParts, onSaved }: {
+function DonorSelect({ label, value, options, currentTitle, empty, search, disabled, onChange }: {
+  label: string;
+  value: number | null;
+  options: { id: number; name: string; nameRu?: string | null }[];
+  currentTitle: string | null;
+  empty: string;
+  search?: string;
+  disabled?: boolean;
+  onChange: (id: number | null) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [query, setQuery] = useState('');
+  const selected = options.find((v) => v.id === value);
+  const title = selected?.name ?? (value === null ? empty : currentTitle ?? 'Нет в справочнике');
+  const term = query.trim().toLowerCase();
+  const matches = options.filter((v) => `${v.name} ${v.nameRu ?? ''}`.toLowerCase().includes(term));
+  return (
+    <div>
+      <span>{label} · {title} </span>
+      <button type="button" className="mark__link" aria-label={`Изменить: ${label}`}
+              aria-expanded={editing} disabled={disabled}
+              onClick={() => { setEditing(!editing); setQuery(''); }}>
+        Изменить
+      </button>
+      {editing && !disabled && (
+        <>
+          {search && (
+            <label>
+              {search}
+              <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} />
+            </label>
+          )}
+          <label>
+            {label}
+            <select value={value ?? ''} onChange={(e) => {
+              onChange(e.target.value === '' ? null : Number(e.target.value));
+              setQuery('');
+            }}>
+              <option value="">{empty}</option>
+              {/* Выбранное остаётся видимым при поиске и при устаревшем кэше. */}
+              {value !== null && !matches.some((v) => v.id === value)
+                && <option value={value}>{title}</option>}
+              {matches.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+            </select>
+          </label>
+          {term !== '' && matches.length === 0 && <p className="note">Совпадений нет.</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Карточка машины, её позиции и форма исправления после заведения. */
+export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onParts, onSaved }: {
+  catalog: VehicleCatalog;
+  supplies: SupplyRef[];
   donorId: number;
   vocabulary: VocabularyState;
   online: boolean;
   /** Открыть склад с отбором по этой машине. */
   onParts: ((donorCode: string) => void) | undefined;
   /** Машина сохранена: список машин перечитать. */
-  onSaved: () => void;
+  onSaved: (supplyChanged: boolean) => void;
 }) {
   const [details, setDetails] = useState<DonorDetails | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [brandId, setBrandId] = useState<number | null>(null);
+  const [modelId, setModelId] = useState<number | null>(null);
+  const [generationId, setGenerationId] = useState<number | null>(null);
+  const [supplyId, setSupplyId] = useState<number | null>(null);
   const [year, setYear] = useState('');
   const [bodyCode, setBodyCode] = useState('');
   const [engineCode, setEngineCode] = useState('');
@@ -362,6 +413,8 @@ export function DonorCard({ donorId, vocabulary, online, onParts, onSaved }: {
     rows.splice(afterStatus >= 0 ? afterStatus + 1 : beforeBrand >= 0 ? beforeBrand : rows.length,
       0, ['Стоимость', `${details.purchaseCost.toLocaleString('ru-RU')} ₽`]);
   }
+  const generations = generationsOf(catalog, modelId);
+  const automaticGeneration = generationForYear(generations, Number(year));
   const yearBad = year.trim() !== '' && !/^\d{4}$/.test(year.trim());
 
   return (
@@ -395,6 +448,28 @@ export function DonorCard({ donorId, vocabulary, online, onParts, onSaved }: {
       ) : (
         <>
           <DonorInfoFields extra={extra} onChange={setExtra} vocabulary={vocabulary} />
+          <DonorSelect label="Поставка" value={supplyId} empty="- не указана -" search="Поиск поставки" currentTitle={card.supply}
+                       options={supplies.map((s) => ({ id: s.id, name: `${s.number} · ${s.supplierName ?? 'без поставщика'}` }))}
+                       onChange={setSupplyId} />
+          <div className="row">
+            <DonorSelect label="Марка" value={brandId} empty="— не выбрана" search="Поиск марки" currentTitle={card.brand}
+                         options={catalog.brands} onChange={(id) => {
+                           setBrandId(id);
+                           setModelId(null);
+                           changeGeneration(null);
+                         }} />
+            <DonorSelect label="Модель" value={modelId} empty="— не выбрана" currentTitle={card.model}
+                         options={modelsOf(catalog, brandId)} disabled={brandId === null}
+                         onChange={(id) => {
+                           setModelId(id);
+                           changeGeneration(generationForYear(generationsOf(catalog, id), Number(year))?.id ?? null);
+                         }} />
+            <DonorSelect label="Поколение" value={generationId} currentTitle={card.generation}
+                         empty={automaticGeneration ? `По году · ${automaticGeneration.name}` : '—'}
+                         options={generations} disabled={modelId === null}
+                         onChange={changeGeneration} />
+          </div>
+          {brandId === null && <p className="note">Выберите марку машины.</p>}
           <div className="row">
             <label>
               Год
@@ -426,7 +501,7 @@ export function DonorCard({ donorId, vocabulary, online, onParts, onSaved }: {
           <div className="filter-row">
             <button type="button"
                     disabled={saving || !online || yearBad || mileageBad(spec.mileage)
-                              || extraBad(extra)}
+                              || brandId === null || extraBad(extra)}
                     onClick={() => void save(form)}>
               {saving ? 'Сохраняем…' : 'Сохранить'}
             </button>
@@ -441,7 +516,16 @@ export function DonorCard({ donorId, vocabulary, online, onParts, onSaved }: {
     </div>
   );
 
+  function changeGeneration(id: number | null): void {
+    if (generationId !== id) setExtra((previous) => ({ ...previous, restyling: '' }));
+    setGenerationId(id);
+  }
+
   function startEditing(): void {
+    setBrandId(form.brandId);
+    setModelId(form.modelId);
+    setGenerationId(form.generationId);
+    setSupplyId(form.supplyId);
     setYear(form.year === null ? '' : String(form.year));
     setBodyCode(form.bodyCode ?? '');
     setEngineCode(form.engineCode ?? '');
@@ -458,6 +542,7 @@ export function DonorCard({ donorId, vocabulary, online, onParts, onSaved }: {
     try {
       const saved = await updateDonor(donorId, {
         ...was,
+        brandId, modelId, generationId, supplyId,
         year: year.trim() === '' ? null : Number(year.trim()),
         bodyCode: orNull(bodyCode),
         engineCode: orNull(engineCode),
@@ -471,7 +556,7 @@ export function DonorCard({ donorId, vocabulary, online, onParts, onSaved }: {
       setDetails(saved);
       setEditing(false);
       setMessage(donorSavedMessage(saved));
-      onSaved();
+      onSaved(saved.form.supplyId !== was.supplyId);
     } catch (cause) {
       if (mounted.current) setMessage(describe(cause, 'Машину сохранить не удалось'));
     } finally {
