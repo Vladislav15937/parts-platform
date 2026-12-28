@@ -147,7 +147,15 @@ def compare(records, rows):
             "lost": lost, "numbers_changed": sorted(changed)}
 
 
+def short_freeze(snapshot_seconds, logical_seconds):
+    # Граница репетиции из задачи 0119 — «не полминуты». Длительность в
+    # рабочей ячейке с другими данными и миграциями измеряют отдельно.
+    return 0 < logical_seconds < min(30, snapshot_seconds)
+
+
 def unit_test():
+    assert short_freeze(43, 6) and short_freeze(35, 10)
+    assert not any(short_freeze(a, b) for a, b in ((67, 39), (43, 30), (8, 8), (43, 0)))
     api = Api("http://127.0.0.1")
     with patch.object(api.opener, "open", side_effect=http.client.IncompleteRead(b'{"id":')):
         assert api.request("GET", "/probe") == (0, None)
@@ -711,8 +719,9 @@ class Cell:
                 self.env["DEPLOY_COPY_METHOD"] = "logical"
                 replica = self.exercise("logical")
                 require_complete(replica)
-                if not 0 < replica["freeze_seconds"] < baseline["freeze_seconds"]:
-                    raise ProbeError("В парном замере логическая реплика не сократила заморозку")
+                if not short_freeze(baseline["freeze_seconds"], replica["freeze_seconds"]):
+                    raise ProbeError(f"Заморозка в репетиции должна быть короче снимка и полминуты. "
+                                     f"Снимок {baseline['freeze_seconds']} с, реплика {replica['freeze_seconds']} с")
                 self.next_deployment()
                 self.exercise("without-sequences")
                 log(f"На одной ячейке: снимок {baseline['freeze_seconds']} с, реплика {replica['freeze_seconds']} с")
