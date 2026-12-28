@@ -14,6 +14,8 @@ import org.springframework.session.config.annotation.web.http.EnableSpringHttpSe
 import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+import ru.partsflow.platform.config.WriteFreeze;
+import ru.partsflow.platform.health.DatabaseWriteProbe;
 import ru.partsflow.platform.security.TenantPrincipal;
 
 import javax.sql.DataSource;
@@ -105,7 +107,20 @@ public class SharedSessionStore {
         transactions.afterPropertiesSet();
 
         JdbcIndexedSessionRepository repository =
-                new JdbcIndexedSessionRepository(new JdbcTemplate(dataSource), transactions);
+                new JdbcIndexedSessionRepository(new JdbcTemplate(dataSource), transactions) {
+                    @Override
+                    public void cleanUpExpiredSessions() {
+                        try {
+                            super.cleanUpExpiredSessions();
+                        } catch (RuntimeException e) {
+                            // Истёкшие сессии уже недействительны. Строки
+                            // уберёт следующий проход после разморозки.
+                            if (!WriteFreeze.isFrozen(e)) {
+                                throw e;
+                            }
+                        }
+                    }
+                };
         repository.setTableName(TABLE);
         // Срок простоя берётся у сервлет-контейнера, как и раньше: сколько
         // живёт сессия — решение владельца продукта, которого он ещё
@@ -130,8 +145,8 @@ public class SharedSessionStore {
     @Bean
     @Primary
     public FindByIndexNameSessionRepository<Session> freezeTolerantSessions(
-            JdbcIndexedSessionRepository sessionRepository) {
-        return new FreezeTolerantSessions(sessionRepository);
+            JdbcIndexedSessionRepository sessionRepository, DatabaseWriteProbe writes) {
+        return new FreezeTolerantSessions(sessionRepository, writes);
     }
 
     /**

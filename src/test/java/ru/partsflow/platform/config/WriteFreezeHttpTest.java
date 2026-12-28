@@ -1,14 +1,25 @@
 package ru.partsflow.platform.config;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import net.javacrumbs.shedlock.core.LockConfiguration;
+import net.javacrumbs.shedlock.core.LockProvider;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
 import ru.partsflow.PartsPlatformApplication;
+import ru.partsflow.platform.health.DatabaseWriteProbe;
+import ru.partsflow.platform.session.LoginSessions;
 import ru.partsflow.support.PostgresTestBase;
 
 import java.net.URI;
@@ -20,10 +31,14 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -94,6 +109,7 @@ class WriteFreezeHttpTest extends PostgresTestBase {
 
         app = new SpringApplicationBuilder(PartsPlatformApplication.class).run(
                 "--server.port=0",
+                "--logging.level.ru.partsflow.platform.session.LoginSessions=DEBUG",
                 "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
                 "--spring.datasource.username=" + ROLE,
                 "--spring.datasource.password=" + PASSWORD,
@@ -172,6 +188,113 @@ class WriteFreezeHttpTest extends PostgresTestBase {
         assertThat(owner.get("/api/auth/me").statusCode())
                 .as("вошедший после заморозки").isEqualTo(200);
         assertThat(customers(name)).isEqualTo(1);
+    }
+
+    @AfterEach
+    void thaw() throws Exception {
+        setFrozen(false);
+    }
+
+    @Test
+    void disconnectAloneIsNotAFreeze() {
+        var probe = app.getBean(DatabaseWriteProbe.class);
+        assertThat(probe.rejectedByFreeze(new SQLException("обрыв", "57P01"))).isFalse();
+    }
+
+    @Test
+    void interruptedSessionRead() throws Exception {
+        interruptedRequest("public.spring_session");
+    }
+
+    @Test
+    void interruptedWrite() throws Exception {
+        interruptedRequest("t_000203.customer");
+    }
+
+    private void interruptedRequest(String table) throws Exception {
+        Browser owner = login();
+        String name = "Покупатель при обрыве " + System.nanoTime();
+        try (var executor = Executors.newSingleThreadExecutor();
+             Connection blocker = connect(); Statement lock = blocker.createStatement();
+             Connection observer = connect(); Statement check = observer.createStatement()) {
+            blocker.setAutoCommit(false);
+            lock.execute("LOCK TABLE " + table + " IN ACCESS EXCLUSIVE MODE");
+            var request = executor.submit(() -> owner.post("/api/customers",
+                    "{\"name\":\"%s\"}".formatted(name)));
+            // Обрываем именно запрос, уже дошедший до нужной таблицы.
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> {
+                try (ResultSet waiting = check.executeQuery("""
+                        SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+                        WHERE NOT granted AND relation = '%s'::regclass AND usename = '%s'
+                          AND (relation <> 'public.spring_session'::regclass OR mode = 'AccessShareLock')
+                        """.formatted(table, ROLE))) {
+                    return waiting.next();
+                }
+            });
+            setFrozen(true);
+            blocker.rollback();
+            var response = request.get(10, TimeUnit.SECONDS);
+            assertThat(response.statusCode()).as("обрыв на %s", table).isEqualTo(503);
+            assertThat(response.headers().firstValue("Retry-After")).contains("30");
+            assertThat(response.headers().firstValue("Content-Type").orElseThrow())
+                    .startsWith("application/json");
+            assertThat(response.body()).contains("Идёт обновление", "Это действие не записано");
+            assertThat(customers(name)).isZero();
+        }
+    }
+
+    @Test
+    void frozenSchedulerDoesNotReportAnError() throws Exception {
+        LockProvider locks = app.getBean(LockProvider.class);
+        Logger logger = (Logger) LoggerFactory.getLogger("net.javacrumbs.shedlock");
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            var held = locks.lock(lock("known")).orElseThrow();
+            held.unlock();
+            setFrozen(true);
+            assertThat(locks.lock(lock("known"))).isEmpty();
+            assertThat(locks.lock(lock("new"))).isEmpty();
+            assertThat(events.list).extracting(ILoggingEvent::getLevel).doesNotContain(Level.ERROR);
+            setFrozen(false);
+            locks.lock(lock("known")).orElseThrow().unlock();
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
+
+    private static LockConfiguration lock(String name) {
+        return new LockConfiguration(Instant.now(), "freeze-probe-" + name,
+                Duration.ofMinutes(1), Duration.ZERO);
+    }
+
+    @Test
+    void frozenSessionCleanupWaitsForNextRun() throws Exception {
+        setFrozen(true);
+        app.getBean(JdbcIndexedSessionRepository.class).cleanUpExpiredSessions();
+    }
+
+    @Test
+    void frozenJournalIsQuietButOtherFailuresAreVisible() throws Exception {
+        Browser owner = login();
+        setFrozen(true);
+        Logger logger = (Logger) LoggerFactory.getLogger(LoginSessions.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            assertThat(owner.get("/api/auth/me").statusCode()).isEqualTo(200);
+            assertThat(events.list).extracting(ILoggingEvent::getLevel).doesNotContain(Level.ERROR);
+            assertThat(events.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .anyMatch(message -> message.contains("отметка активности"));
+            app.getBean(LoginSessions.class).markSeen("invalid", "probe");
+            assertThat(events.list).extracting(ILoggingEvent::getLevel).contains(Level.ERROR);
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
     }
 
     // --- заморозка -------------------------------------------------------------
