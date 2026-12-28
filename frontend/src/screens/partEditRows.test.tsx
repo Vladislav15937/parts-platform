@@ -414,8 +414,7 @@ describe('блоки карточки Дрома', () => {
 
     expect(line('Вид детали').textContent).toContain('Карданный вал Lexus GX400');
     expect(line('Раздел').textContent).toContain('Автозапчасти → Трансмиссия');
-    // «Секция» склада — другая строка, не «Раздел».
-    expect(line('Секция').textContent).not.toContain('Автозапчасти');
+    expect(screen.queryByText('Секция')).toBeNull();
 
     fireEvent.click(screen.getByLabelText('Изменить: Раздел'));
     fireEvent.change(screen.getByLabelText('Раздел'),
