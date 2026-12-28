@@ -70,6 +70,9 @@ public class SoldItemsReportService {
               LEFT JOIN supply s ON s.id = p.supply_id
               LEFT JOIN donor d ON d.id = p.donor_id""";
 
+    private static final String FROM_WITH_SOURCE = FROM
+            + "\n LEFT JOIN deal_source ds ON ds.id = dl.deal_source_id";
+
     /**
      * Цена продажи за штуку.
      *
@@ -150,9 +153,9 @@ public class SoldItemsReportService {
                         + "       di.cost_price_snapshot AS cost_price,\n"
                         + "       " + UNIT_PROFIT + " AS unit_profit,\n"
                         + "       w.name AS warehouse, " + MemberSignature.sql("tm") + " AS manager,\n"
-                        + "       s.number AS supply_number,\n"
+                        + "       ds.name AS source_name, s.number AS supply_number,\n"
                         + "       d.number::text AS donor_code\n"
-                        + FROM + "\n"
+                        + FROM_WITH_SOURCE + "\n"
                         + SOLD + where + cursor + "\n"
                         + " ORDER BY dl.closed_at DESC, di.id DESC\n"
                         + " LIMIT ?",
@@ -174,6 +177,7 @@ public class SoldItemsReportService {
                         rs.getBigDecimal("unit_profit"),
                         rs.getString("warehouse"),
                         rs.getString("manager"),
+                        rs.getString("source_name"),
                         rs.getString("supply_number"),
                         rs.getString("donor_code")),
                 args.toArray());
@@ -250,9 +254,9 @@ public class SoldItemsReportService {
                 + "       di.quantity, di.cost_price_snapshot AS cost_price,\n"
                 + "       " + UNIT_PROFIT + " AS unit_profit,\n"
                 + "       w.name AS warehouse, " + MemberSignature.sql("tm") + " AS manager,\n"
-                + "       s.number AS supply_number,\n"
+                + "       ds.name AS source_name, s.number AS supply_number,\n"
                 + "       d.number::text AS donor_code\n"
-                + FROM + "\n"
+                + FROM_WITH_SOURCE + "\n"
                 + SOLD + where + "\n"
                 + " ORDER BY dl.closed_at DESC, di.id DESC";
 
@@ -279,6 +283,7 @@ public class SoldItemsReportService {
                     number(rs.getBigDecimal("quantity")),
                     text(rs.getString("warehouse")),
                     text(rs.getString("manager")),
+                    text(rs.getString("source_name")),
                     text(rs.getString("supply_number")),
                     text(rs.getString("donor_code"))));
         });
@@ -297,7 +302,7 @@ public class SoldItemsReportService {
         return List.of("Дата выдачи", "Номер сделки", "Номер товара",
                 "Наименование",
                 "Состояние", "Номер производителя", "Цена продажи", "Прежняя цена", "Себестоимость", "Выгода",
-                "Количество", "Склад выдачи", "Ответственный", "Поставка", "Номер донора");
+                "Количество", "Склад выдачи", "Ответственный", "Источник", "Поставка", "Номер донора");
     }
 
     /**
@@ -452,7 +457,7 @@ public class SoldItemsReportService {
                        String condition, String primaryOem,
                        BigDecimal price, BigDecimal listPrice, BigDecimal quantity,
                        BigDecimal costPrice, BigDecimal profit,
-                       String warehouse, String manager,
+                       String warehouse, String manager, String sourceName,
                        String supplyNumber, String donorCode) {
     }
 
