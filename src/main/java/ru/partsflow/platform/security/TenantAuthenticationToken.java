@@ -3,6 +3,7 @@ package ru.partsflow.platform.security;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.core.GrantedAuthority;
 
+import java.io.Serial;
 import java.util.Collection;
 
 /**
@@ -17,6 +18,10 @@ import java.util.Collection;
  * токена останется тем же.
  */
 public class TenantAuthenticationToken extends AbstractAuthenticationToken {
+
+    // Этот UID уже записан в JDBC-сессиях, заведённых после перехода на права по действиям.
+    @Serial
+    private static final long serialVersionUID = -882723780739058627L;
 
     private final String companyCode;
     private final Object principal;
