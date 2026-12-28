@@ -744,7 +744,6 @@ const SECTIONS: Array<{ title: string; fields: Field[] }> = [
       { kind: 'text', key: 'crosses', label: 'Кросс-номера', note: 'Через запятую' },
       { kind: 'text', key: 'marking', label: 'Маркировка' },
       { kind: 'text', key: 'color', label: 'Цвет' },
-      { kind: 'text', key: 'section', label: 'Секция' },
       { kind: 'num', key: 'weightKg', label: 'Вес, кг' },
       { kind: 'num', key: 'lengthMm', label: 'Длина, мм' },
       { kind: 'num', key: 'widthMm', label: 'Ширина, мм' },
@@ -830,6 +829,8 @@ function shownDraft(loaded: Draft, row: CatalogRow): Draft {
   return shown;
 }
 
+type FormValues = Omit<PartEdit, 'section'>;
+
 /**
  * Изменённое и увиденное — то, что уезжает на сервер (задача 0307).
  *
@@ -841,8 +842,8 @@ function shownDraft(loaded: Draft, row: CatalogRow): Draft {
  * дала бы конфликт на ровном месте.
  */
 export function changedEdit(
-  now: PartEdit,
-  was: PartEdit,
+  now: FormValues,
+  was: FormValues,
   card: PartEdit,
   priceOp: PriceOperation,
 ): { edit: Partial<PartEdit>; seen: Partial<PartEdit> } {
@@ -889,7 +890,6 @@ export interface Draft {
   marking: string;
   manufacturer: string;
   color: string;
-  section: string;
   barcode: string;
   weightKg: string;
   lengthMm: string;
@@ -947,7 +947,6 @@ export function draftOf(card: PartEdit): Draft {
     marking: card.marking ?? '',
     manufacturer: card.manufacturer ?? '',
     color: card.color ?? '',
-    section: card.section ?? '',
     barcode: card.barcode ?? '',
     weightKg: text(card.weightKg),
     lengthMm: text(card.lengthMm),
@@ -992,7 +991,7 @@ export function draftOf(card: PartEdit): Draft {
   };
 }
 
-export function toEdit(form: Draft, open: readonly string[] = []): PartEdit {
+export function toEdit(form: Draft, open: readonly string[] = []): FormValues {
   const sent = (key: Exclude<typeof SENT_WHEN_OPEN[number], 'bazonVehicle'>): string | undefined =>
     (open.includes(key) ? form[key] : undefined);
   return {
@@ -1034,7 +1033,6 @@ export function toEdit(form: Draft, open: readonly string[] = []): PartEdit {
     marking: blank(form.marking),
     manufacturer: blank(form.manufacturer),
     color: blank(form.color),
-    section: blank(form.section),
     barcode: blank(form.barcode),
     weightKg: number(form.weightKg),
     lengthMm: number(form.lengthMm),

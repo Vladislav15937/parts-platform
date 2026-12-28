@@ -26,11 +26,10 @@ function card(overrides: Partial<PartEdit> = {}): PartEdit {
 }
 
 describe('форма правки карточки', () => {
-  it('возвращает прочитанное без изменений', () => {
-    // Форма уезжает целиком, поэтому «открыл и сохранил, ничего не трогая»
-    // обязано быть тождеством. Иначе каждая правка цены тихо стирает соседнее
-    // поле — а замечают это на отчёте через месяц.
-    expect(toEdit(draftOf(card()))).toEqual(card());
+  it('сохраняет прочитанные значения полей формы и исключает адрес полки', () => {
+    const original = card({ section: 'Старая полка' });
+    const { section: _section, ...editable } = original;
+    expect(toEdit(draftOf(original))).toEqual(editable);
   });
 
   it('номер товара и публичный код не уезжают никогда — даже «раскрытыми» (задача 0366)', () => {
@@ -77,11 +76,11 @@ describe('форма правки карточки', () => {
 
   it('вид детали и раздел как у клиента уезжают дословно и не путаются с «Секцией»', () => {
     // Задача 0286: строка Дрома со стрелкой « → » и краями не трогается; «Секция»
-    // склада — другое поле и едет своим ключом.
+    // склада задаётся отдельным действием.
     const text = ' Автозапчасти → Кузов  ';
     const saved = toEdit({ ...draftOf(card({ section: 'А-01' })), dromSection: text });
     expect(saved.dromSection).toBe(text);
-    expect(saved.section).toBe('А-01');
+    expect(saved).not.toHaveProperty('section');
     expect(toEdit(draftOf(card())).dromKind).toBe('Карданный вал Lexus GX400');
     // Очистка — пустая строка, а не null (null сервер читает как «не трогать»).
     expect(toEdit({ ...draftOf(card()), dromKind: '' }).dromKind).toBe('');

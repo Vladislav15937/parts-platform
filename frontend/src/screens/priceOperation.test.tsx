@@ -37,7 +37,7 @@ describe('операция с ценой', () => {
         price: 27000, minPrice: null, costPrice: null, installationPrice: null,
         qualityGrade: null, description: null, note: 'скол', textBlock: null,
         videoUrl: null, marking: null, manufacturer: null, color: null,
-        section: null, barcode: null, weightKg: null, lengthMm: null,
+        section: 'Старая полка', barcode: null, weightKg: null, lengthMm: null,
         widthMm: null, heightMm: null, packageLengthMm: null, packageWidthMm: null,
         packageHeightMm: null, packageWeightKg: null, storageCellId: null,
         condition: 'USED', published: true,
@@ -87,6 +87,8 @@ describe('операция с ценой', () => {
 
     await waitFor(() => expect(sent.length).toBe(1));
     const body = JSON.parse(sent[0]!.body) as { price: number; priceOp: string };
+    expect(body).not.toHaveProperty('section');
+    expect(body).not.toHaveProperty('seen.section');
     expect(body.priceOp).toBe('DECREASE_PERCENT');
     expect(body.price, 'браузер посчитал цену сам — расчёт обязан быть один').toBe(10);
   });
@@ -94,6 +96,7 @@ describe('операция с ценой', () => {
   it('правка списком двигает деньги той же операцией', async () => {
     render(<BulkEditForm partIds={[1, 2, 3]} count={3} onSaved={() => {}} onCancel={() => {}} />);
 
+    expect(screen.queryByText('Секция')).toBeNull();
     const field = [...document.querySelectorAll('.bulk-field')]
       .find((f) => f.textContent?.includes('Цена'))!;
     fireEvent.click(field.querySelector('input[type=checkbox]')!);
@@ -110,7 +113,7 @@ describe('операция с ценой', () => {
       operations: Record<string, string>;
     };
     expect(body.operations['price']).toBe('DECREASE_PERCENT');
-    expect(body.changes['price']).toBe(10);
+    expect(body.changes).toEqual({ price: 10 });
   });
 
   /**
