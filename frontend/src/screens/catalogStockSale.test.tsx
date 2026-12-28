@@ -47,6 +47,19 @@ function Harness() {
     : <CatalogScreen rights={rightsAs('OWNER')} basketLines={lines} onBasketChange={setLines}
         onOpenBasket={() => setSelling(true)} />;
 }
+it('открывает найденную позицию по Enter на строке, сохраняя действия кнопок продажи', async () => {
+  render(<Harness />);
+  const row = (await screen.findByText('Фара')).closest('tr')!;
+  expect(row.tabIndex).toBe(0);
+  fireEvent.click(screen.getByRole('button', {name: 'Продажа'}));
+  fireEvent.keyDown(screen.getByRole('button', {name: 'Добавить: 1 · Дальний'}), {key: 'Enter'});
+  expect(document.querySelector('.card-view')).toBeNull();
+  row.focus();
+  expect(document.activeElement).toBe(row);
+  fireEvent.keyDown(row, {key: 'Enter'});
+  expect(document.querySelector('.card-view__head h2')?.textContent).toBe('Фара');
+});
+
 it('выбирает нужный склад, ограничивает свободным и передаёт в оформление без поиска', async () => {
   render(<Harness />);
   await screen.findByText('Фара');

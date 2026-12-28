@@ -914,6 +914,12 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
                     chosen.includes(row.id) ? 'is-chosen' : '',
                     hasHeld(row) ? 'row--held' : '',
                   ].filter(Boolean).join(' ')}
+                  tabIndex={selecting ? undefined : 0}
+                  onKeyDown={(event) => {
+                    if (!selecting && event.key === 'Enter' && event.target === event.currentTarget) {
+                      setCard(row);
+                    }
+                  }}
                   onClick={() => (selecting
                     ? setChosen(chosen.includes(row.id)
                         ? chosen.filter((id) => id !== row.id)
