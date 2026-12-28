@@ -304,6 +304,7 @@ fi
 SET_DIR="$ARG_SET"
 ENV_FILE="${ARG_ENV:-${ENV_FILE:-.env}}"
 [ -f "$ENV_FILE" ] && set -a && . "$ENV_FILE" && set +a
+check_photo_dir || exit 1
 
 : "${DB_USER:?укажите DB_USER}"
 BACKUPS="${BACKUP_DIR:-./backups/${APP_CELL:-cell01}}"

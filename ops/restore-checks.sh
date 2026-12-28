@@ -131,6 +131,10 @@ case "$all" in
         exit 0 ;;
     *" mc ls "*)
         [ ! -e "$STUB/ls_fail" ] || { echo 'mc: <ERROR> Access Denied.' >&2; exit 1; }
+        if [[ "$all" == *" --json "* ]]; then
+            sed 's/.*/{"status":"success","type":"file","key":"&"}/' "$STUB/ls"
+            exit $?
+        fi
         cat "$STUB/ls" 2>/dev/null; exit 0 ;;
     *"-f /dev/stdin"*)
         cat > /dev/null; exit 0 ;;
