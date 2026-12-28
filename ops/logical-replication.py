@@ -358,7 +358,11 @@ class Copy:
         ddl = self.schema(*args)
         tables = self.identities(late)
         self.sql(self.dst, ddl.decode())
-        new = [name for name, keyed in self.relations(self.dst).items() if keyed and name not in before]
+        added = {name: keyed for name, keyed in self.relations(self.dst).items() if name not in before}
+        # История Liquibase обычно без ключа. Она нужна --check ещё до
+        # переключения. После заморозки эти таблицы копируются заново.
+        self.unkeyed(added, existing=False)
+        new = [name for name, keyed in added.items() if keyed]
         self.sql(self.src, f"ALTER PUBLICATION {self.name} ADD TABLE " + ", ".join(new))
         self.sql(self.dst, f"ALTER SUBSCRIPTION {self.name} REFRESH PUBLICATION WITH (copy_data=true)")
         self.wait_ready()

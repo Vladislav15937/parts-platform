@@ -611,8 +611,11 @@ class Cell:
         try:
             invoke("prepare")
             self.sql(source, "UPDATE no_key SET value='изменено' WHERE value='заменить'; DELETE FROM no_key WHERE value='удалить'")
-            self.sql(source, "CREATE SCHEMA t_000999; CREATE TABLE t_000999.late(id int PRIMARY KEY)")
+            self.sql(source, """CREATE SCHEMA t_000999; CREATE TABLE t_000999.late(id int PRIMARY KEY);
+                CREATE TABLE t_000999.history(value text); INSERT INTO t_000999.history VALUES ('готово')""")
             invoke("refresh")
+            if self.sql(target, "TABLE t_000999.history") != "готово":
+                raise ProbeError("История поздней схемы недоступна до заморозки")
             self.sql(source, "INSERT INTO t_000999.late VALUES(71)")
             self.sql("postgres", f"ALTER DATABASE {source} SET default_transaction_read_only=on")
             state = json.loads((self.root / (".logical-" + target + ".json")).read_text())
