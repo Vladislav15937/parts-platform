@@ -696,7 +696,7 @@ COPY_NAME_MAX=99
 # Чистая функция — её самопроверка зовёт напрямую, без docker.
 free_name() {  # основа, занятые имена по строке → основа, основа_2, основа_3…
     local base="$1" taken="$2" n=1 name="$1"
-    while printf '%s\n' "$taken" | grep -q -x -F -- "$name"; do
+    while grep -q -x -F -- "$name" <<< "$taken"; do
         n=$((n + 1))
         [ "$n" -le "$COPY_NAME_MAX" ] || return 1
         name="${base}_$n"
