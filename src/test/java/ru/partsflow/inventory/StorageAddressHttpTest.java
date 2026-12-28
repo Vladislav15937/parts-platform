@@ -173,6 +173,88 @@ class StorageAddressHttpTest extends PostgresTestBase {
                 .andExpect(status().isForbidden());
     }
 
+    @Test
+    @DisplayName("Кладовщик привязывает набор один раз; повтор и отказ не оставляют частичной правки")
+    void bindsShelfBatch() throws Exception {
+        var keeper = login("kladovshchik");
+        long number = numberOf(partId);
+        String url = "/api/parts/shelves/01-01-03-01-02";
+        mvc.perform(get("/api/parts/shelves/item").param("code", String.valueOf(number)).session(keeper))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.number").value(number));
+        String one = selectionOf(partId);
+        String two = selectionOf(otherId);
+        String rows = "[" + one + "," + two + "]";
+        var before = stockState();
+        mvc.perform(put(url).with(csrf()).session(login("prodavec"))
+                        .contentType(MediaType.APPLICATION_JSON).content(rows))
+                .andExpect(status().isForbidden());
+        mvc.perform(put(url).with(csrf()).session(keeper).contentType(MediaType.APPLICATION_JSON)
+                        .content("[" + one + "," + two.replaceFirst("[0-9]{4}-", "1970-") + "]"))
+                .andExpect(status().isBadRequest());
+        assertThat(sectionOf(partId)).isNull();
+        long audits = inTenant(() -> jdbc.queryForObject("SELECT count(*) FROM audit_log", Long.class));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(put(url).with(csrf()).session(keeper)
+                            .contentType(MediaType.APPLICATION_JSON).content(rows))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.section").value("01-01-03-01-02"));
+        }
+        mvc.perform(get(url).session(keeper))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(2));
+        assertThat(sectionOf(otherId)).isEqualTo("01-01-03-01-02");
+        assertThat(stockState()).isEqualTo(before);
+        assertThat(inTenant(() -> jdbc.queryForObject("SELECT count(*) FROM audit_log", Long.class)))
+                .isEqualTo(audits + 2);
+        // За потерянным ответом успела пройти другая раскладка.
+        place(keeper, "01-01-03-01-09");
+        mvc.perform(put(url).with(csrf()).session(keeper).contentType(MediaType.APPLICATION_JSON).content(rows))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value(containsString("изменилась")));
+        assertThat(sectionOf(partId)).isEqualTo("01-01-03-01-09");
+        assertThat(stockState()).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("Скан различает старые этикетки, порядковый номер и ручной ввод")
+    void distinguishesLabelFromManualNumber() throws Exception {
+        var keeper = login("kladovshchik");
+        long number = numberOf(partId);
+        long other = numberOf(otherId);
+        String oldBarcode = "000" + number;
+        String oldCode = inTenant(() -> {
+            jdbc.update("UPDATE part SET barcode = ? WHERE id = ?", oldBarcode, otherId);
+            return jdbc.queryForObject("SELECT public_code FROM part WHERE id = ?", String.class, otherId);
+        });
+        String url = "/api/parts/shelves/item";
+        for (String code : java.util.List.of(oldBarcode, oldCode)) {
+            mvc.perform(get(url).param("code", code).session(keeper)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.number").value(other));
+        }
+        mvc.perform(get(url).param("code", oldBarcode).param("manual", "true").session(keeper))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.number").value(number));
+        mvc.perform(get(url).param("code", oldCode).param("manual", "true").session(keeper))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(url).param("code", "неизвестный").session(keeper))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value(containsString("Товар не найден")));
+        inTenant(() -> jdbc.update("UPDATE part SET section = '1—1—3—1—2' WHERE id = ?", partId));
+        mvc.perform(get("/api/parts/shelves/01-01-03-01-02").session(keeper))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].number").value(number));
+    }
+
+    private String selectionOf(long id) {
+        return inTenant(() -> jdbc.queryForObject("""
+                SELECT json_build_object('number',number,'revision',updated_at)::text FROM part WHERE id = ?
+                """, String.class, id));
+    }
+
+    private java.util.List<String> stockState() {
+        return inTenant(() -> jdbc.queryForList("""
+                SELECT row_to_json(ps)::text FROM part_stock ps ORDER BY part_id, warehouse_id
+                """, String.class));
+    }
+
+    private long numberOf(long id) {
+        return inTenant(() -> jdbc.queryForObject("SELECT number FROM part WHERE id = ?", Long.class, id));
+    }
+
     private void place(MockHttpSession session, String section) throws Exception {
         mvc.perform(put("/api/parts/%d/section".formatted(partId)).with(csrf()).session(session)
                         .contentType(MediaType.APPLICATION_JSON)

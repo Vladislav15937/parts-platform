@@ -56,7 +56,7 @@ describe('погашенное на телефоне не уводит стра�
   const CASES: Array<[string, (rights: Rights) => Promise<void>, Rights, number]> = [
     ['склад', async (rights) => {
       render(<CatalogScreen rights={rights} />);
-    }, rightsWith(), 3],
+    }, rightsWith(), 4],
     ['колёса', async (rights) => {
       render(<WheelsScreen canIntake={false} rights={rights} />);
     }, rightsWith(), 2],
