@@ -30,9 +30,11 @@ export interface ScanOverlayProps {
   onClose: () => void;
   /** Подпись: что именно ждём — ячейку, VIN. */
   hint?: string;
+  /** Держать камеру открытой для последовательной раскладки партии. */
+  continuous?: boolean;
 }
 
-export function ScanOverlay({ onScan, onClose, hint }: ScanOverlayProps) {
+export function ScanOverlay({ onScan, onClose, hint, continuous = false }: ScanOverlayProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -49,6 +51,8 @@ export function ScanOverlay({ onScan, onClose, hint }: ScanOverlayProps) {
     let decoder: FrameDecoder | null = null;
     let timer: number | undefined;
     let stopped = false;
+    let reading = false;
+    let lastCode: string | null = null;
 
     async function start(): Promise<void> {
       try {
@@ -79,7 +83,7 @@ export function ScanOverlay({ onScan, onClose, hint }: ScanOverlayProps) {
         }, FRAME_INTERVAL_MS);
 
         async function grab(): Promise<void> {
-          if (stopped || decoder === null || context === null) {
+          if (reading || stopped || decoder === null || context === null) {
             return;
           }
           const source = videoRef.current;
@@ -90,13 +94,19 @@ export function ScanOverlay({ onScan, onClose, hint }: ScanOverlayProps) {
           canvas.height = source.videoHeight;
           context.drawImage(source, 0, 0);
 
-          const text = await decoder.decode(canvas);
-          if (text !== null && !stopped) {
-            // Гасим цикл прямо здесь: пока всплывает обработчик, придёт ещё
-            // два-три кадра с тем же кодом, и ячейка сменится дважды.
-            stopped = true;
-            navigator.vibrate?.(50);
-            onScanRef.current(text);
+          reading = true;
+          try {
+            const text = await decoder.decode(canvas);
+            if (continuous && text === lastCode) return;
+            if (text !== null) lastCode = text;
+            if (text !== null && !stopped) {
+              // При наборе партии тот же код пропускается, пока он остаётся в кадре.
+              stopped = !continuous;
+              navigator.vibrate?.(50);
+              onScanRef.current(text);
+            }
+          } finally {
+            reading = false;
           }
         }
       } catch (cause) {
@@ -115,7 +125,7 @@ export function ScanOverlay({ onScan, onClose, hint }: ScanOverlayProps) {
       // Именно каждую дорожку: остановка потока целиком не гасит камеру.
       stream?.getTracks().forEach((track) => track.stop());
     };
-  }, [mounted]);
+  }, [mounted, continuous]);
 
   return (
     <div className="scan-overlay">

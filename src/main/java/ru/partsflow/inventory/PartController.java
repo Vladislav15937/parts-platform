@@ -434,6 +434,33 @@ public class PartController {
         return partService.placeOnShelf(id, request.section(), CurrentUser.memberId());
     }
 
+    @GetMapping("/shelves/item")
+    @PreAuthorize("hasAuthority('part.cell')")
+    public PartService.ShelfItem shelfItem(@RequestParam String code,
+                                          @RequestParam(defaultValue = "false") boolean manual) {
+        return partService.shelfItem(code, manual);
+    }
+
+    @GetMapping("/shelves/label")
+    @PreAuthorize("hasAuthority('part.cell')")
+    public List<PartService.ShelfItem> shelfLabel(@RequestParam String code) {
+        return partService.shelfMatches(code, false);
+    }
+
+    @GetMapping("/shelves/{address}")
+    @PreAuthorize("hasAuthority('part.cell')")
+    public PartService.ShelfContents shelfContents(@PathVariable String address,
+                                                   @RequestParam(defaultValue = "0") long after) {
+        return partService.shelfContents(address, after);
+    }
+
+    @PutMapping("/shelves/{address}")
+    @PreAuthorize("hasAuthority('part.cell')")
+    public PartService.PartSection bindShelf(@PathVariable String address,
+            @RequestBody List<PartService.ShelfSelection> selected) {
+        return partService.bindShelf(address, selected, CurrentUser.memberId());
+    }
+
     /** @param section адрес; пусто — снять */
     public record SectionRequest(String section) {
     }

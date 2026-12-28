@@ -1,5 +1,7 @@
 package ru.partsflow.inventory;
 
+import jakarta.persistence.LockModeType;
+import org.springframework.jdbc.core.RowMapper;
 import ru.partsflow.shared.NotFound;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,6 +18,7 @@ import ru.partsflow.platform.outbox.contract.PartEvent;
 import ru.partsflow.shared.PartNumberQuery;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -904,10 +907,106 @@ public class PartService {
                                     + "пять чисел через дефис, например %s")
                                     .formatted(typed.strip(), StorageAddress.EXAMPLE)));
         }
+        setShelf(part, address, authorId);
+        return new PartSection(address);
+    }
+
+    private void setShelf(Part part, String address, Long authorId) {
         if (!java.util.Objects.equals(part.getSection(), address)) {
             part.setSection(address);
             part.touchedBy(authorId);
-            partChanges.changed(partId);
+            partChanges.changed(part.getId());
+        }
+    }
+
+    /** Метка прочитанной карточки защищает от запоздалого повтора после новой раскладки. */
+    public record ShelfItem(long number, String title, Instant revision) {}
+    public record ShelfSelection(Long number, Instant revision) {}
+    public record ShelfContents(List<ShelfItem> items, long total) {}
+
+    private static StorageAddress requiredShelf(String typed) {
+        return StorageAddress.parse(typed).orElseThrow(() -> new IllegalArgumentException(
+                "Введите адрес полки из пяти чисел через дефис, например " + StorageAddress.EXAMPLE));
+    }
+
+    private static final RowMapper<ShelfItem> SHELF_ITEM = (row, index) ->
+            new ShelfItem(row.getLong("number"), row.getString("title"), row.getTimestamp("updated_at").toInstant());
+
+    @Transactional(readOnly = true)
+    public ShelfContents shelfContents(String typed, long after) {
+        StorageAddress address = requiredShelf(typed);
+        // Старые секции встречаются с короткими частями и длинным тире.
+        String where = """
+                 FROM part WHERE NOT is_archived AND
+                   regexp_match(translate(section, '–—−', '---'), ?)::int[] = ARRAY[?,?,?,?,?]
+                 """;
+        List<Object> args = new ArrayList<>(List.of(StorageAddress.pattern(), address.warehouse(), address.zone(),
+                address.row(), address.section(), address.shelf()));
+        long total = jdbc.queryForObject("SELECT count(*) " + where, Long.class, args.toArray());
+        args.add(after);
+        List<ShelfItem> items = jdbc.query("SELECT number, title, updated_at " + where
+                + " AND number > ? ORDER BY number LIMIT 50", SHELF_ITEM, args.toArray());
+        return new ShelfContents(items, total);
+    }
+
+    @Transactional(readOnly = true)
+    public ShelfItem shelfItem(String code, boolean manual) {
+        List<ShelfItem> items = shelfMatches(code, manual);
+        if (items.isEmpty()) {
+            throw new IllegalArgumentException("Товар не найден. Проверьте номер товара.");
+        }
+        if (items.size() > 1) {
+            throw new IllegalArgumentException("Этикетка подходит нескольким товарам. Введите номер товара вручную.");
+        }
+        return items.getFirst();
+    }
+
+    @Transactional(readOnly = true)
+    public List<ShelfItem> shelfMatches(String code, boolean manual) {
+        String label = code == null ? "" : code.strip();
+        Long number = PartNumberQuery.parse(label);
+        // Скан «000731» может быть прежним штрихкодом; новая этикетка номера 731 несёт ровно «731».
+        if (!manual && number != null && !number.toString().equals(label)) {
+            number = null;
+        }
+        String select = "SELECT number, title, updated_at FROM part WHERE NOT is_archived AND ";
+        if (manual) {
+            return number == null ? List.of() : jdbc.query(select + "number = ?", SHELF_ITEM, number);
+        }
+        return jdbc.query(select + "(number = ? OR lower(public_code) = lower(?) OR lower(barcode) = lower(?))"
+                + " ORDER BY number LIMIT 2", SHELF_ITEM, number, label, label);
+    }
+
+    @Transactional
+    public PartSection bindShelf(String typed, List<ShelfSelection> selected, Long authorId) {
+        String address = requiredShelf(typed).text();
+        if (selected == null || selected.isEmpty()) {
+            throw new IllegalArgumentException("Сначала добавьте товары.");
+        }
+        Map<Long, Instant> revisions = new HashMap<>();
+        for (ShelfSelection item : selected) {
+            if (item == null || item.number() == null || item.revision() == null) {
+                throw new IllegalArgumentException("Пересканируйте товар перед привязкой.");
+            }
+            revisions.putIfAbsent(item.number(), item.revision());
+        }
+        // Единый порядок блокировки и одна транзакция на всю полку, включая журнал и отметки выгрузки.
+        List<Part> parts = entityManager.createQuery("""
+                SELECT p FROM Part p WHERE p.number IN :numbers AND p.archived = false ORDER BY p.number
+                """, Part.class).setParameter("numbers", revisions.keySet())
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+        if (parts.size() != revisions.size()) {
+            throw new IllegalArgumentException("Один из товаров не найден на складе.");
+        }
+        for (Part part : parts) {
+            if (address.equals(part.getSection())) {
+                continue;
+            }
+            if (!part.getUpdatedAt().equals(revisions.get(part.getNumber()))) {
+                throw new IllegalArgumentException("Карточка товара № " + PartNumberQuery.format(part.getNumber())
+                        + " изменилась. Отмените набор и отсканируйте товары заново.");
+            }
+            setShelf(part, address, authorId);
         }
         return new PartSection(address);
     }

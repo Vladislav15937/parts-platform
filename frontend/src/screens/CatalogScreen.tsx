@@ -1,3 +1,4 @@
+import { ShelfBinding } from './ShelfBinding';
 import { StockCount, hasHeld } from '../inventory/StockCount';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../api/client';
@@ -373,6 +374,10 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
           {page === null ? '' : goods(page.total)}
         </span>
       </h2>
+
+      {!archived && (rights.has('part.cell')
+        ? <ShelfBinding onChanged={() => load(query)} />
+        : <LockedAction permission="part.cell" label="Сканировать полку" />)}
 
       <div className="seller-head">
         <div className="tabs">
