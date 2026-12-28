@@ -20,7 +20,10 @@ describe('карточка машины', () => {
   let vocabularyFails: boolean;
   let renamed: number | undefined;
 
+  let release: (() => void) | undefined;
+  let delayPut = false;
   beforeEach(() => {
+    delayPut = false;
     renamed = 0;
     posted = null;
     put = null;
@@ -37,7 +40,11 @@ describe('карточка машины', () => {
             { id: 2, slug: 'nissan', name: 'Nissan', nameRu: 'Ниссан' },
           ],
           models: [{ id: 10, brandId: 1, name: 'Camry' }, { id: 20, brandId: 2, name: 'Note' }],
-          generations: [{ id: 100, modelId: 10, name: 'XV30' }, { id: 200, modelId: 20, name: 'E11' }],
+          generations: [
+            { id: 100, modelId: 10, name: 'XV30' },
+            { id: 200, modelId: 20, name: 'E11', yearFrom: 2000, yearTo: 2009 },
+            { id: 201, modelId: 20, name: 'E12', yearFrom: 2010, yearTo: 2020 },
+          ],
         });
       }
       if (url.endsWith('/api/intake/donor-vocabulary')) {
@@ -47,6 +54,12 @@ describe('карточка машины', () => {
           transmission: [{ code: 'MT', title: 'МКПП' }, { code: 'AT', title: 'АКПП' }],
           drive: [{ code: 'FWD', title: 'Передний' }, { code: 'AWD', title: 'Полный' }],
         });
+      }
+      if (url.endsWith('/api/intake/supplies/5/donors')) {
+        return json([{
+          id: 7, code: '350', brand: put?.brandId === 2 ? 'Nissan' : 'Toyota',
+          model: null, year: null, location: null, note: null, status: 'DISMANTLING',
+        }]);
       }
       if (url.endsWith('/api/intake/supplies/5/summary')) {
         const zero = { count: 0, amount: 0 };
@@ -59,6 +72,7 @@ describe('карточка машины', () => {
       if (url.endsWith('/api/intake/donors/7') && method === 'PUT') {
         puts += 1;
         put = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (delayPut) await new Promise<void>(resolve => { release = resolve; });
         const saved = details({ year: put.year as number });
         return json({ ...saved, form: { ...saved.form, ...put }, renamed });
       }
@@ -152,7 +166,7 @@ describe('карточка машины', () => {
 
     await waitFor(() => expect(put, 'правка не ушла на сервер').not.toBeNull());
     expect(put).toMatchObject({
-      year: 2004, brandId: 1, supplyId: 5, steering: 'RIGHT', transmissionModel: 'U340E',
+      year: 2004, brandId: 1, generationId: 100, supplyId: 5, steering: 'RIGHT', transmissionModel: 'U340E',
       mileageKm: 158000, equipmentCode: '500000',
     });
     await waitFor(() => expect(screen.getByText('Машина исправлена.')).toBeTruthy());
@@ -180,6 +194,7 @@ describe('карточка машины', () => {
     expect(card.queryByRole('option', { name: 'Camry' })).toBeNull();
     fireEvent.change(select('Модель'), { target: { value: '20' } });
     fireEvent.change(select('Поколение'), { target: { value: '200' } });
+    fireEvent.change(card.getByLabelText('Год'), { target: { value: '2015' } });
     fireEvent.change(card.getByLabelText('Поиск поставки'), { target: { value: '17' } });
     fireEvent.change(select('Поставка'), { target: { value: '6' } });
     fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
@@ -188,7 +203,8 @@ describe('карточка машины', () => {
     }));
   });
 
-  it('пустая поставка отправляет null', async () => {
+  it('свёрнутая во время сохранения карточка обновляет итоги партии', async () => {
+    delayPut = true;
     render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
     const row = (await screen.findByText('Контейнер №16')).closest('tr') as HTMLElement;
     fireEvent.click(within(row).getByRole('button', { name: 'Итоги' }));
@@ -200,9 +216,55 @@ describe('карточка машины', () => {
     fireEvent.change(card.getByLabelText('Поставка'), { target: { value: '' } });
     fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
     await waitFor(() => expect(put).toMatchObject({ brandId: 1, modelId: 10, generationId: 100, supplyId: null }));
+    fireEvent.click(screen.getByRole('button', { name: 'Свернуть' }));
+    release!();
     expect(await screen.findByText('Всего — 0 шт. (себестоимость 0 руб.)')).toBeTruthy();
   });
 
+  it('открытый список машин видит новую марку при прежней поставке', async () => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    const row = (await screen.findByText('Контейнер №16')).closest('tr') as HTMLElement;
+    fireEvent.click(within(row).getByRole('button', { name: 'Машины' }));
+    expect(await screen.findByText(/350 · Toyota ·/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
+    fireEvent.click(await screen.findByRole('button', { name: '✎ Изменить' }));
+    const card = within(screen.getByText('Сохранить').closest('.donor-view') as HTMLElement);
+    fireEvent.click(card.getByRole('button', { name: 'Изменить: Марка' }));
+    fireEvent.change(card.getByLabelText('Марка'), { target: { value: '2' } });
+    fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(put).toMatchObject({ brandId: 2, supplyId: 5 }));
+    expect(await screen.findByText(/350 · Nissan ·/)).toBeTruthy();
+  });
+
+  it('у одноимённых поставок вид различается, пустой номер не выводится', async () => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    const creation = await screen.findByLabelText('Поставка');
+    expect(within(creation).getByRole('option', { name: 'Поставка · без поставщика' })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
+    fireEvent.click(await screen.findByRole('button', { name: '✎ Изменить' }));
+    const card = within(screen.getByText('Сохранить').closest('.donor-view') as HTMLElement);
+    fireEvent.click(card.getByRole('button', { name: 'Изменить: Поставка' }));
+    const names = Array.from(card.getByLabelText<HTMLSelectElement>('Поставка').options).map((option) => option.textContent);
+    expect(names).toContain('Контейнер №16 · без поставщика');
+    expect(names).toContain('Поставка №16 · без поставщика');
+    expect(names).toContain('Поставка · без поставщика');
+    fireEvent.change(card.getByLabelText('Поиск поставки'), { target: { value: 'поставка' } });
+    expect(card.getByRole('option', { name: 'Поставка №16 · без поставщика' })).toBeTruthy();
+  });
+  it('автоматическое поколение следует за исправленным годом', async () => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
+    fireEvent.click(await screen.findByRole('button', { name: '✎ Изменить' }));
+    const card = within(screen.getByText('Сохранить').closest('.donor-view') as HTMLElement);
+    fireEvent.click(card.getByRole('button', { name: 'Изменить: Марка' }));
+    fireEvent.change(card.getByLabelText('Марка'), { target: { value: '2' } });
+    fireEvent.click(card.getByRole('button', { name: 'Изменить: Модель' }));
+    fireEvent.change(card.getByLabelText('Модель'), { target: { value: '20' } });
+    fireEvent.change(card.getByLabelText('Год'), { target: { value: '2015' } });
+    fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(put?.year).toEqual(2015));
+    expect(put?.generationId).toBeNull();
+  });
   // Задача 0383: правка года тянет за собой названия деталей машины, и экран
   // называет, сколько их; ноль про позиции не говорит ничего.
   it('правка, переименовавшая позиции, называет их число', async () => {
@@ -278,8 +340,13 @@ function details({ year }: { year: number }) {
 }
 
 function reference(): never {
-  return { warehouses: [], supplies: [5, 6].map(id => ({
-    id, number: String(id + 11), kind: 'CONTAINER', status: 'ARRIVED', supplierName: null, arrivedOn: '2026-01-02',
+  return { warehouses: [], supplies: [
+    { id: 5, number: '16', kind: 'CONTAINER' },
+    { id: 6, number: '17', kind: 'CONTAINER' },
+    { id: 7, number: '16', kind: 'OTHER' },
+    { id: 8, number: '', kind: 'OTHER' },
+  ].map(supply => ({
+    ...supply, status: 'ARRIVED', supplierName: null, arrivedOn: '2026-01-02',
   })), donors: [], cells: [], partNames: [] } as never;
 }
 

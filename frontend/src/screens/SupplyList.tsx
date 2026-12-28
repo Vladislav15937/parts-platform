@@ -57,6 +57,11 @@ const KINDS: Record<string, string> = {
   OTHER: 'Поставка',
 };
 
+export function supplyLabel(supply: SupplyRef): string {
+  const kind = KINDS[supply.kind] ?? supply.kind;
+  return supply.number?.trim() ? `${kind} №${supply.number}` : kind;
+}
+
 const STATUSES: Record<string, string> = {
   EXPECTED: 'ожидается',
   IN_TRANSIT: 'в пути',
@@ -130,7 +135,7 @@ export function SupplyList({ supplies, online, onChanged, canExpect = false, rev
             {supplies.map((supply) => (
               <Fragment key={supply.id}>
                 <tr>
-                  <td>{`${KINDS[supply.kind] ?? supply.kind} №${supply.number}`}</td>
+                  <td>{supplyLabel(supply)}</td>
                   <td>{supply.supplierName ?? '—'}</td>
                   <td>{STATUSES[supply.status] ?? supply.status}</td>
                   <td>

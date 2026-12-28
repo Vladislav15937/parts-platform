@@ -13,6 +13,7 @@ import {
 } from '../intake/donors';
 import { plural } from '../ui/plural';
 import { useMounted } from '../ui/useMounted';
+import { supplyLabel } from './SupplyList';
 import { donorRows } from './PartDonorView';
 
 /** Словарь руля, КПП и привода: пока грузится, не загрузился, есть. */
@@ -372,7 +373,7 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
   /** Открыть склад с отбором по этой машине. */
   onParts: ((donorCode: string) => void) | undefined;
   /** Машина сохранена: список машин перечитать. */
-  onSaved: (supplyChanged: boolean) => void;
+  onSaved: () => void;
 }) {
   const [details, setDetails] = useState<DonorDetails | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -449,7 +450,7 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
         <>
           <DonorInfoFields extra={extra} onChange={setExtra} vocabulary={vocabulary} />
           <DonorSelect label="Поставка" value={supplyId} empty="- не указана -" search="Поиск поставки" currentTitle={card.supply}
-                       options={supplies.map((s) => ({ id: s.id, name: `${s.number} · ${s.supplierName ?? 'без поставщика'}` }))}
+                       options={supplies.map((s) => ({ id: s.id, name: `${supplyLabel(s)} · ${s.supplierName ?? 'без поставщика'}` }))}
                        onChange={setSupplyId} />
           <div className="row">
             <DonorSelect label="Марка" value={brandId} empty="— не выбрана" search="Поиск марки" currentTitle={card.brand}
@@ -462,7 +463,8 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
                          options={modelsOf(catalog, brandId)} disabled={brandId === null}
                          onChange={(id) => {
                            setModelId(id);
-                           changeGeneration(generationForYear(generationsOf(catalog, id), Number(year))?.id ?? null);
+                           // Пустое значение сохраняет подбор по году до ручного выбора.
+                           changeGeneration(null);
                          }} />
             <DonorSelect label="Поколение" value={generationId} currentTitle={card.generation}
                          empty={automaticGeneration ? `По году · ${automaticGeneration.name}` : '—'}
@@ -552,11 +554,11 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
         // Пустое — «не менять»: снять номер у машины нельзя, сервер его оставит.
         number: extra.number.trim() === '' ? null : Number(extra.number.trim()),
       });
+      onSaved();
       if (!mounted.current) return;
       setDetails(saved);
       setEditing(false);
       setMessage(donorSavedMessage(saved));
-      onSaved(saved.form.supplyId !== was.supplyId);
     } catch (cause) {
       if (mounted.current) setMessage(describe(cause, 'Машину сохранить не удалось'));
     } finally {

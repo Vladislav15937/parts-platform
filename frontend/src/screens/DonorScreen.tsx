@@ -44,7 +44,7 @@ import {
 } from '../intake/donors';
 import { ScanOverlay } from '../scan/ScanOverlay';
 import { shown } from '../ui/plural';
-import { SupplyList } from './SupplyList';
+import { SupplyList, supplyLabel } from './SupplyList';
 import { useMounted } from '../ui/useMounted';
 
 /**
@@ -417,7 +417,7 @@ export function DonorScreen({
           <option value="">не указана</option>
           {reference.supplies.map((s) => (
             <option key={s.id} value={s.id}>
-              {s.number} · {s.supplierName ?? 'без поставщика'}
+              {supplyLabel(s)} · {s.supplierName ?? 'без поставщика'}
             </option>
           ))}
         </select>
@@ -664,8 +664,9 @@ export function DonorScreen({
                     <td colSpan={4}>
                       <DonorCard donorId={donor.id} vocabulary={vocabulary} online={online}
                                  catalog={catalog} supplies={reference.supplies} onParts={onDonorParts}
-                                 onSaved={(supplyChanged) => {
-                                   if (supplyChanged) setSupplyRevision((rev) => rev + 1);
+                                 onSaved={() => {
+                                   if (!mounted.current) return;
+                                   setSupplyRevision((rev) => rev + 1);
                                    void reloadDonors();
                                    onChanged();
                                  }} />
