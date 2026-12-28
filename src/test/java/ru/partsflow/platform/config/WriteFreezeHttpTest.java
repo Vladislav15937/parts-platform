@@ -289,8 +289,50 @@ class WriteFreezeHttpTest extends PostgresTestBase {
             assertThat(events.list).extracting(ILoggingEvent::getLevel).doesNotContain(Level.ERROR);
             assertThat(events.list).extracting(ILoggingEvent::getFormattedMessage)
                     .anyMatch(message -> message.contains("отметка активности"));
-            app.getBean(LoginSessions.class).markSeen("invalid", "probe");
+            setFrozen(false);
+            // Имя допустимо, но схема отсутствует. Ошибку возвращает сама база.
+            app.getBean(LoginSessions.class).markSeen("t_999999999", "probe");
             assertThat(events.list).extracting(ILoggingEvent::getLevel).contains(Level.ERROR);
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
+
+    @Test
+    void frozenJpaWriteDoesNotRaiseAnAlarm() throws Exception {
+        Browser owner = login();
+        setFrozen(true);
+        assertThat(owner.get("/api/auth/me").statusCode()).isEqualTo(200);
+        Logger logger = (Logger) LoggerFactory.getLogger("ROOT");
+        var events = new ListAppender<ILoggingEvent>();
+        events.list = new java.util.concurrent.CopyOnWriteArrayList<>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            var response = owner.post("/api/intake/supplies", "{\"number\":\"freeze0121\"}");
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+            assertThat(response.body()).contains("Это действие не записано");
+            assertThat(response.headers().firstValue("Retry-After")).contains("30");
+            try (Connection c = connect(); Statement q = c.createStatement();
+                 ResultSet rows = q.executeQuery("SELECT count(*) FROM t_000203.supply WHERE number='freeze0121'")) {
+                rows.next();
+                assertThat(rows.getInt(1)).isZero();
+            }
+            assertThat(events.list).extracting(ILoggingEvent::getLevel).doesNotContain(Level.ERROR);
+
+            assertThat(events.list).anyMatch(e -> e.getLevel() == Level.WARN
+                    && e.getFormattedMessage().contains("SQLState: 25006"));
+
+            setFrozen(false);
+            events.list.clear();
+            try (var em = app.getBean(jakarta.persistence.EntityManagerFactory.class).createEntityManager()) {
+                org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                        em.createNativeQuery("SELECT 1 / 0").getSingleResult())
+                        .hasRootCauseInstanceOf(SQLException.class);
+            }
+            assertThat(events.list).anyMatch(e -> e.getLevel() == Level.ERROR
+                    && e.getLoggerName().equals(org.hibernate.engine.jdbc.spi.SqlExceptionHelper.class.getName()));
         } finally {
             logger.detachAppender(events);
             events.stop();
