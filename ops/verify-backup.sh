@@ -41,6 +41,7 @@ case "$0" in
     *)  SELF="$PWD/$0" ;;
 esac
 cd "$(dirname "$0")/.."
+. ops/photo-mirror.sh
 
 # Список расширений и запрос к pg_extension — один на восстановление ячейки,
 # восстановление одного клиента и эту проверку (EXT_SQL, EXT_QUERY,
@@ -292,6 +293,11 @@ sql=""
 for a in "\$@"; do sql="\$a"; done
 case " \$* " in
     *" psql "*)    "$answer" "\$sql" ;;
+    *" mc mirror --overwrite --quiet cell/photos/ archive/backup-photos/ "*) touch "$dir/copied" ;;
+    *" mc ls --json --recursive cell/photos/ "*) echo '{"status":"success","type":"file","key":"t_000042/parts/a.jpg"}' ;;
+    *" mc ls --json --recursive archive/backup-photos/ "*)
+        [ ! -f "$dir/copied" ] || echo '{"status":"success","type":"file","key":"t_000042/parts/a.jpg"}' ;;
+    *" mc "*) case " \$* " in *" mc stat "*) ;; *) exit 1 ;; esac ;;
     *" pg_dump "*) printf 'PGDMP (заглушка самопроверки)\n' ;;
     *" pg_restore -l "*)
         cat > /dev/null
@@ -312,7 +318,7 @@ CURL
     chmod +x "$stub/curl"
 
     set +e
-    PATH="$stub:$PATH" BACKUP_DIR="$dir/backups" ENV_FILE=/dev/null DB_USER=app \
+    PATH="$stub:$PATH" BACKUP_DIR="$dir/backups" S3_BUCKET=photos S3_BACKUP_BUCKET=backup-photos ENV_FILE=/dev/null DB_USER=app \
         PUSHGATEWAY_URL="http://zaglushka-samoproverki/" OFFSITE_REMOTE="" \
         bash "$backup" > "$dir/backup.log" 2>&1
     rc=$?
@@ -939,14 +945,15 @@ BRANDS=$(check "SELECT count(*) FROM catalog.brand")
 ok "справочники на месте: марок $BRANDS"
 
 step "Зеркало фотографий"
-# Зеркало общее на все наборы и лежит рядом с ними, а не внутри: снимки
-# копируются инкрементом, датировать их нечем и незачем.
-MIRROR="${PHOTO_DIR:-$(dirname "$SET_DIR")/photos}"
-[ -d "$MIRROR" ] || fail "зеркала фотографий нет: $MIRROR — снимите бэкап заново (ops/backup.sh)"
-# Список строится один раз на все схемы: у клиента снимков бывает под сотню
-# тысяч, и обходить каталог на каждого арендатора значит превратить проверку
-# в час работы диска.
-( cd "$MIRROR" && find . -type f ) | sed 's|^\./||' | sort > "$MIRROR_LIST"
+# Список ключей строится один раз из общего зеркала для всех схем набора.
+if external_photo_copy "$SET_DIR"; then
+    photo_buckets && $COMPOSE run --rm -T mc stat "$COPY_PHOTOS" >/dev/null || fail "бакет копии недоступен"
+    photo_keys "$COPY_PHOTOS" | sort > "$MIRROR_LIST" || fail "не удалось прочитать зеркало фотографий"
+else
+    MIRROR="${PHOTO_DIR:-$(dirname "$SET_DIR")/photos}"
+    [ -d "$MIRROR" ] || fail "зеркала фотографий нет: $MIRROR"
+    ( cd "$MIRROR" && find . -type f ) | sed 's|^\./||' | sort > "$MIRROR_LIST"
+fi
 ok "файлов в зеркале: $(grep -c . "$MIRROR_LIST" || true)"
 
 step "Восстанавливаем арендаторов и сверяем"

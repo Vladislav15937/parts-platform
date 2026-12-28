@@ -126,6 +126,9 @@ expect() {  # сервис:путь-в-контейнере → KIND (файл|�
         caddy:/etc/caddy/active-build.caddy)
             KIND=файл
             REASON="Caddy не импортирует каталог — тот же 502, и переключать трафик между сборками нечем" ;;
+        mc:/photo-mc.sh)
+            KIND=файл
+            REASON="клиент S3 не запустится: фотографии не попадут в зеркало и не вернутся из копии" ;;
         postgres:/usr/local/bin/archive-wal.sh)
             KIND=файл
             REASON="archive_command отвечает 126 при РАБОТАЮЩЕЙ базе: WAL копится в pg_wal, точка возврата стоит на месте — и всё это молча" ;;
@@ -159,7 +162,8 @@ expect() {  # сервис:путь-в-контейнере → KIND (файл|�
 # пропавший на хосте файл — отказ, и пропавшее из compose монтирование —
 # тоже отказ. Иначе сторож молча перестал бы смотреть за тем, что у него
 # из-под ног убрали.
-NUZHNY="caddy:/etc/caddy/Caddyfile
+NUZHNY="mc:/photo-mc.sh
+caddy:/etc/caddy/Caddyfile
 caddy:/etc/caddy/active-build.caddy
 postgres:/usr/local/bin/archive-wal.sh
 prometheus:/etc/prometheus/prometheus.yml

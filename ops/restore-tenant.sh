@@ -32,6 +32,7 @@ case "$0" in
     *)  SELF="$PWD/$0" ;;
 esac
 cd "$(dirname "$0")/.."
+. ops/photo-mirror.sh
 # Проверки по следу (расширения у базы, снимки на стороне хранилища)
 # и оракул содержимого — опись набора с числами, снятыми вокруг дампа.
 . ops/restore-checks.sh
@@ -359,7 +360,9 @@ $COMPOSE exec -T postgres pg_restore -U "$DB_USER" -d "$DB_NAME" --no-owner < "$
 # этом уже развёрнута, и сверить её надо всё равно.
 PHOTOS="${PHOTO_DIR:-$(dirname "$SET_DIR")/photos}/$SCHEMA"
 PHOTOS_FAILED=0
-if [ -d "$PHOTOS" ]; then
+if external_photo_copy "$SET_DIR"; then
+    restore_photo_objects "/$SCHEMA" || { red "Снимки клиента не возвращены из бакета копий"; PHOTOS_FAILED=1; }
+elif [ -d "$PHOTOS" ]; then
     SENT=$(find "$PHOTOS" -type f | wc -l | tr -d ' ')
     if ! $COMPOSE run --rm -v "$(cd "$PHOTOS" && pwd):/restore" mc \
         mirror --overwrite --quiet /restore "cell/${S3_BUCKET:-parts-photos}/$SCHEMA" > /dev/null; then
