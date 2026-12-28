@@ -32,6 +32,7 @@ case "$0" in
     *)  SELF="$PWD/$0" ;;
 esac
 cd "$(dirname "$0")/.."
+. ops/photo-mirror.sh
 # Проверки по следу (расширения у базы, снимки на стороне хранилища)
 # и оракул содержимого — опись набора с числами, снятыми вокруг дампа.
 . ops/restore-checks.sh
@@ -130,7 +131,7 @@ restore_tenant_selftest() {
     }
     run() {   # аргументы скрипта; подтверждение — имя схемы
         set +e
-        out="$(printf 't_000042\n' | PATH="$tmp/bin:$PATH" STUB="$tmp/stub" PHOTO_DIR="$tmp/photos" \
+        out="$(printf 't_000042\n' | PATH="$tmp/bin:$PATH" STUB="$tmp/stub" PHOTO_DIR="${test_photo_dir-$tmp/photos}" \
             bash "$target" "$@" 2>&1)"
         rc=$?
         set -e
@@ -145,6 +146,42 @@ restore_tenant_selftest() {
         _ok 'здоровый набор: код 0, содержимое сошлось с описью, снимки посчитаны в хранилище'
     else
         _bad "здоровый набор обязан проходить молча и нулём (код $rc)"
+    fi
+
+    healthy
+    printf 'S3_BACKUP_BUCKET=backup-photos\n' >> "$tmp/env"
+    test_photo_dir="$tmp/нет-зеркала" run t_000042 "$set" "$tmp/env"
+    if [ "$rc" = 1 ] && says 'Явно заданное зеркало недоступно' && [ ! -s "$tmp/stub/calls" ]; then
+        _ok 'отсутствующий явный каталог остановил возврат до изменения базы'
+    else
+        _bad "отсутствующий каталог должен дать отказ до обращения к базе"
+    fi
+    healthy
+    # Проверяем тот вариант выбора источника, который оператор увидит в примере PITR.
+    local guide_command
+    guide_command=$(awk '/^\*\*Вернуть одного клиента к моменту/ { section=1; next }
+        section && /^\*\*/ { exit }
+        section && /^[^#]*ops\/restore-tenant.sh t_000042/ { print; exit }' docs/deployment.md)
+    case "$guide_command" in
+        'ops/restore-tenant.sh t_000042'*) ;;
+        *) _bad 'инструкция PITR должна вызывать restore-tenant без подмены источника фотографий' ;;
+    esac
+    test_photo_dir="" run t_000042 "$set" "$tmp/env"
+    if [ "$rc" = 0 ] && grep -q 'mc mirror --overwrite --quiet archive/backup-photos/t_000042/ cell/parts-photos/t_000042/' "$tmp/stub/calls"; then
+        _ok 'команда PITR без PHOTO_DIR возвращает префикс из бакета'
+    else
+        _bad "без PHOTO_DIR настроенный бакет обязателен"
+    fi
+
+    healthy
+    mkdir -p "$tmp/empty-photos"
+    printf "%s\t%s\n" "SELECT to_regclass('t_000042.part_photo')" "t_000042.part_photo" \
+        "SELECT EXISTS (SELECT FROM t_000042.part_photo)" t >> "$tmp/stub/answers"
+    test_photo_dir="$tmp/empty-photos" run t_000042 "$set" "$tmp/env"
+    if [ "$rc" = 1 ] && says 'Снимков клиента нет в явно заданном зеркале'; then
+        _ok 'каталог существует, но префикса клиента с фотографиями нет — отказ'
+    else
+        _bad "пустое зеркало не должно подтверждать возврат снимков клиента"
     fi
 
     # 2. Дамп без движений склада: позиции на месте, журнала нет. Прежняя
@@ -282,6 +319,7 @@ fi
 SCHEMA="${ARG_SCHEMA:?укажите схему, например t_000042}"
 ENV_FILE="${ARG_ENV:-${ENV_FILE:-.env}}"
 [ -f "$ENV_FILE" ] && set -a && . "$ENV_FILE" && set +a
+check_photo_dir || exit 1
 
 # После чтения окружения: APP_CELL приезжает оттуда.
 SET_DIR="${ARG_SET:-$(find "${BACKUP_DIR:-./backups/${APP_CELL:-cell01}}" -maxdepth 1 -type d -name '20*' | sort | tail -1)}"
@@ -359,7 +397,9 @@ $COMPOSE exec -T postgres pg_restore -U "$DB_USER" -d "$DB_NAME" --no-owner < "$
 # этом уже развёрнута, и сверить её надо всё равно.
 PHOTOS="${PHOTO_DIR:-$(dirname "$SET_DIR")/photos}/$SCHEMA"
 PHOTOS_FAILED=0
-if [ -d "$PHOTOS" ]; then
+if external_photo_copy "$SET_DIR"; then
+    restore_photo_objects "/$SCHEMA" || { red "Снимки клиента не возвращены из бакета копий"; PHOTOS_FAILED=1; }
+elif [ -d "$PHOTOS" ]; then
     SENT=$(find "$PHOTOS" -type f | wc -l | tr -d ' ')
     if ! $COMPOSE run --rm -v "$(cd "$PHOTOS" && pwd):/restore" mc \
         mirror --overwrite --quiet /restore "cell/${S3_BUCKET:-parts-photos}/$SCHEMA" > /dev/null; then
@@ -375,6 +415,18 @@ if [ -d "$PHOTOS" ]; then
             PHOTOS_FAILED=1
         fi
     fi
+elif [ -n "${PHOTO_DIR:-}" ]; then
+    # У клиента могло никогда не быть снимков — тогда его каталога в зеркале нет.
+    # На старой схеме таблицы снимков донора также могло не существовать.
+    for table in part_photo donor_photo; do
+        found=$(tq "SELECT to_regclass('$SCHEMA.$table')") || { red "Не удалось проверить наличие снимков клиента"; PHOTOS_FAILED=1; break; }
+        if [ -n "$found" ] &&
+                [ "$(tq "SELECT EXISTS (SELECT FROM $SCHEMA.$table)")" != f ]; then
+            red "Снимков клиента нет в явно заданном зеркале: $PHOTOS"
+            PHOTOS_FAILED=1
+            break
+        fi
+    done
 else
     yellow "Снимков в копии нет: $PHOTOS — карточки будут без фотографий"
 fi

@@ -122,9 +122,10 @@
 # воссоздать её накатом (CREATE DATABASE … STRATEGY FILE_COPY в журнал едет
 # записью «скопировать каталог», и накат копирует каталог заново).
 #
-# ЧЕГО ЗДЕСЬ НЕТ. Репликации: копия — снимок, и запись стоит всё время
-# подготовки (минуты), а не секунды переключения. Это шаг первый из двух,
-# шаг второй назван в задаче 0112 вместе с пятью условиями надёжности.
+# DEPLOY_COPY_METHOD=logical выбирает логическую репликацию PostgreSQL 16.
+# Дымовую продажу выполняет изолированная сборка до открытия подписки.
+# Писатель проверяет оба пути: tools/deploy-loss-check.py --logical-selftest.
+# Умолчание snapshot сохраняет прежний порядок с заморозкой до копирования.
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -150,7 +151,10 @@ KICK_WAIT="${DEPLOY_KICK_WAIT:-30}"
 
 red()   { printf '\033[1;31m%s\033[0m\n' "$1" >&2; }
 green() { printf '\033[1;32m%s\033[0m\n' "$1"; }
-step()  { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
+step()  {
+    if [ "${COPY_METHOD:-}" = logical ]; then printf '\n%s' "$(date +%T)"; fi
+    printf '\n\033[1m==> %s\033[0m\n' "$1"
+}
 fail()  { red "$1"; exit 1; }
 
 TAG=""
@@ -164,6 +168,10 @@ DATABASES=""
 VERDICT_ONLY=""
 CURRENT_TAG=""
 CURRENT_GIVEN=""
+PREPARED_REGISTRY=""
+SOURCE_REGISTRY=""
+LOGICAL_PG_CONTAINER=""
+COPY_METHOD=""
 GH_OUTPUT=""
 WHO="${DEPLOY_WHO:-$(id -un 2>/dev/null || echo неизвестно)}"
 STAND="${DEPLOY_STAND:-—}"
@@ -417,30 +425,44 @@ db_of() { "$SWITCH" --db "$1"; }
 # Все идут владельцем схем в служебную базу postgres: в замороженную базу
 # ходить нельзя (там всё только на чтение), а базу, с которой снимают копию,
 # Postgres требует оставить без единого соединения.
+postgres_exec() {
+    if [ -n "${LOGICAL_PG_CONTAINER:-}" ]; then
+        docker exec -i "$LOGICAL_PG_CONTAINER" "$@"
+    else
+        $COMPOSE exec -T postgres "$@"
+    fi
+}
+
 pg() {
-    $COMPOSE exec -T postgres psql -U "${PG_USER:?}" -d postgres -v ON_ERROR_STOP=1 -tAq "$@"
+    postgres_exec psql -U "${PG_USER:?}" -d postgres -v ON_ERROR_STOP=1 -tAq "$@"
 }
 
 pg_in() {  # база, SQL — спросить внутри самой базы
-    $COMPOSE exec -T postgres psql -U "${PG_USER:?}" -d "$1" -v ON_ERROR_STOP=1 -tAqc "$2"
+    postgres_exec psql -U "${PG_USER:?}" -d "$1" -v ON_ERROR_STOP=1 -tAqc "$2"
 }
 
 # Оборвать соединения базы, открытые раньше момента. «Раньше момента»,
 # а не «все»: пул приложения переоткрывает соединения сразу после обрыва,
 # и новые — уже с нужным умолчанием. Требовать нуля значило бы ждать вечно.
 kick_db() {  # база, момент по часам сервера
-    local db="$1" since="$2" left deadline
+    local db="$1" since="$2" left deadline backends="" pause=1
+    if [ "${COPY_METHOD:-}" = logical ]; then
+        backends="AND backend_type = 'client backend'"
+        # Десятки соединений пула останавливаем одновременно. Ожидание
+        # внутри pg_terminate_backend(pid, timeout) сериализует их по одному.
+        pause=0.05
+    fi
     deadline=$(( $(date +%s) + KICK_WAIT ))
     while :; do
         left=$(pg -c "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
                        WHERE datname = '$db' AND pid <> pg_backend_pid()
-                         AND backend_start < '$since'::timestamptz") || return 1
+                         $backends AND backend_start < '$since'::timestamptz") || return 1
         [ "$left" = 0 ] && return 0
         [ "$(date +%s)" -lt "$deadline" ] || {
             red "  $db: соединения, открытые до заморозки, не уходят за ${KICK_WAIT}с ($left)"
             return 1
         }
-        sleep 1
+        sleep "$pause"
     done
 }
 
@@ -568,20 +590,7 @@ copy_db() {  # источник, копия
     # каталоге кластера. Без права CONNECT рабочая роль не вошла бы в копию
     # вовсе. Заморозку источника не переносим: копия замораживается сама,
     # своим шагом.
-    $COMPOSE exec -T postgres psql -U "$PG_USER" -d postgres -v ON_ERROR_STOP=1 -q \
-        -v src="$src" -v dst="$dst" >/dev/null <<'SQL' || return 1
-SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC', :'dst') \gexec
-SELECT format('GRANT %s ON DATABASE %I TO %s', a.privilege_type, :'dst',
-              CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END)
-  FROM pg_database d, aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) a
- WHERE d.datname = :'src' AND a.grantee <> d.datdba \gexec
-SELECT CASE WHEN s.setrole = 0
-            THEN format('ALTER DATABASE %I SET %s', :'dst', c)
-            ELSE format('ALTER ROLE %I IN DATABASE %I SET %s', pg_get_userbyid(s.setrole), :'dst', c)
-       END
-  FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) AS c
- WHERE d.datname = :'src' AND c NOT LIKE 'default\_transaction\_read\_only=%' \gexec
-SQL
+    copy_db_settings "$src" "$dst" || return 1
     # СЛЕД, А НЕ КОД ВОЗВРАТА (задача 0239). Строка ниже утверждает две вещи —
     # «копия есть» и «соединения источника открыты», — и до этой задачи
     # не проверяла ни одной: печаталась она по тому, что предыдущая команда
@@ -607,6 +616,29 @@ SQL
     fi
     printf '  %s → %s за %s с, копия перечитана, соединения источника открыты\n' \
         "$src" "$dst" "$(( $(date +%s) - started ))"
+}
+
+copy_db_settings() {
+    local src="$1" dst="$2"
+    $COMPOSE exec -T postgres psql -U "$PG_USER" -d postgres -v ON_ERROR_STOP=1 -q \
+        -v src="$src" -v dst="$dst" >/dev/null <<'SQL' || return 1
+SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC', :'dst') \gexec
+SELECT format('GRANT %s ON DATABASE %I TO %s', a.privilege_type, :'dst',
+              CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END)
+  FROM pg_database d, aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) a
+ WHERE d.datname = :'src' AND a.grantee <> d.datdba \gexec
+SELECT CASE WHEN s.setrole = 0
+            THEN format('ALTER DATABASE %I SET %s', :'dst', c)
+            ELSE format('ALTER ROLE %I IN DATABASE %I SET %s', pg_get_userbyid(s.setrole), :'dst', c)
+       END
+  FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) AS c
+ WHERE d.datname = :'src' AND c NOT LIKE 'default\_transaction\_read\_only=%' \gexec
+SQL
+}
+
+logical_copy() {
+    COMPOSE="$COMPOSE" python3 ops/logical-replication.py "$1" "$SOURCE_DB" "$COPY_DB" "$PG_USER" \
+        --timeout "${REPLICATION_WAIT:-120}"
 }
 
 # Удалять выкладка вправе только не свою рабочую базу. Проверка отдельной
@@ -664,7 +696,7 @@ COPY_NAME_MAX=99
 # Чистая функция — её самопроверка зовёт напрямую, без docker.
 free_name() {  # основа, занятые имена по строке → основа, основа_2, основа_3…
     local base="$1" taken="$2" n=1 name="$1"
-    while printf '%s\n' "$taken" | grep -q -x -F -- "$name"; do
+    while grep -q -x -F -- "$name" <<< "$taken"; do
         n=$((n + 1))
         [ "$n" -le "$COPY_NAME_MAX" ] || return 1
         name="${base}_$n"
@@ -1208,12 +1240,15 @@ undo_copy() {
         return 1
     fi
     run $COMPOSE stop "$TARGET" || bad=1
-    run drop_db "$COPY_DB" || bad=1
+    if [ -f "$(dirname "$ENV_FILE")/.logical-${COPY_DB}.json" ]; then
+        run logical_copy cancel || bad=1
+    fi
+    if [ "$bad" = 0 ]; then run drop_db "$COPY_DB" || bad=1; fi
     run set_env "APP_DB_$(upper "$COLOR")" "$PREV_TARGET_DB" || bad=1
     # Профили — обратно на одну сборку. Оставленные «blue,green», они
     # подняли бы неудавшуюся сборку первым же `up -d` без имени сервиса.
     run set_env COMPOSE_PROFILES "$ACTIVE_COLOR" || bad=1
-    run unfreeze_db "$SOURCE_DB" || bad=1
+    run unfreeze_if_frozen "$SOURCE_DB" || bad=1
     if [ "$bad" != 0 ]; then
         red "Откат прошёл не целиком — метку незаконченной выкладки оставляю: ops/deploy.sh --abort"
         return 1
@@ -1427,6 +1462,14 @@ verdict_now() {
 
 # ─────────────────────────────── сама выкладка ───────────────────────────────
 deploy() {
+    COPY_METHOD="${DEPLOY_COPY_METHOD:-$(read_env DEPLOY_COPY_METHOD)}"
+    COPY_METHOD="${COPY_METHOD:-snapshot}"
+    REPLICATION_WAIT="${DEPLOY_REPLICATION_WAIT:-$(read_env DEPLOY_REPLICATION_WAIT)}"
+    REPLICATION_WAIT="${REPLICATION_WAIT:-120}"
+    case "$COPY_METHOD" in
+        snapshot|logical) ;;
+        *) fail "DEPLOY_COPY_METHOD: допустимы snapshot и logical" ;;
+    esac
     [ -n "$TAG" ] || fail "Нужен --tag: полный SHA коммита, собранного CI (сорок символов)"
     case "$TAG" in
         *[!0-9a-f]*|"") fail "Тег «${TAG}» не похож на SHA: в реестре лежат полные SHA, сорок символов" ;;
@@ -1676,12 +1719,32 @@ deploy() {
     fi
 
     # ── 1–2. заморозка и копия ─────────────────────────────────────────────
-    step "Замораживаем запись в $SOURCE_DB"
-    FROZEN_AT=$(date +%s)
-    run freeze_db "$SOURCE_DB" || abandon "Заморозить запись в $SOURCE_DB не вышло"
+    if [ "$COPY_METHOD" = logical ]; then
+        if [ -z "$DRY" ]; then
+            LOGICAL_PG_CONTAINER=$($COMPOSE ps -q postgres) || abandon "Не определить контейнер PostgreSQL"
+            [ -n "$LOGICAL_PG_CONTAINER" ] || abandon "Контейнер PostgreSQL не найден"
+        fi
+        run set_env "APP_DB_$(upper "$COLOR")" "$COPY_DB" || abandon "Не выставлена база цели"
+        step "Дымовая продажа до заморозки: изолированная проверочная копия"
+        run logical_copy rehearsal || abandon "Проверочная копия не подготовлена"
+        run copy_db_settings "$SOURCE_DB" "$COPY_DB" || abandon "Не перенесены права базы"
+        if [ "$MIGRATIONS" = apply ] && [ "$MIGRATE_WITH" != none ]; then
+            run ops/schema-sync.sh --apply "$COLOR" || abandon "Проверочная копия не мигрировала"
+        fi
+        run rehearsal_build || abandon "Дымовая продажа на проверочной копии не прошла"
+        run $COMPOSE stop "$TARGET" || abandon "Не остановлена проверочная сборка"
+        run drop_db "$COPY_DB" || abandon "Не убрана проверочная копия"
+        step "Подготавливаем логическую реплику при открытой записи"
+        run logical_copy prepare || abandon "Реплика не подготовлена"
+        run copy_db_settings "$SOURCE_DB" "$COPY_DB" || abandon "Не перенесены права и настройки базы"
+    else
+        step "Замораживаем запись в $SOURCE_DB"
+        FROZEN_AT=$(date +%s)
+        run freeze_db "$SOURCE_DB" || abandon "Заморозить запись в $SOURCE_DB не вышло"
 
-    step "Снимаем копию $SOURCE_DB → $COPY_DB"
-    run copy_db "$SOURCE_DB" "$COPY_DB" || abandon "Копия $COPY_DB не снялась"
+        step "Снимаем копию $SOURCE_DB → $COPY_DB"
+        run copy_db "$SOURCE_DB" "$COPY_DB" || abandon "Копия $COPY_DB не снялась"
+    fi
 
     # Сборка настроена на копию ДО того, как её поднимут, и тем более до
     # трафика. Базу работающей сборки не трогает ни одна строка ниже: старая
@@ -1689,7 +1752,9 @@ deploy() {
     run set_env "APP_DB_$(upper "$COLOR")" "$COPY_DB" || abandon "Не записать базу сборки $TARGET в $ENV_FILE"
 
     # ── 3. схема копии ──────────────────────────────────────────────────────
-    if [ "$MIGRATE_WITH" = none ]; then
+    if [ "$COPY_METHOD" = logical ]; then
+        step "DDL выполнит новый образ после последней записи источника"
+    elif [ "$MIGRATE_WITH" = none ]; then
         step "Схему не трогаем: база новее образа"
         printf 'Откатывается только приложение, база чинится вперёд (задача 0112).\n'
         printf 'Готовность новой сборки покраснеет сама, если схема окажется ПОЗАДИ неё.\n'
@@ -1708,6 +1773,36 @@ deploy() {
     run $COMPOSE --profile blue --profile green up -d "$TARGET" \
         || abandon "Не поднялась $TARGET"
 
+    if [ "$COPY_METHOD" = logical ]; then
+        # До наката целевая схема может отставать. Ждём запуска HTTP, а полную
+        # готовность проверим ниже, когда изменения применит новый образ.
+        if [ "$MIGRATIONS" = skip ] || [ "$MIGRATE_WITH" = none ]; then
+            run wait_healthy "$TARGET" || abandon "Новая сборка не готова на реплике"
+        else
+            run wait_started "$TARGET" || abandon "Новая сборка не запустилась на реплике"
+        fi
+        run logical_copy refresh || abandon "Не включены новые арендаторы"
+        if [ "$MIGRATIONS" = apply ] && [ "$MIGRATE_WITH" != none ]; then
+            # Только полный --check самого образа разрешает раннюю выдачу
+            # прав. Произвольный DDL и пересчёт данных делаются после барьера.
+            if [ -z "$DRY" ]; then
+                SOURCE_REGISTRY=$(registry_state "$SOURCE_DB") || abandon "Реестр источника не читается"
+            fi
+            if run ops/schema-sync.sh --check "$COLOR"; then
+                run prepare_current_schema || abandon "Не подтверждён накат прав для актуальных схем"
+            fi
+        fi
+        step "Замораживаем источник и дожидаемся последней транзакции"
+        FROZEN_AT=$(date +%s)
+        run freeze_db "$SOURCE_DB" || abandon "Источник не заморожен"
+        run logical_copy finish || abandon "Реплика не догнала источник"
+        if [ "$MIGRATIONS" = apply ] && [ "$MIGRATE_WITH" != none ]; then
+            if [ -z "$PREPARED_REGISTRY" ] || [ "$SOURCE_REGISTRY" != "$(registry_state "$SOURCE_DB")" ] ||
+                [ "$PREPARED_REGISTRY" != "$(registry_state "$COPY_DB")" ]; then
+                run migrate_replica || abandon "Схему копии привести не вышло"
+            fi
+        fi
+    fi
     step "Ждём готовности $TARGET (до ${HEALTH_WAIT} с — всё это время запись заморожена)"
     run wait_healthy "$TARGET" || abandon "Сборка $TARGET не стала здоровой за ${HEALTH_WAIT}с"
 
@@ -1740,18 +1835,20 @@ deploy() {
     # БАНКА COOKIE СВОЯ, и это не мелочь: `curl -c` переписывает файл
     # целиком, то есть общая банка унесла бы сессию, добытую шагом 0 для
     # самопроверок, — и ИСПРАВНАЯ выкладка покраснела бы внутри окна на 503.
-    step "Дымовая продажа на $TARGET — по копии, до трафика и до заморозки"
-    run env SMOKE_BUILD="$TARGET" SMOKE_JAR="${SMOKE_JAR}-sale" ops/smoke-run.sh \
-        || abandon "Дымовой прогон на $TARGET не прошёл"
+    if [ "$COPY_METHOD" != logical ]; then
+        step "Дымовая продажа на $TARGET — по копии, до трафика и до заморозки"
+        run env SMOKE_BUILD="$TARGET" SMOKE_JAR="${SMOKE_JAR}-sale" ops/smoke-run.sh \
+            || abandon "Дымовой прогон на $TARGET не прошёл"
 
-    # ── 7. копия замораживается на время переключения ─────────────────────
-    #
-    # До точки невозврата в копию не должна лечь ни одна запись людей: упади
-    # самопроверки — копию удалят, и записанное туда исчезло бы. Так же
-    # делает эталон (blue/green у Amazon RDS): при переключении запись
-    # заблокирована на обеих базах.
-    step "Замораживаем и копию — до конца самопроверок"
-    run freeze_db "$COPY_DB" || abandon "Заморозить копию $COPY_DB не вышло"
+        # ── 7. копия замораживается на время переключения ─────────────────────
+        #
+        # До точки невозврата в копию не должна лечь ни одна запись людей: упади
+        # самопроверки — копию удалят, и записанное туда исчезло бы. Так же
+        # делает эталон (blue/green у Amazon RDS): при переключении запись
+        # заблокирована на обеих базах.
+        step "Замораживаем и копию — до конца самопроверок"
+        run freeze_db "$COPY_DB" || abandon "Заморозить копию $COPY_DB не вышло"
+    fi
 
     # ── 8. трафик ───────────────────────────────────────────────────────────
     step "Переводим трафик на $TARGET"
@@ -1977,6 +2074,74 @@ abort() {
     undo_copy || fail "Откат не закончен — причина выше; повторите ops/deploy.sh --abort"
     record "откат оборвавшейся выкладки" "успех"
     green "Откат доделан: трафик на $ACTIVE, база $SOURCE_DB, запись открыта"
+}
+
+rehearsal_build() {
+    # Штатное имя сервиса позволяет использовать все проверки стенда. Этот
+    # compose override относится только к пробному запуску: следующее up без
+    # него пересоздаст контейнер с настоящими настройками на замороженной БД.
+    local override
+    override=$(mktemp "${TMPDIR:-/tmp}/parts-rehearsal.XXXXXXXX") || return 1
+    (
+        trap 'rm -f "$override"' EXIT
+        cat > "$override" <<EOF
+{
+  "services": {
+    "$TARGET": {
+      "environment": {
+        "APP_MAIL_PROVIDER": "log",
+        "APP_MAIL_DISPATCHENABLED": "false",
+        "APP_FEEDS_DELTAENABLED": "false",
+        "APP_OUTBOX_RELAYENABLED": "false",
+        "APP_OUTBOX_DEADLETTERRETRYENABLED": "false",
+        "SPRING_KAFKA_LISTENER_AUTO_STARTUP": "false"
+      }
+    }
+  }
+}
+EOF
+        $COMPOSE -f "$override" --profile blue --profile green up -d "$TARGET" &&
+            wait_healthy "$TARGET" &&
+            env SMOKE_BUILD="$TARGET" SMOKE_JAR="${SMOKE_JAR}-sale" ops/smoke-run.sh
+    )
+}
+
+registry_state() {  # база
+    # Штатный --apply отмечает версию и время наката в реестре. Если
+    # пришла более поздняя строка источника либо новый арендатор, эту работу
+    # выполняет сам образ ещё раз на уже догнавшей копии.
+    pg_in "$1" "SELECT md5(coalesce(string_agg(to_jsonb(r)::text, chr(10) ORDER BY tenant_id), '')) FROM public.tenant_registry r"
+}
+
+prepare_current_schema() {
+    local before after
+    before=$(logical_copy history) || return 1
+    migrate_replica || return 1
+    after=$(logical_copy history) || return 1
+    [ "$before" = "$after" ] || { red "После чистого --check изменилась история Liquibase"; return 1; }
+    PREPARED_REGISTRY=$(registry_state "$COPY_DB") || return 1
+    [ -n "$PREPARED_REGISTRY" ]
+}
+
+migrate_replica() {
+    # --schema-sync работает владельцем схем. Рабочая роль и соединения
+    # DDL самого приложения продолжают видеть базу только на чтение.
+    local key="APP_DB_$(upper "$COLOR")"
+    env "$key=$COPY_DB?options=-c%20default_transaction_read_only%3Doff" \
+        ops/schema-sync.sh --apply "$COLOR"
+}
+
+wait_started() {
+    local until=$((SECONDS + HEALTH_WAIT))
+    while [ "$SECONDS" -lt "$until" ]; do
+        # Readiness может быть 503 при ожидающей миграции. Состояние Spring
+        # появляется после готовности контекста и раньше смены Docker health.
+        if $COMPOSE exec -T "$1" wget -qO /dev/null http://localhost:8080/api/auth/csrf; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
 }
 
 wait_healthy() {  # имя сервиса
@@ -2340,7 +2505,7 @@ selftest() {
     before "тег ячейки переносится после остановки старой" "stop app-blue" "set_env APP_IMAGE_TAG $sha"
     absent "СТАРАЯ СБОРКА НА КОПИЮ НЕ СМОТРИТ: её база не переписывается" "set_env APP_DB_BLUE"
     absent "старая сборка не перезапускается" "up -d app-blue"
-    absent "старая база остаётся замороженной — возврат первых минут" "unfreeze_db $blue_db"
+    absent "старая база остаётся замороженной — возврат первых минут" "unfreeze_if_frozen $blue_db"
     absent "удачная выкладка копию не удаляет" "drop_db $copy"
     case "$plan" in
         *"ЗАПИСЬ:"*) say "выкладка оставляет запись" ;;
@@ -2363,9 +2528,9 @@ selftest() {
         before "отказ на «${broken}»: новая сборка гаснет раньше удаления копии" \
             "stop app-green" "drop_db $copy"
         before "отказ на «${broken}»: копия удаляется раньше открытия записи в прежней базе" \
-            "drop_db $copy" "unfreeze_db $blue_db"
+            "drop_db $copy" "unfreeze_if_frozen $blue_db"
         before "отказ на «${broken}»: метка снимается последней" \
-            "unfreeze_db $blue_db" "=set_env DEPLOY_COPY_DB "
+            "unfreeze_if_frozen $blue_db" "=set_env DEPLOY_COPY_DB "
         present "отказ на «${broken}»: зелёной возвращается прежняя база" "set_env APP_DB_GREEN $green_db"
         before "отказ на «${broken}»: профили возвращаются на одну сборку" \
             "drop_db $copy" "=set_env COMPOSE_PROFILES blue"
@@ -2390,7 +2555,7 @@ selftest() {
     absent "отказ продажи: самопроверки не гонялись" "deploy-checks.sh"
     absent "отказ продажи: копия даже не замораживалась" "freeze_db $copy"
     present "отказ продажи: копия удаляется вместе с записанным в неё" "drop_db $copy"
-    present "отказ продажи: запись в прежней базе открывается" "unfreeze_db $blue_db"
+    present "отказ продажи: запись в прежней базе открывается" "unfreeze_if_frozen $blue_db"
     fresh_env
     plan_of app-blue --tag "$sha"
 
@@ -2527,7 +2692,7 @@ selftest() {
     plan_of app-blue --abort
     [ "$code" = 0 ] && say "--abort по метке проходит" || nope "--abort по метке упал: $plan"
     before "--abort: трафик возвращается раньше удаления копии" "switch-build.sh blue" "drop_db $copy"
-    before "--abort: копия удаляется раньше открытия записи" "drop_db $copy" "unfreeze_db $blue_db"
+    before "--abort: копия удаляется раньше открытия записи" "drop_db $copy" "unfreeze_if_frozen $blue_db"
     absent "--abort: запись в копии не открывается" "unfreeze_db $copy"
     fresh_env
     plan_of app-blue --abort
@@ -3565,6 +3730,16 @@ EOF
         "$(printf 'a%.0s' $(seq 40))" "$blue_db" "$copy" > "$dir/env"
     plan_of app-blue --tag "$sha"
     present "выкладка: прежняя база сборки на хвосте _2 — копия берёт основу" "copy_db $blue_db $copy"
+    fresh_env
+
+    fresh_env
+    printf 'DEPLOY_COPY_METHOD=logical\n' >> "$dir/env"
+    plan_of app-blue --tag "$sha"
+    before "реплика: пишущая проверка раньше рабочего подписчика" "rehearsal_build" "logical_copy prepare"
+    before "реплика: состав публикации проверен до заморозки" "logical_copy refresh" "freeze_db $blue_db"
+    before "реплика: догоняем после закрытия источника" "freeze_db $blue_db" "logical_copy finish"
+    before "реплика: накат нового образа после барьера" "logical_copy finish" "migrate_replica"
+    before "реплика: переключение после наката" "migrate_replica" "SWITCH_FROZEN_OK=yes"
     fresh_env
 
     # 27ж. ВОЗВРАТ ДЕФЕКТА: снятый сторож обязан валить самопроверку, и валить

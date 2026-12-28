@@ -22,6 +22,7 @@ import ru.partsflow.platform.tenant.TenantContext;
 import ru.partsflow.support.PostgresTestBase;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -35,7 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <p>Главная проверка — <b>вкладки не разъезжаются ни между собой,
  * ни с числами, которые владелец уже видит</b>. «Поступило» обязано
- * складываться из «Продано», «Списано» и «Остатков» до последней позиции,
+ * складываться из «Продано», «Списано» и «Остатков» в штуках,
  * а суммы — сходиться с {@code v_donor_profitability}: разойдясь, экран даёт
  * два разных ответа на один вопрос, и какой из них верный, по нему не понять.
  * Поэтому числа сверяются с самой вьюхой, а не с переписанными в тест
@@ -118,7 +119,7 @@ class OriginReportTest extends PostgresTestBase {
         JsonNode writtenOff = donorTab("written-off");
         JsonNode remaining = donorTab("remaining");
 
-        // 1. Главное: вкладки — разбиение, а не четыре независимых отбора.
+        // В этой партии каждая проданная позиция выбыла целиком.
         //    Черновик приёмки не продан, не списан и на полке его нет —
         //    выпади он из «Остатков», здесь стало бы 4 против 3.
         assertThat(items(received))
@@ -295,7 +296,10 @@ class OriginReportTest extends PostgresTestBase {
 
         JsonNode supplies = json(get("/api/reports/supplies").session(owner)).path("rows");
         assertThat(supplies.findValuesAsText("number")).contains("К-1");
-        assertThat(supplies.get(0).path("supplierName").asText()).isEqualTo("Armtek");
+        assertThat(supplies).anySatisfy(row -> {
+            assertThat(row.path("number").asText()).isEqualTo("К-1");
+            assertThat(row.path("supplierName").asText()).isEqualTo("Armtek");
+        });
     }
 
     /**
@@ -343,23 +347,18 @@ class OriginReportTest extends PostgresTestBase {
                 .andExpect(status().isBadRequest());
     }
 
-    /**
-     * Машина, с которой сняли четыре позиции: продана, списана, лежит
-     * и заведена без прихода. Плюс вторая машина без единой продажи.
-     */
     @Test
-    @DisplayName("Частично проданная позиция расходится с выручкой — известное расхождение")
-    void partiallySoldPartDivergesFromRevenue() throws Exception {
+    @DisplayName("Продажа одного колеса из двух и возврат сходятся на карточке и в обоих отчётах")
+    void partiallySoldPartMatchesSummaryAndRevenue() throws Exception {
         prepare();
-
-        // Своя машина, а не общая фикстура: соседние проверки закрепляют
-        // равенство сумм, и частичная продажа в общих данных ломала бы их —
-        // тем самым расхождением, которое здесь и описывается.
+        Long wheelSupply = inTenant(TENANT, () -> jdbc.queryForObject("""
+                INSERT INTO supply (kind, number, status)
+                VALUES ('CONTAINER', 'Колёса', 'ARRIVED') RETURNING id""", Long.class));
         Long wheelDonor = inTenant(TENANT, () -> donor("РАЗРЕЗ-3", "Ford Focus"));
         Long pair = inTenant(TENANT, () -> {
             Long kind = jdbc.queryForObject(
                     "SELECT id FROM catalog.part_kind ORDER BY id LIMIT 1", Long.class);
-            Long wheels = part("Колесо", 1000, 2, wheelDonor, null, kind);
+            Long wheels = part("Колесо", 1000, 2, wheelDonor, wheelSupply, kind);
             stock(wheels, 2);
             return wheels;
         });
@@ -368,30 +367,55 @@ class OriginReportTest extends PostgresTestBase {
         mvc.perform(post("/api/deals/" + deal + "/issue").with(csrf()).session(seller))
                 .andExpect(status().isOk());
 
-        JsonNode sold = tab("/api/reports/donors/" + wheelDonor + "/items?tab=sold");
-        JsonNode remaining = tab("/api/reports/donors/" + wheelDonor + "/items?tab=remaining");
+        String donorUrl = "/api/reports/donors/" + wheelDonor + "/items?tab=sold";
+        String supplyUrl = "/api/reports/supplies/items?supplyId=" + wheelSupply + "&tab=sold";
+        String summaryUrl = "/api/intake/supplies/" + wheelSupply + "/summary";
         BigDecimal revenue = inTenant(TENANT, () -> jdbc.queryForObject(
                 "SELECT revenue FROM v_donor_profitability WHERE donor_id = ?",
                 BigDecimal.class, wheelDonor));
+        assertThat(revenue).isEqualByComparingTo("900");
+        JsonNode goods = tab(summaryUrl).get("goods");
+        assertThat(goods.get("sold").decimalValue()).isEqualByComparingTo("1");
+        assertThat(goods.get("remaining").decimalValue()).isEqualByComparingTo("1");
+        assertThat(goods.get("total").decimalValue()).isEqualByComparingTo("2");
+        for (String url : List.of(donorUrl, supplyUrl)) {
+            JsonNode sold = tab(url);
+            assertThat(quantity(sold)).isEqualByComparingTo(goods.get("sold").decimalValue());
+            assertThat(sold.get("rows").get(0).get("partId").asLong()).isEqualTo(pair);
+            assertThat(amount(sold)).isEqualByComparingTo(revenue);
+        }
 
-        // Деньги за проданное колесо в окупаемости есть.
-        assertThat(revenue)
-                .as("продажа половины позиции не попала в revenue")
-                .isEqualByComparingTo("900");
+        refund(deal, true);
+        assertThat(tab(summaryUrl).get("goods").get("sold").decimalValue()).isZero();
+        for (String url : List.of(donorUrl, supplyUrl)) {
+            JsonNode sold = tab(url);
+            assertThat(sold.get("rows").size()).isZero();
+            assertThat(quantity(sold)).isZero();
+            assertThat(amount(sold)).isZero();
+        }
 
-        // А на вкладке «Продано» — нет: `StockLedger` держит позицию
-        // `IN_STOCK`, пока остаток больше нуля, а вкладка отбирает по `SOLD`.
-        // Владелец читает на одном экране «выручено 900» и «продано — 0»,
-        // и самой продажи в списке строк не видит вовсе.
-        assertThat(items(sold))
-                .as("расхождение исчезло: проверьте, не пора ли снять оговорку "
-                        + "в reports/CLAUDE.md и в корневом CLAUDE.md")
-                .isZero();
-        assertThat(amount(sold)).isEqualByComparingTo("0");
+        long defective = createDeal(pair);
+        mvc.perform(post("/api/deals/" + defective + "/issue").with(csrf()).session(seller))
+                .andExpect(status().isOk());
+        refund(defective, false);
+        assertThat(tab(summaryUrl).get("goods").get("sold").decimalValue()).isEqualByComparingTo("1");
+        for (String url : List.of(donorUrl, supplyUrl)) {
+            JsonNode sold = tab(url);
+            assertThat(quantity(sold)).isEqualByComparingTo("1");
+            assertThat(amount(sold)).isZero();
+        }
+    }
 
-        // Оставшееся колесо при этом на месте — половина позиции не пропала.
-        assertThat(items(remaining)).isEqualTo(1);
-        assertThat(quantity(remaining)).isEqualByComparingTo("1");
+    private void refund(long deal, boolean restocked) throws Exception {
+        Long item = inTenant(TENANT, () -> jdbc.queryForObject(
+                "SELECT id FROM deal_item WHERE deal_id = ?", Long.class, deal));
+        mvc.perform(post("/api/deals/" + deal + "/returns").with(csrf()).session(seller)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"warehouseId":%d,"reason":"не подошло",
+                                 "items":[{"dealItemId":%d,"restocked":%s}]}"""
+                                .formatted(warehouse, item, restocked)))
+                .andExpect(status().isCreated());
     }
 
     private void prepare() throws Exception {
