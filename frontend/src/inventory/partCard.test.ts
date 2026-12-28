@@ -47,6 +47,19 @@ describe('карточка товара', () => {
     expect(titles(row())).toEqual(['Номер товара', 'Наименование', 'Состояние']);
   });
 
+  it.each(['01-02-03-04-05', '1 — 2 — 3 — 4 — 5'])('расшифровывает адрес %s рядом с исходной записью', section => {
+    expect(valueOf(row({ section }), 'Секция')).toBe(
+      `${section} · Склад 01, Зона 02, Ряд 03, Секция 04, Полка 05`,
+    );
+  });
+
+  it('сохраняет прежнее название и пропускает незаполненный адрес', () => {
+    expect(valueOf(row({ section: 'А-01-1' }), 'Секция')).toBe('А-01-1 · не по схеме');
+    for (const section of [null, '', '  ']) {
+      expect(valueOf(row({ section }), 'Секция')).toBeUndefined();
+    }
+  });
+
   it('переводит состояние и стороны на язык кладовщика', () => {
     const r = row({ condition: 'USED', sideLr: 'LEFT', sideFr: 'REAR' });
     expect(valueOf(r, 'Состояние')).toBe('б/у');
