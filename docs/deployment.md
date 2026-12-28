@@ -34,8 +34,8 @@
    Остановка реестра не должна мешать ни включению профиля, ни разработке.
 
 Все девять копируются целыми индексами, включая дополнительные платформы.
-Цена — хранение слоёв и время первого наполнения. База ячейки, разработка
-с PostgreSQL и PITR остаются на прежнем адресе до репетиции 0186.
+Цена — хранение слоёв и время первого наполнения. База ячейки, разработка,
+подготовка архива и PITR используют общий образ PostgreSQL из зеркала.
 Alpine в рецептах MinIO и mc нужен для создания самого зеркала.
 Сеть для получения npm/Maven-зависимостей и сборщика BuildKit по-прежнему нужна.
 
@@ -69,6 +69,78 @@ docker build --build-arg NODE_IMAGE="$(docker compose -f ops/images.yml config -
 
 После смены проверить доступность HTTPS, загруженные правила и свежие
 отметки бэкапа. Сверка образов сама по себе доставку тревоги не доказывает.
+
+## Смена образа PostgreSQL без смены версии (0186)
+
+Команды для Bash выполняет человек из каталога ячейки с прежними `.env`, именем проекта,
+`APP_CELL` и путём архива. **Не удалять образы, не запускать prune, down -v
+или очистку томов.** Том `pgdata` остаётся на месте. Смена пересоздаёт
+контейнер базы и прерывает чтение и запись. Выбрать окно без выкладок,
+бэкапов и восстановления. Сохранить прежнюю редакцию настроек. Проверить наличие свежих копий и непрерывность WAL.
+До окончания сверки базы запрещены кнопка выкладки, `ops/deploy.sh`,
+`ops/up.sh`, общий `up` и подъём приложения. Даже `up -d app-green` через
+`depends_on` может пересоздать базу. Для первой доставки нужен клон с доступом
+к объектам git. Если его нет, остановиться до доставки.
+
+**До доставки новых настроек** проверить живую версию. PITR начнёт брать
+новый адрес сразу с доставкой скриптов. Для этой редакции на стенде измерено
+16.15. Если версия на машине другая или её не удалось узнать, остановиться
+до доставки. Подготовить зеркало точно той же версии и повторить репетицию.
+Понижать PostgreSQL нельзя, в том числе внутри 16-й ветки.
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T postgres sh -ec 'psql -XAt -U "$POSTGRES_USER" -d postgres -c "SHOW server_version"' && ops/wal-archive.sh --chain
+```
+
+**Доставить вручную только настройки** из шага 0 раздела «Выкладка по шагам».
+В одном сеансе Bash ввести полный SHA выбранной поставки с опубликованным
+образом приложения. HEAD на машине может остаться на другой версии.
+При любом ненулевом коде остановиться. Сначала проверить план и исключения.
+
+```bash
+read -r -p "Полный SHA поставки: " release && [[ "$release" =~ ^[0-9a-f]{40}$ ]] && git fetch --no-tags origin main && ops/config-from-commit.sh "$release"
+```
+
+```bash
+ops/config-from-commit.sh "${release:?нужен SHA поставки}" --apply
+```
+
+Пропустить подсказку `--apply` о запуске `ops/deploy.sh` до сверки базы.
+Оставить прежний `APP_IMAGE_TAG`. Для проверки манифеста указать SHA
+доставленных настроек через `CONFIG_DRIFT_EXPECT`. Выкачать
+образ, сравнить версии и сохранить локальный тег **работающего** образа по ID.
+Записать напечатанный тег и имя тома. При любом отказе остановиться.
+
+```bash
+(CONFIG_DRIFT_EXPECT="${release:?нужен SHA поставки}" ./ops/config-guard.sh && c=$(docker compose -f docker-compose.prod.yml ps -q postgres) && old=$(docker inspect -f '{{.Image}}' "$c") && ref=$(docker compose -f ops/images.yml config --images postgres) && docker pull "$ref" && live=$(docker exec "$c" sh -ec 'psql -XAt -U "$POSTGRES_USER" -d postgres -c "SHOW server_version"') && next=$(docker run --network none --rm "$ref" postgres --version) && echo "База $live, зеркало $next" && test "$next" = "postgres (PostgreSQL) $live" && tag="partsflow-pg-return:${old#sha256:}" && docker tag "$old" "$tag" && echo "$tag" && docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$c")
+```
+
+Переключить только базу с подготовкой архива. Команда сверяет имя существующего
+тома с объявленным. Проверить `healthy`, образ, тот же том и расширения в
+рабочей базе. Затем проверить готовность активной сборки и поступление нового
+сегмента в архив, повторить `ops/wal-archive.sh --chain` и в свободное окно
+`ops/restore-pitr.sh --verify` (заменяет прежний черновик PITR).
+
+```bash
+(dc() { docker compose -f docker-compose.prod.yml "$@"; }; vol=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$(dc ps -q postgres)") && test -n "$vol" && test "$vol" = "$(dc config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["volumes"]["pgdata"]["name"])')" && dc up --wait --pull never postgres && dc ps postgres)
+```
+
+```bash
+(db=$(ops/switch-build.sh --current-db) && c=$(docker compose -f docker-compose.prod.yml ps -q postgres) && docker inspect -f '{{.Config.Image}} {{.State.Health.Status}} {{range .Mounts}}{{.Name}} {{end}}' "$c" && docker exec "$c" sh -ec 'psql -XAt -U "$POSTGRES_USER" -d "$1" -c "SELECT extname, extversion FROM pg_extension ORDER BY 1"' sh "$db")
+```
+
+Только после успешной сверки продолжить штатную выкладку приложения
+кнопкой на **тот же полный SHA**. При отказе после переключения базы
+до выкладки приложения в том же каталоге вернуть прежний образ
+из кэша с тем же томом. Ввести записанное имя тома и сохранённый тег.
+Проверка имени и наличия тома работает и при остановленной базе. Повторить сверку
+выше (`ltree`, `pg_trgm`, `pgcrypto`), проверить приложение и архив.
+Подмена действует на один вызов Compose. До устранения причины не выполнять
+обычный `up` и выкладки, согласовать возврат настроек с образом PITR до следующей репетиции. Возврат образа не откатывает записи в базе.
+
+```bash
+(read -r -p "Записанное имя тома pgdata: " vol && test -n "$vol" && test "$vol" = "$(docker compose -f docker-compose.prod.yml config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["volumes"]["pgdata"]["name"])')" && docker volume inspect -f '{{.Name}}' "$vol" && read -r -p "Сохранённый тег partsflow-pg-return: " tag && id=$(docker image inspect -f '{{.Id}}' "$tag") && test "$tag" = "partsflow-pg-return:${id#sha256:}" && printf 'services:\n  postgres:\n    image: %s\n  wal-archive-init:\n    image: %s\n' "$tag" "$tag" | docker compose -f docker-compose.prod.yml -f - up --wait --pull never postgres)
+```
 
 ## Как поднять
 
@@ -246,6 +318,11 @@ PWA собирается внутрь jar и отдаётся тем же при
 то есть требуют докера изнутри сборки. Их место в CI, и там они уже есть.
 
 ## Новая версия: что знать до выкладки
+
+**Первая выкладка с зеркальным PostgreSQL на действующую ячейку** требует
+[ручного перехода базы](deployment.md#смена-образа-postgresql-без-смены-версии-0186)
+до запуска кнопки или `ops/deploy.sh`. Подъём приложения через `depends_on`
+может пересоздать PostgreSQL до проверки версии и сохранения старого образа.
 
 Версия ячейки — это **тег образа**, и меняется она не перезапуском
 приложения. Сборок в ячейке две (`app-blue` и `app-green`): новая поднимается
@@ -2300,7 +2377,7 @@ docker exec partsflow-pitr-cell01 psql -U <владелец> -d postgres \
 docker stop partsflow-pitr-cell01                         #    и остановить по-хорошему
 docker compose -f docker-compose.prod.yml stop "$(ops/switch-build.sh --current)" postgres   # 4. остановить ячейку
 docker run --rm -v partsflow-pitr-cell01:/from \
-    -v partsflow-cell01_pgdata:/to postgres:16-alpine \
+    -v partsflow-cell01_pgdata:/to "$(docker compose -f ops/images.yml config --images postgres)" \
     sh -c 'rm -rf /to/* /to/.[!.]* ; cp -a /from/. /to/ && chown -R postgres:postgres /to'
 docker compose -f docker-compose.prod.yml start postgres "$(ops/switch-build.sh --current)"  # 5. поднять ячейку
 ops/basebackup.sh                                         # 6. НОВАЯ базовая копия

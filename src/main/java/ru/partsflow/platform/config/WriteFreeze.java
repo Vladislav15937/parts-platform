@@ -1,5 +1,7 @@
 package ru.partsflow.platform.config;
 
+import org.springframework.transaction.TransactionSystemException;
+
 import java.sql.SQLException;
 
 /**
@@ -49,8 +51,33 @@ public final class WriteFreeze {
      * и тип верхнего исключения ничего не говорит.
      */
     public static boolean isFrozen(Throwable error) {
+        return hasState(error, READ_ONLY_SQL_STATE);
+    }
+
+    /** При обрыве соединения откат тоже падает. Spring хранит исходный отказ
+     * отдельно от причины ошибки отката. Сам обрыв ещё не доказывает заморозку. */
+    public static boolean mayBeDisconnected(Throwable error) {
+        if (hasState(error, "57P01")) {
+            return true;
+        }
+        // У JPA вместо исходного исключения приходит только отказ отката:
+        // Hikari уже закрыл соединение, и у его SQLException нет SQLSTATE.
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof SQLException sql && READ_ONLY_SQL_STATE.equals(sql.getSQLState())) {
+            if (cause instanceof org.hibernate.TransactionException
+                    && cause.getCause() instanceof SQLException sql && sql.getSQLState() == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasState(Throwable error, String state) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof TransactionSystemException tx
+                    && hasState(tx.getApplicationException(), state)) {
+                return true;
+            }
+            if (cause instanceof SQLException sql && state.equals(sql.getSQLState())) {
                 return true;
             }
             if (cause.getCause() == cause) {

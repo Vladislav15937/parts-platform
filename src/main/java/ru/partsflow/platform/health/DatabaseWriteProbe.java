@@ -148,6 +148,33 @@ public class DatabaseWriteProbe implements MeterBinder {
     }
 
     /**
+     * При выкладке PostgreSQL обрывает прежние соединения сразу после
+     * заморозки. Пул ещё полсекунды может отдавать их без проверки.
+     * Повторяем только безвредную пробу на таких соединениях, никогда
+     * не повторяем действие человека. Неясный ответ не считаем заморозкой.
+     */
+    public boolean rejectedByFreeze(Throwable failure) {
+        if (WriteFreeze.isFrozen(failure)) {
+            return true;
+        }
+        if (!WriteFreeze.mayBeDisconnected(failure)) {
+            return false;
+        }
+        long start = System.nanoTime();
+        do {
+            try {
+                jdbc.update(PROBE);
+                return false;
+            } catch (RuntimeException e) {
+                if (!WriteFreeze.mayBeDisconnected(e)) {
+                    return WriteFreeze.isFrozen(e);
+                }
+            }
+        } while (System.nanoTime() - start < 1_000_000_000L);
+        return false;
+    }
+
+    /**
      * Спрашивает базу и возвращает ответ.
      *
      * <p>Транзакция не нужна и не годится: запрос идёт в {@code public},

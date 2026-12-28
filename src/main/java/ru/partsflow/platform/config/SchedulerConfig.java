@@ -5,6 +5,8 @@ import net.javacrumbs.shedlock.provider.jdbctemplate.JdbcTemplateLockProvider;
 import net.javacrumbs.shedlock.spring.annotation.EnableSchedulerLock;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
 
@@ -33,9 +35,16 @@ public class SchedulerConfig {
      * разные замки и спокойно пошли бы по одной схеме вдвоём.
      */
     public static LockProvider cellLockProvider(DataSource dataSource) {
+        // При заморозке получить замок нельзя. Для ShedLock это штатный
+        // пропуск прохода. Остальные отказы пусть различает сам Spring.
+        JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+        var translator = jdbc.getExceptionTranslator();
+        jdbc.setExceptionTranslator((task, sql, failure) -> WriteFreeze.isFrozen(failure)
+                ? new CannotAcquireLockException("Запись заморожена на время выкладки", failure)
+                : translator.translate(task, sql, failure));
         return new JdbcTemplateLockProvider(
                 JdbcTemplateLockProvider.Configuration.builder()
-                        .withJdbcTemplate(new org.springframework.jdbc.core.JdbcTemplate(dataSource))
+                        .withJdbcTemplate(jdbc)
                         .withTableName("public.shedlock")
                         .usingDbTime()
                         .build());

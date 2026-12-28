@@ -4,7 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.session.FindByIndexNameSessionRepository;
 import org.springframework.session.Session;
-import ru.partsflow.platform.config.WriteFreeze;
+import ru.partsflow.platform.health.DatabaseWriteProbe;
 
 import java.util.Map;
 
@@ -37,8 +37,11 @@ final class FreezeTolerantSessions implements FindByIndexNameSessionRepository<S
     private static final Logger log = LoggerFactory.getLogger(FreezeTolerantSessions.class);
 
     private final FindByIndexNameSessionRepository delegate;
+    private final DatabaseWriteProbe writes;
 
-    FreezeTolerantSessions(FindByIndexNameSessionRepository<? extends Session> delegate) {
+    FreezeTolerantSessions(FindByIndexNameSessionRepository<? extends Session> delegate,
+                           DatabaseWriteProbe writes) {
+        this.writes = writes;
         this.delegate = delegate;
     }
 
@@ -52,13 +55,12 @@ final class FreezeTolerantSessions implements FindByIndexNameSessionRepository<S
         try {
             delegate.save(session);
         } catch (RuntimeException e) {
-            if (!WriteFreeze.isFrozen(e)) {
+            if (!writes.rejectedByFreeze(e)) {
                 throw e;
             }
             // Отладочным уровнем: во время заморозки это происходит на каждом
             // запросе каждого вошедшего, а сама заморозка видна в логе выкладки.
-            log.debug("Сессия {} не сохранена: запись заморожена на время выкладки",
-                    session.getId());
+            log.debug("Сессия не сохранена: запись заморожена на время выкладки");
         }
     }
 
