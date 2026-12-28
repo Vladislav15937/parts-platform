@@ -98,12 +98,12 @@ export function ScanOverlay({ onScan, onClose, hint, continuous = false }: ScanO
           try {
             const text = await decoder.decode(canvas);
             if (continuous && text === lastCode) return;
-            lastCode = text;
+            if (text !== null) lastCode = text;
             if (text !== null && !stopped) {
               // При наборе партии тот же код пропускается, пока он остаётся в кадре.
               stopped = !continuous;
               navigator.vibrate?.(50);
-              await onScanRef.current(text);
+              onScanRef.current(text);
             }
           } finally {
             reading = false;

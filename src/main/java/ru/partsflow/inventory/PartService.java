@@ -951,19 +951,7 @@ public class PartService {
 
     @Transactional(readOnly = true)
     public ShelfItem shelfItem(String code, boolean manual) {
-        String label = code == null ? "" : code.strip();
-        Long number = PartNumberQuery.parse(label);
-        // Скан «000731» может быть прежним штрихкодом; новая этикетка номера 731 несёт ровно «731».
-        if (!manual && number != null && !number.toString().equals(label)) {
-            number = null;
-        }
-        String select = "SELECT number, title, updated_at FROM part WHERE NOT is_archived AND ";
-        List<ShelfItem> items = number == null ? List.of()
-                : jdbc.query(select + "number = ?", SHELF_ITEM, number);
-        if (items.isEmpty() && !manual && !label.isEmpty()) {
-            items = jdbc.query(select + "(lower(public_code) = lower(?) OR lower(barcode) = lower(?)) LIMIT 2",
-                    SHELF_ITEM, label, label);
-        }
+        List<ShelfItem> items = shelfMatches(code, manual);
         if (items.isEmpty()) {
             throw new IllegalArgumentException("Товар не найден. Проверьте номер товара.");
         }
@@ -971,6 +959,22 @@ public class PartService {
             throw new IllegalArgumentException("Этикетка подходит нескольким товарам. Введите номер товара вручную.");
         }
         return items.getFirst();
+    }
+
+    @Transactional(readOnly = true)
+    public List<ShelfItem> shelfMatches(String code, boolean manual) {
+        String label = code == null ? "" : code.strip();
+        Long number = PartNumberQuery.parse(label);
+        // Скан «000731» может быть прежним штрихкодом; новая этикетка номера 731 несёт ровно «731».
+        if (!manual && number != null && !number.toString().equals(label)) {
+            number = null;
+        }
+        String select = "SELECT number, title, updated_at FROM part WHERE NOT is_archived AND ";
+        if (manual) {
+            return number == null ? List.of() : jdbc.query(select + "number = ?", SHELF_ITEM, number);
+        }
+        return jdbc.query(select + "(number = ? OR lower(public_code) = lower(?) OR lower(barcode) = lower(?))"
+                + " ORDER BY number LIMIT 2", SHELF_ITEM, number, label, label);
     }
 
     @Transactional

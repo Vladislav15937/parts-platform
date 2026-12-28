@@ -441,6 +441,12 @@ public class PartController {
         return partService.shelfItem(code, manual);
     }
 
+    @GetMapping("/shelves/label")
+    @PreAuthorize("hasAuthority('part.cell')")
+    public List<PartService.ShelfItem> shelfLabel(@RequestParam String code) {
+        return partService.shelfMatches(code, false);
+    }
+
     @GetMapping("/shelves/{address}")
     @PreAuthorize("hasAuthority('part.cell')")
     public PartService.ShelfContents shelfContents(@PathVariable String address,

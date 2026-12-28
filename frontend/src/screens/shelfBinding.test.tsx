@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import * as cameraOverlay from '../scan/ScanOverlay';
 import { ShelfBinding } from './ShelfBinding';
 
 const shelf = '01-01-03-01-02';
@@ -9,6 +10,7 @@ const second = { number: 732, title: 'Зеркало', revision: 'r2' };
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function read(label: string, value: string) {
@@ -24,6 +26,7 @@ it('сохраняет набор при ошибках, принимает ру
     new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
   vi.stubGlobal('fetch', vi.fn(async (path: string, options: RequestInit) => {
     const url = new URL(path, 'http://localhost');
+    if (url.pathname.endsWith('/label')) return new Response('[]');
     if (options.method === 'PUT') {
       attempts.push(JSON.parse(String(options.body)));
       return attempts.length === 1 ? response({ message: 'Нет ответа' }, 503) : response({ section: shelf });
@@ -66,13 +69,16 @@ it('сохраняет набор при ошибках, принимает ру
   ]));
 });
 
-it('быстрые сканы клавиатурным сканером доходят до подтверждения в исходном порядке', async () => {
+it.each(['сканером', 'камерой'])('быстрые сканы %s доходят до подтверждения в исходном порядке', async mode => {
+  let frame: ((text: string) => void) | undefined;
+  vi.spyOn(cameraOverlay, 'ScanOverlay').mockImplementation(props => { frame = props.onScan; return <div />; });
   let allowFirst!: () => void;
   const gate = new Promise<void>(resolve => { allowFirst = resolve; });
   let confirmed: unknown;
   const json = (body: unknown) => new Response(JSON.stringify(body));
   vi.stubGlobal('fetch', vi.fn(async (path: string, options: RequestInit) => {
     const url = new URL(path, 'http://localhost');
+    if (url.pathname.endsWith('/label')) return new Response('[]');
     if (options.method === 'PUT') {
       confirmed = JSON.parse(String(options.body));
       return json({ section: shelf });
@@ -89,13 +95,62 @@ it('быстрые сканы клавиатурным сканером дохо
   read('Этикетка полки', shelf);
   fireEvent.click(await screen.findByText('Привязать товары'));
   const scanner = 'Этикетка товара или той же полки';
-  read(scanner, '731');
-  read(scanner, '732');
-  read(scanner, shelf);
+  if (mode === 'камерой') fireEvent.click(screen.getByText('Сканировать'));
+  const emit = mode === 'камерой' ? (text: string) => act(() => { frame!(text); })
+    : (text: string) => read(scanner, text);
+  emit('731');
+  emit('732');
+  emit(shelf);
   expect(confirmed).toBeUndefined();
   allowFirst();
   await screen.findByText(/Привязано к полке/);
   expect(confirmed).toEqual([
     { number: 731, revision: 'r1' }, { number: 732, revision: 'r2' },
   ]);
+});
+
+it('при совпадении штрихкода с полкой ждёт явного выбора товара и завершения', async () => {
+  const put = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async (path: string, options: RequestInit) => {
+    const url = new URL(path, 'http://localhost');
+    if (options.method === 'PUT') { put(JSON.parse(String(options.body))); return new Response('{}'); }
+    const data = url.pathname.endsWith('/label') ? [second] : url.pathname.endsWith('/item')
+      ? first : { items: [], total: 0 };
+    return new Response(JSON.stringify(data));
+  }));
+  render(<ShelfBinding onChanged={() => {}} />);
+  fireEvent.click(screen.getByText('Сканировать полку'));
+  read('Этикетка полки', shelf);
+  fireEvent.click(await screen.findByText('Привязать товары'));
+  const scanner = 'Этикетка товара или той же полки';
+  read(scanner, '731');
+  await screen.findByText(/Добавлен товар № 731/);
+  read(scanner, shelf);
+  fireEvent.click(await screen.findByRole('button', { name: /Добавить товар № 732/ }));
+  expect(put).not.toHaveBeenCalled();
+  read(scanner, shelf);
+  fireEvent.click(await screen.findByRole('button', { name: /Завершить набор на полке/ }));
+  await screen.findByText(/Привязано к полке/);
+  expect(put.mock.calls[0]?.[0]).toHaveLength(2);
+});
+
+it('при переполнении очереди останавливает набор до записи', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const put = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async (path: string, options: RequestInit) => {
+    if (options.method === 'PUT') put();
+    if (path.includes('/item?')) { await gate; return new Response(JSON.stringify(first)); }
+    return new Response(JSON.stringify({ items: [], total: 0 }));
+  }));
+  render(<ShelfBinding onChanged={() => {}} />);
+  fireEvent.click(screen.getByText('Сканировать полку'));
+  read('Этикетка полки', shelf);
+  fireEvent.click(await screen.findByText('Привязать товары'));
+  for (let i = 0; i < 65; i++) read('Этикетка товара или той же полки', String(i + 100));
+  await screen.findByText(/Сканер опередил ответы склада/);
+  release();
+  await screen.findByText(/Добавлен товар № 731/);
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(put).not.toHaveBeenCalled();
 });

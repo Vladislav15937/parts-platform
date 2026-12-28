@@ -19,6 +19,8 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
   const [contents, setContents] = useState<Contents | null>(null);
   const [collecting, setCollecting] = useState(false);
   const [selected, setSelected] = useState<Item[]>([]);
+  const [choice, setChoice] = useState<{ items: Item[]; same: boolean } | null>(null);
+  const [overflow, setOverflow] = useState(false);
   const [camera, setCamera] = useState(false);
   const [manual, setManual] = useState(false);
   const [typed, setTyped] = useState('');
@@ -46,6 +48,8 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
 
   function close() {
     setQueue([]);
+    setChoice(null);
+    setOverflow(false);
     setOpen(false);
     setAddress('');
     setContents(null);
@@ -66,6 +70,7 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
       await work();
     } catch (cause) {
       if (!mounted.current) return;
+      setCamera(false);
       const problem = cause instanceof ApiError && cause.kind !== 'transient'
         ? cause.message : 'Нет ответа от склада. Повторите сканирование.';
       const missed = queued.current.length > 1;
@@ -81,6 +86,40 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
     }
   }
 
+  function enqueue(code: string, manual: boolean) {
+    if (overflow || choice) return;
+    if (queued.current.length >= 64) {
+      setCamera(false);
+      setQueue([]);
+      setOverflow(true);
+      setError('Сканер опередил ответы склада. Отмените набор и отсканируйте товары заново.');
+      return;
+    }
+    const next = [...queued.current, { code, manual }];
+    queued.current = next;
+    setQueue(next);
+  }
+
+  function add(item: Item) {
+    if (selected.some(previous => previous.number === item.number)) {
+      setMessage(`Товар № ${partNumber(item.number)} уже в наборе.`);
+    } else {
+      setSelected(previous => [...previous, item]);
+      setMessage(`Добавлен товар № ${partNumber(item.number)} · ${item.title}`);
+    }
+  }
+
+  async function confirm() {
+    if (!selected.length) throw new ApiError('permanent', 400, 'Сначала добавьте товары.');
+    await request(`/api/parts/shelves/${address}`, {
+      method: 'PUT', body: selected.map(({ number, revision }) => ({ number, revision })),
+    });
+    if (!mounted.current) return;
+    close();
+    setMessage(`Привязано к полке ${address}: ${goods(selected.length)}.`);
+    onChanged();
+  }
+
   async function scan(raw: string, byNumber: boolean) {
     await run(async () => {
       const code = raw.trim();
@@ -94,25 +133,22 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
         setAddress(shelf);
         setContents(found);
       } else if (collecting && shelf !== null) {
-        if (shelf !== address) throw new ApiError('permanent', 400, 'Для завершения отсканируйте ту же полку.');
-        if (!selected.length) throw new ApiError('permanent', 400, 'Сначала добавьте товары.');
-        await request(`/api/parts/shelves/${address}`, {
-          method: 'PUT', body: selected.map(({ number, revision }) => ({ number, revision })),
-        });
+        const matches = await request<Item[]>(`/api/parts/shelves/label?code=${encodeURIComponent(code)}`);
         if (!mounted.current) return;
-        close();
-        setMessage(`Привязано к полке ${address}: ${goods(selected.length)}.`);
-        onChanged();
+        if (matches.length) {
+          setChoice({ items: matches, same: shelf === address });
+          setCamera(false);
+          setQueue([]);
+          setMessage('Код подходит товару и полке. Уточните действие. Этикетки, считанные после этого кода, отсканируйте повторно.');
+          return;
+        }
+        if (shelf !== address) throw new ApiError('permanent', 400, 'Для завершения отсканируйте ту же полку.');
+        await confirm();
       } else if (collecting) {
         const params = new URLSearchParams({ code, manual: String(byNumber) });
         const item = await request<Item>(`/api/parts/shelves/item?${params}`);
         if (!mounted.current) return;
-        if (selected.some(previous => previous.number === item.number)) {
-          setMessage(`Товар № ${partNumber(item.number)} уже в наборе.`);
-        } else {
-          setSelected(previous => [...previous, item]);
-          setMessage(`Добавлен товар № ${partNumber(item.number)} · ${item.title}`);
-        }
+        add(item);
         setManual(false);
       }
     });
@@ -140,12 +176,23 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
         <p>Набрано: {goods(selected.length)}. Для завершения отсканируйте ту же полку.</p>
         <Items items={selected} />
       </>}
-      {(!address || collecting) && <form onSubmit={event => {
+      {choice && !overflow && <>
+        {choice.items.length === 1 && choice.items.map(item => <button key={item.number} type="button" onClick={() => {
+          add(item); setChoice(null);
+        }}>Добавить товар № {partNumber(item.number)} · {item.title}</button>)}
+        {choice.items.length > 1 && <button type="button" onClick={() => {
+          setChoice(null); setManual(true);
+        }}>Ввести номер товара вручную</button>}
+        {choice.same && selected.length > 0 && <button type="button" disabled={busy} onClick={() => {
+          setChoice(null); void run(confirm);
+        }}>Завершить набор на полке {address}</button>}
+      </>}
+      {!choice && !overflow && (!address || collecting) && <form onSubmit={event => {
         event.preventDefault();
         const code = typed.trim();
         if (!code) return;
         setTyped('');
-        setQueue(rest => [...rest, { code, manual }]);
+        enqueue(code, manual);
       }}>
         <label className="field">{hint}
           <input key={hint} autoFocus ref={input} value={typed} onChange={event => setTyped(event.target.value)} />
@@ -163,7 +210,7 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
     {error && <p className="note note--error" role="alert">{error}</p>}
     {message && <p className="note" role="status">{message}</p>}
     {camera && <ScanOverlay continuous={collecting} hint={error || message || hint}
-      onScan={text => scan(text, false)} onClose={() => setCamera(false)} />}
+      onScan={text => enqueue(text, false)} onClose={() => setCamera(false)} />}
   </>;
 }
 
