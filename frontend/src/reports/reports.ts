@@ -493,6 +493,7 @@ export interface SoldItem {
   profit: number | null;
   warehouse: string | null;
   manager: string | null;
+  sourceName: string | null;
   supplyNumber: string | null;
   donorCode: string | null;
 }

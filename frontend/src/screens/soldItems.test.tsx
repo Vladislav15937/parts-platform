@@ -25,14 +25,14 @@ describe('проданные позиции на экране отчётов', (
         partId: 11, number: 347, publicCode: 'A1B2C3', title: 'Фара', condition: 'б/у',
         price: 1200, listPrice: 1500, quantity: 1, costPrice: 1000, profit: 200,
         warehouse: 'Ткацкая', manager: 'Иван Продавцов',
-        supplyNumber: 'К-9', donorCode: '500',
+        sourceName: 'Звонок', supplyNumber: 'К-9', donorCode: '500',
       },
       {
         itemId: 2, soldAt: '2026-09-05T11:00:00Z', dealId: 10, dealNumber: 1275,
         partId: 12, number: 348, publicCode: 'D4E5F6', title: 'Дверь', condition: 'б/у',
         price: 1200, listPrice: 1200, quantity: 1, costPrice: 700, profit: 500,
         warehouse: 'Ткацкая', manager: 'Иван Продавцов',
-        supplyNumber: null, donorCode: '350',
+        sourceName: 'Дром', supplyNumber: null, donorCode: '350',
       },
       // Без закупочной цены: так приезжает склад из чужой таблицы.
       {
@@ -40,7 +40,7 @@ describe('проданные позиции на экране отчётов', (
         partId: 13, number: 349, publicCode: 'G7H8I9', title: 'Стекло', condition: 'б/у',
         price: 800, listPrice: 800, quantity: 1, costPrice: null, profit: null,
         warehouse: 'Дальний', manager: 'Пётр Сменщиков',
-        supplyNumber: null, donorCode: '500',
+        sourceName: null, supplyNumber: null, donorCode: '500',
       },
     ],
     totals: {
@@ -92,6 +92,15 @@ describe('проданные позиции на экране отчётов', (
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it('у каждой позиции виден источник её сделки или прочерк', async () => {
+    render(<ReportsScreen canRead />);
+    const table = (await screen.findByText('Фара')).closest('table')!;
+    const column = [...table.rows[0]!.cells].findIndex((cell) => cell.textContent === 'Источник');
+    expect(column).toBeGreaterThanOrEqual(0);
+    expect([...table.tBodies[0]!.rows].map((row) => row.cells[column]!.textContent))
+      .toEqual(['Звонок', 'Дром', '—']);
   });
 
   it('сложенная колонка «Цена продажи» даёт выручку подвала', async () => {

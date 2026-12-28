@@ -901,6 +901,7 @@ export function ReportsScreen({ canRead }: Props) {
                 <th className="num">Количество</th>
                 <th>Склад выдачи</th>
                 <th>Ответственный</th>
+                <th>Источник</th>
                 <th>Поставка</th>
                 <th>Номер донора</th>
               </tr>
@@ -935,6 +936,7 @@ export function ReportsScreen({ canRead }: Props) {
                   <td className="num">{pieces(row.quantity)}</td>
                   <td>{row.warehouse ?? '—'}</td>
                   <td>{row.manager ?? '—'}</td>
+                  <td>{row.sourceName ?? '—'}</td>
                   <td>{row.supplyNumber ?? '—'}</td>
                   <td>{row.donorCode ?? '—'}</td>
                 </tr>

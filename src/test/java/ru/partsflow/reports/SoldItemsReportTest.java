@@ -23,6 +23,8 @@ import ru.partsflow.support.PostgresTestBase;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Arrays;
+import java.util.List;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -373,6 +375,29 @@ class SoldItemsReportTest extends PostgresTestBase {
                 .contains("Стекло").doesNotContain("Дверь");
     }
 
+    @Test
+    @DisplayName("Источник своей сделки совпадает в строке и в той же колонке файла")
+    void sourceMatchesDealInReportAndExport() throws Exception {
+        JsonNode report = page("");
+        assertThat(row(report, "Фара").path("sourceName").asText()).isEqualTo("Звонок");
+        assertThat(row(report, "Дверь").path("sourceName").asText()).isEqualTo("Дром");
+        assertThat(row(report, "Стекло").path("sourceName").isNull()).isTrue();
+
+        String csv = mvc.perform(get("/api/reports/sold-items/export").session(owner))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        List<String> lines = csv.lines().toList();
+        List<String> header = Arrays.asList(lines.getFirst().split(";"));
+        int source = header.indexOf("\"Источник\"");
+        int title = header.indexOf("\"Наименование\"");
+        assertThat(source).as("колонка источника в файле").isNotNegative();
+        assertThat(lines).hasSize(report.path("rows").size() + 1);
+        for (String line : lines.subList(1, lines.size())) {
+            String[] cells = line.split(";");
+            JsonNode item = row(report, cells[title].replace("\"", ""));
+            assertThat(cells[source]).isEqualTo("\"" + item.path("sourceName").asText("") + "\"");
+        }
+    }
+
     /** Опечатка в дате — ошибка запроса, а не поломка сервера. */
     @Test
     @DisplayName("Неразобранная дата — 400 со словами, а не пятисотка")
@@ -442,18 +467,18 @@ class SoldItemsReportTest extends PostgresTestBase {
         // Фара: цена сделки 1 500 и скидка 300 — то есть продана по 1 200.
         // Скидку ставим прямо в строку: с экрана её сегодня не записать,
         // и это названо в отчёте по задаче отдельным пунктом.
-        long lampDeal = sell(seller, lampPart, 1500, nearWarehouse);
+        long lampDeal = sell(seller, lampPart, 1500, nearWarehouse, "Звонок");
         inTenant(TENANT, () -> jdbc.update(
                 "UPDATE deal_item SET discount = 300 WHERE deal_id = ?", lampDeal));
         issue(seller, lampDeal);
 
         // Дверь: продана за 1 200 при карточке 1 500, потом карточку правят.
-        issue(seller, sell(seller, doorPart, 1200, nearWarehouse));
+        issue(seller, sell(seller, doorPart, 1200, nearWarehouse, "Дром"));
         inTenant(TENANT, () -> jdbc.update(
                 "UPDATE part SET price = 2000, cost_price = 1900 WHERE id = ?", doorPart));
 
         // Стекло: другой продавец, другой склад, закупки нет.
-        issue(secondSeller, sell(secondSeller, glassPart, 800, farWarehouse));
+        issue(secondSeller, sell(secondSeller, glassPart, 800, farWarehouse, null));
     }
 
     private Long donor(String code, String legacy, String note) {
@@ -475,14 +500,16 @@ class SoldItemsReportTest extends PostgresTestBase {
         ledger.record(StockMovement.intake(partId, BigDecimal.ONE, warehouseId, null));
     }
 
-    private long sell(MockHttpSession who, Long partId, int price, Long warehouseId)
-            throws Exception {
+    private long sell(MockHttpSession who, Long partId, int price, Long warehouseId,
+                      String sourceName) throws Exception {
+        Long sourceId = sourceName == null ? null : inTenant(TENANT, () -> jdbc.queryForObject(
+                "SELECT id FROM deal_source WHERE name = ?", Long.class, sourceName));
         var created = mvc.perform(post("/api/deals").with(csrf()).session(who)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"customerId":%d,"items":[
+                                {"customerId":%d,"dealSourceId":%s,"items":[
                                   {"partId":%d,"quantity":1,"price":%d,"warehouseId":%d}]}"""
-                                .formatted(customer, partId, price, warehouseId)))
+                                .formatted(customer, sourceId, partId, price, warehouseId)))
                 .andExpect(status().isCreated())
                 .andReturn();
         return new ObjectMapper()
