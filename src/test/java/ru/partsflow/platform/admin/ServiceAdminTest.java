@@ -4,9 +4,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.postgresql.util.PSQLException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
@@ -22,6 +24,7 @@ import java.time.Instant;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
@@ -123,6 +126,46 @@ class ServiceAdminTest extends PostgresTestBase {
                     RETURNING id""", Long.class);
             return null;
         });
+    }
+
+    @Test
+    void schemaRejectsAdminWithoutReference() {
+        assertCheckViolation("tenant_member_admin_link_ck", """
+                INSERT INTO tenant_member (display_name, role) VALUES ('Поддержка', 'ADMIN')
+                """);
+    }
+
+    @Test
+    void schemaRejectsReferenceOnEmployee() {
+        assertCheckViolation("tenant_member_admin_link_ck", """
+                INSERT INTO tenant_member (display_name, role, service_admin_id)
+                VALUES ('Сотрудник', 'VIEWER', 266)
+                """);
+    }
+
+    @Test
+    void schemaRejectsCredentialsOnReturningAdmin() throws Exception {
+        grant(null);
+        enter();
+        enter();
+        Long memberId = inTenant(() -> jdbc.queryForObject("""
+                SELECT id FROM tenant_member
+                 WHERE role = 'ADMIN' AND service_admin_id IS NOT NULL
+                   AND login IS NULL AND password_hash IS NULL
+                """, Long.class));
+        // Одно поле без второго уже запрещает tenant/015. Проверяем именно запрет для ADMIN.
+        assertCheckViolation("tenant_member_admin_credentials_ck", """
+                UPDATE tenant_member SET login = 'direct', password_hash = 'hash' WHERE id = ?
+                """, memberId);
+    }
+
+    private void assertCheckViolation(String constraint, String sql, Object... args) {
+        assertThatThrownBy(() -> inTenant(() -> jdbc.update(sql, args)))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .rootCause().isInstanceOfSatisfying(PSQLException.class, error -> {
+                    assertThat(error.getSQLState()).isEqualTo("23514");
+                    assertThat(error.getServerErrorMessage().getConstraint()).isEqualTo(constraint);
+                });
     }
 
     // --- Пункт 4: вход только с разрешения владельца, и разрешение двумя путями

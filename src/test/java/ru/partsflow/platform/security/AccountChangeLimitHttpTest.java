@@ -255,7 +255,8 @@ class AccountChangeLimitHttpTest extends PostgresTestBase {
     void serviceAdminRowUnchanged() throws Exception {
         MockHttpSession session = kadrovik("members.accounts");
         long admin = inTenant(() -> jdbc.queryForObject("""
-                INSERT INTO tenant_member (display_name, role) VALUES ('Администратор сервиса', 'ADMIN')
+                INSERT INTO tenant_member (display_name, role, service_admin_id)
+                VALUES ('Администратор сервиса', 'ADMIN', 1)
                 RETURNING id""", Long.class));
         assertThat(text(password(session, admin).andExpect(status().isConflict())))
                 .contains("Отозвать доступ");
