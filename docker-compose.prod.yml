@@ -487,7 +487,9 @@ services:
   # для тех, что приедут после перезапуска, а офсайт продолжал бы спотыкаться
   # на старых.
   wal-archive-init:
-    image: postgres:16-alpine
+    extends:
+      file: ops/images.yml
+      service: postgres
     # Оценка: 32 МиБ для оболочки/chown/chmod, обход каталога потоковый.
     # Это разовая подготовка; её OOM остановит подъём, а не работающую базу.
     mem_limit: 32m
@@ -507,7 +509,9 @@ services:
     restart: "no"
 
   postgres:
-    image: postgres:16-alpine
+    extends:
+      file: ops/images.yml
+      service: postgres
     restart: unless-stopped
     # Без mem_limit намеренно (решение владельца, 0228): OOM базы оборвёт
     # запись, архив WAL и точку возврата всех арендаторов. Расчёт оставляет

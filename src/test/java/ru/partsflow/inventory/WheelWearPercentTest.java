@@ -53,8 +53,7 @@ class WheelWearPercentTest extends PostgresTestBase {
      * Проценты, перенесённые до 0340, возвращаются ровно теми же: 5…95 шагом 5.
      *
      * <p>Миллиметры берутся тем же пересчётом, каким их клали переносы
-     * ({@code 8 × (100 − p) / 100}, одна цифра после запятой; он и остаётся
-     * в {@link WheelService#legacyMillimetres} для прежнего образа). Вписанные
+     * ({@code 8 × (100 − p) / 100}, одна цифра после запятой). Вписанные
      * руками миллиметры получают тот процент, который прайс Дрома отдавал
      * за них до наката: площадка не должна увидеть разницы ни у одной шины.
      */
@@ -63,7 +62,7 @@ class WheelWearPercentTest extends PostgresTestBase {
     void transferredPercentsComeBackExactly() {
         Map<Long, Integer> expected = new LinkedHashMap<>();
         for (int percent = 5; percent <= 95; percent += 5) {
-            expected.put(tyre(WheelService.legacyMillimetres(percent)), percent);
+            expected.put(tyre(BigDecimal.valueOf(8L * (100 - percent), 2)), percent);
         }
         // Вписанные руками миллиметры — тот процент, что уезжал на Дром до 0340:
         // 100 × (8 − мм) / 8, половина вверх, не меньше нуля и не больше ста.
@@ -73,7 +72,7 @@ class WheelWearPercentTest extends PostgresTestBase {
         expected.put(tyre(new BigDecimal("0")), 100);
         // Предел, названный в changeset'е: 12 % и 13 % оба лежат как 7,0 мм,
         // и восстановить двенадцать из миллиметров нечем.
-        expected.put(tyre(WheelService.legacyMillimetres(12)), 13);
+        expected.put(tyre(new BigDecimal("7.0")), 13);
         Long withoutWear = tyre(null);
 
         replayChangeset();

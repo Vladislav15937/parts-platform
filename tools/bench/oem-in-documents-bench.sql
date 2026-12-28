@@ -4,7 +4,7 @@
 -- страница по ссылке, печать, расхождения, перевозка, страницы отчётов —
 -- это десятки строк или одна страница: там подзапрос на строку незаметен.
 --
---   docker run -d --name bench0329 -e POSTGRES_PASSWORD=x postgres:16-alpine
+--   docker run -d --name bench0329 -e POSTGRES_PASSWORD=x "$(docker compose -f ops/images.yml config --images postgres)"
 --   docker exec -i bench0329 psql -U postgres < tools/bench/oem-in-documents-bench.sql
 --
 -- Таблицы — урезанные копии схемы арендатора: только колонки и индексы,

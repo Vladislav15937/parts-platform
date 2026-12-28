@@ -24,7 +24,7 @@ class UploadLimitTest {
     @Test
     @DisplayName("Файл больше предела — 413 с названным пределом, а не 500")
     void tooLargeUploadIsNamed() {
-        var response = new ApiExceptionHandler()
+        var response = new ApiExceptionHandler(null)
                 .tooLarge(new MaxUploadSizeExceededException(1024));
 
         // 500 отправил бы владельца искать поломку сервера, которой нет.
