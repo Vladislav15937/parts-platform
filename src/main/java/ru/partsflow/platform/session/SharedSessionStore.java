@@ -4,6 +4,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
+import org.springframework.core.convert.support.GenericConversionService;
+import org.springframework.core.serializer.support.DeserializingConverter;
+import org.springframework.core.serializer.support.SerializingConverter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.security.core.Authentication;
@@ -17,6 +20,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import ru.partsflow.platform.config.WriteFreeze;
 import ru.partsflow.platform.health.DatabaseWriteProbe;
 import ru.partsflow.platform.security.TenantPrincipal;
+import ru.partsflow.platform.session.legacy.SessionAttributeDeserializer;
 
 import javax.sql.DataSource;
 import java.time.Duration;
@@ -121,6 +125,11 @@ public class SharedSessionStore {
                         }
                     }
                 };
+        var attributes = new GenericConversionService();
+        attributes.addConverter(Object.class, byte[].class, new SerializingConverter());
+        attributes.addConverter(byte[].class, Object.class,
+                new DeserializingConverter(new SessionAttributeDeserializer()));
+        repository.setConversionService(attributes);
         repository.setTableName(TABLE);
         // Срок простоя берётся у сервлет-контейнера, как и раньше: сколько
         // живёт сессия — решение владельца продукта, которого он ещё
