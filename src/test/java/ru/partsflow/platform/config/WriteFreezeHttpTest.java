@@ -17,10 +17,12 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
 import ru.partsflow.PartsPlatformApplication;
 import ru.partsflow.platform.health.DatabaseWriteProbe;
+import ru.partsflow.platform.mail.MailScheduler;
 import ru.partsflow.platform.session.LoginSessions;
 import ru.partsflow.support.PostgresTestBase;
 
@@ -248,14 +250,25 @@ class WriteFreezeHttpTest extends PostgresTestBase {
     @Test
     void frozenSchedulerDoesNotReportAnError() throws Exception {
         LockProvider locks = app.getBean(LockProvider.class);
+        TaskScheduler scheduler = app.getBean(TaskScheduler.class);
+        locks.lock(lock("known")).orElseThrow().unlock();
+        setFrozen(true);
+
+        // Прежний проход почты мог потерять соединение при обрыве.
+        // Дожидаемся его завершения и подтверждаем запрет записи
+        // из самого потока планировщика до проверки штатных отказов.
+        scheduler.schedule(() -> assertThat(app.getBean(DatabaseWriteProbe.class).probe().state())
+                        .isEqualTo(DatabaseWriteProbe.State.FROZEN), Instant.now())
+                .get(10, TimeUnit.SECONDS);
+
         Logger logger = (Logger) LoggerFactory.getLogger("net.javacrumbs.shedlock");
         var events = new ListAppender<ILoggingEvent>();
+        events.list = new java.util.concurrent.CopyOnWriteArrayList<>();
         events.start();
         logger.addAppender(events);
         try {
-            var held = locks.lock(lock("known")).orElseThrow();
-            held.unlock();
-            setFrozen(true);
+            scheduler.schedule(app.getBean(MailScheduler.class)::dispatch, Instant.now())
+                    .get(10, TimeUnit.SECONDS);
             assertThat(locks.lock(lock("known"))).isEmpty();
             assertThat(locks.lock(lock("new"))).isEmpty();
             assertThat(events.list).extracting(ILoggingEvent::getLevel).doesNotContain(Level.ERROR);
