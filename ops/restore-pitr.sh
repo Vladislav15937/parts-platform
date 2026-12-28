@@ -702,7 +702,6 @@ BASES="$BACKUPS/base"
 # каталог бэкапов целиком, и распакованный кластер уехал бы наружу вторым
 # экземпляром базы, удвоив и место, и то, что можно потерять.
 PITR="${PITR_DIR:-./backups/pitr/$CELL}"
-IMAGE="postgres:16-alpine"
 CNAME="partsflow-pitr-$CELL"
 # Каталог данных — том docker, а не каталог на хосте: Postgres требует
 # на каталоге данных права 700 и своего владельца, а у каталога, смонтированного
@@ -840,6 +839,11 @@ else
 fi
 
 step "Черновик возврата"
+# У боевого сервиса есть зависимости. В отдельном фрагменте config --images
+# даёт ровно один адрес и не требует настроек приложения при аварии.
+IMAGE=$(docker compose -f ops/images.yml config --images postgres) || fail "не прочитан образ postgres из ops/images.yml"
+[[ "$IMAGE" != "" && "$IMAGE" != *[[:space:]]* ]] || fail "ожидается один образ postgres из зеркала"
+ok "образ PostgreSQL для восстановления: $IMAGE"
 if docker ps -a --format '{{.Names}}' | grep -q "^$CNAME$"; then
     warn "остался прошлый черновик $CNAME — убираю"
     docker rm -f "$CNAME" > /dev/null

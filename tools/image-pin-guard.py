@@ -85,6 +85,7 @@ DEAD = ("quay.io/minio/", "minio/minio:", "minio/mc:")
 # Два списка одного и того же — ровно тот дефект, который эта задача и чинит.
 LOOKED = (
     PIN,
+    "ops/restore-pitr.sh",
     *COMPOSES,
     *TESTS,
     "tools/mirror/minio.Dockerfile",
@@ -164,13 +165,6 @@ def declared_missing(root: Path) -> dict[str, tuple[str, ...]]:
 # Пометка — это очередь работы, а не разрешение: там, где написано «очередь»,
 # зеркала нет и прогон/ячейка от чужого реестра зависят.
 EXCUSED = {
-    "postgres:16-alpine": (
-        "очередь: ячейка и точка возврата",
-        "compose разработки, боевой compose (база и wal-archive-init) и "
-        "ops/restore-pitr.sh. Прогон CI берёт зеркало (ops/images.yml), а здесь тот "
-        "же образ поднимает живую базу клиента, её точку возврата и физическую "
-        "копию: смена адреса пересоздаёт контейнер базы, и PITR обязан идти тем же "
-        "образом, что и кластер. Отдельная задача с репетицией восстановления."),
     "alpine:3.22": (
         "круг",
         "основа рецептов зеркала (tools/mirror/*.Dockerfile). Зеркалить её в то же "
@@ -486,12 +480,13 @@ def check(root: Path) -> int:
             bad = 1
         # Особенно важно для общих тегов: image: без тега даст Docker latest,
         # а правильный адрес внутри extends можно тихо перекрыть своим image.
-        required = ["kafka"]
+        required = ["kafka", "postgres"]
         if name == "docker-compose.prod.yml":
-            required += ["caddy", "prometheus", "pushgateway", "alertmanager", "alert-watch"]
+            required += ["wal-archive-init", "caddy", "prometheus", "pushgateway", "alertmanager", "alert-watch"]
         for service in required:
             block = re.search(rf"^  {service}:\n((?:    .*\n)+)", text, re.M)
-            expected = f"    extends:\n      file: {PIN}\n      service: {service}\n"
+            source = "postgres" if service == "wal-archive-init" else service
+            expected = f"    extends:\n      file: {PIN}\n      service: {source}\n"
             if not block or expected not in block[1] or re.search(r"^    image:", block[1], re.M):
                 red(f"  ✗ {name}: {service} должен брать образ через extends из {PIN}")
                 bad = 1
@@ -505,6 +500,19 @@ def check(root: Path) -> int:
                     bad = 1
         if PIN in text:
             print(f"  ✓ {name} берёт образ из {PIN}")
+
+    # Распаковка, recovery.signal и запуск должны идти одним образом.
+    pitr = root / "ops/restore-pitr.sh"
+    if pitr.is_file():
+        script = pitr.read_text()
+        assignments = [line.partition(" || ")[0] for line in script.splitlines()
+                       if line.startswith("IMAGE=")]
+        commands = re.sub(r"[ \t]*\\\n[ \t]*", " ", script).splitlines()
+        runs = [line for line in commands if line.startswith("docker run ")]
+        if (assignments != [f'IMAGE=$(docker compose -f {PIN} config --images postgres)']
+                or len(runs) != 3 or any('"$IMAGE"' not in line for line in runs)):
+            red(f"  ✗ {pitr.name}: все три запуска должны брать postgres из {PIN}")
+            bad = 1
 
     dockerfile = root / "Dockerfile"
     if dockerfile.is_file():
@@ -690,6 +698,14 @@ def selftest() -> int:
         # два последних не про копию адреса вовсе, и подпись «копия адреса
         # в images.yml» описывала бы не то, что проверено.
         for label, target, needle, replacement, expect in (
+            ("подмена источника PITR", "ops/restore-pitr.sh", "config --images postgres",
+             "config --images minio", "все три запуска"),
+            ("база ячейки", "docker-compose.prod.yml", "  postgres:\n    extends:",
+             "  postgres:\n    image: postgres:16-alpine\n    extends:", "postgres должен брать"),
+            ("подготовка архива", "docker-compose.prod.yml", "  wal-archive-init:\n    extends:",
+             "  wal-archive-init:\n    image: postgres:16-alpine\n    extends:", "wal-archive-init должен брать"),
+            ("подмена образа PITR", "ops/restore-pitr.sh", '"$IMAGE" "${RECOVERY_ARGS[@]}"',
+             'postgres:16-alpine "${RECOVERY_ARGS[@]}"', "все три запуска"),
             ("плавающий caddy в docker run", WORKFLOW,
              '"$(docker compose -f ops/images.yml config --images caddy)"',
              'caddy:latest', 'caddy validate должен получать'),
