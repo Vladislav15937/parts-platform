@@ -32,7 +32,7 @@ DC="${DC:-docker compose}"
 # в шаблоне была пуста: пометка про заполненную переменную устарела бы молча.
 OPTIONAL_EMPTY="APP_PROVISIONING_TOKEN APP_MAIL_API_KEY APP_MAIL_BASE_URL APP_MAIL_FROM APP_MAIL_WEBHOOK_SECRET OFFSITE_REMOTE APP_RUNTIME_ROLE APP_RUNTIME_PASSWORD APP_DDL_USERNAME APP_DDL_PASSWORD"
 # Compose требует их через `:?` — самопроверка вычёркивает каждую по очереди.
-REQUIRED="APP_IMAGE_TAG DB_PASSWORD APP_CRYPTO_KEY S3_SECRET_KEY ACME_EMAIL ALERT_TELEGRAM_CHAT_ID APP_DOMAIN S3_DOMAIN PUBLIC_ORIGIN S3_PUBLIC_ENDPOINT"
+REQUIRED="APP_IMAGE_TAG DB_PASSWORD APP_CRYPTO_KEY S3_ACCESS_KEY S3_SECRET_KEY ACME_EMAIL ALERT_TELEGRAM_CHAT_ID APP_DOMAIN S3_ENDPOINT S3_BUCKET PUBLIC_ORIGIN S3_PUBLIC_ENDPOINT"
 
 red()   { printf '\033[1;31m%s\033[0m\n' "$1" >&2; }
 green() { printf '\033[1;32m%s\033[0m\n' "$1"; }
@@ -75,6 +75,15 @@ check_file "$TEMPLATE" 2>"$TMP/err" || note "настоящий шаблон н�
 for v in $OPTIONAL_EMPTY; do
     grep -qE "^$v=\$" "$TEMPLATE" || note "$v названа законно пустой, а в шаблоне она не пуста или её нет"
 done
+
+# Телефон пишет прямо в настроенный S3. Любая зависимость от локального
+# MinIO вернула бы рабочие снимки на тот же диск, что и PostgreSQL.
+if ! services=$($DC -f "$COMPOSE_FILE" --project-directory . --env-file "$TMP/env" \
+        --profile blue --profile green config --services); then
+    note "не удалось определить сервисы рабочей ячейки"
+elif grep -qx minio <<< "$services"; then
+    note "рабочая ячейка запускает локальный minio"
+fi
 
 # 2. Вычеркнутая обязательная переменная валит проверку и названа в отказе.
 for v in $REQUIRED; do

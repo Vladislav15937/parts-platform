@@ -37,6 +37,7 @@ case "$0" in
     *)  SELF="$PWD/$0" ;;
 esac
 cd "$(dirname "$0")/.."
+. ops/photo-mirror.sh
 . ops/restore-checks.sh
 . ops/backup-aggregates.sh
 
@@ -303,6 +304,7 @@ fi
 SET_DIR="$ARG_SET"
 ENV_FILE="${ARG_ENV:-${ENV_FILE:-.env}}"
 [ -f "$ENV_FILE" ] && set -a && . "$ENV_FILE" && set +a
+check_photo_dir || exit 1
 
 : "${DB_USER:?укажите DB_USER}"
 BACKUPS="${BACKUP_DIR:-./backups/${APP_CELL:-cell01}}"
@@ -426,9 +428,11 @@ else
 fi
 
 step "Фотографии"
-MIRROR="$BACKUPS/photos"
+MIRROR="${PHOTO_DIR:-$BACKUPS/photos}"
 PHOTOS_FAILED=0
-if [ -d "$MIRROR" ]; then
+if external_photo_copy "$SET_DIR"; then
+    restore_photo_objects "" || { echo "Снимки ячейки не возвращены из бакета копий"; PHOTOS_FAILED=1; }
+elif [ -d "$MIRROR" ]; then
     # Вызов — тот же, что у бэкапа (ops/backup.sh) и возврата клиента
     # (ops/restore-tenant.sh): разовый контейнер mc, каталог зеркала флагом -v,
     # псевдоним cell из его окружения. До задачи 0300 здесь стоял

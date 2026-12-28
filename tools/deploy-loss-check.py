@@ -187,6 +187,7 @@ class Cell:
         self.password = uuid.uuid4().hex
         self.owner_password = uuid.uuid4().hex
         self.runtime_password = uuid.uuid4().hex
+        self.s3_password = uuid.uuid4().hex
         # Конструктор нужен чистой самопроверке окружения без Docker/сети.
         # Настоящий порт выделяется только при подъёме отдельной ячейки.
         self.port = 0
@@ -229,7 +230,10 @@ class Cell:
             "ACME_EMAIL": "local@example.invalid", "PROVISIONING_ALLOW": "0.0.0.0/0",
             "PUBLIC_ORIGIN": f"http://localhost:{self.port}",
             "S3_PUBLIC_ENDPOINT": "http://localhost:9002", "S3_ACCESS_KEY": "local-user",
-            "S3_SECRET_KEY": uuid.uuid4().hex, "APP_MAIL_PROVIDER": "log",
+            "S3_SECRET_KEY": self.s3_password, "S3_ENDPOINT": "http://minio:9000",
+            "S3_BUCKET": "parts-photos", "S3_BACKUP_BUCKET": "parts-photos-backup",
+            "S3_BACKUP_ENDPOINT": "http://minio:9000", "S3_BACKUP_ACCESS_KEY": "local-user",
+            "S3_BACKUP_SECRET_KEY": self.s3_password, "APP_MAIL_PROVIDER": "log",
             "APP_MAIL_API_KEY": "", "APP_MAIL_WEBHOOK_SECRET": "",
             "ALERT_TELEGRAM_TOKEN_FILE": str(self.root / "token"),
             "ALERT_TELEGRAM_CHAT_ID": "1", "ALERTMANAGER_PORT": str(self.service_ports["am"]),
@@ -270,6 +274,14 @@ class Cell:
                 source = volume.get("source", "")
                 if volume.get("type") == "bind" and source.startswith(str(ROOT / "ops") + "/"):
                     volume["source"] = str(self.root / "ops" / Path(source).relative_to(ROOT / "ops"))
+        # Прогон владеет своим S3 и никогда не обращается к провайдеру из примера .env.
+        image = command(["docker", "compose", "-f", str(ROOT / "ops/images.yml"),
+                         "config", "--images", "minio"], env=self.env)
+        config["services"]["minio"] = {
+            "image": image, "command": ["server", "/data"], "mem_limit": "512m",
+            "environment": {"MINIO_ROOT_USER": "local-user", "MINIO_ROOT_PASSWORD": self.s3_password},
+            "networks": {"default": None},
+        }
         for color in ("blue", "green"):
             app = config["services"]["app-" + color]
             # В отличие от остальных настроек эти значения меняет сама выкладка.
@@ -324,6 +336,7 @@ class Cell:
         ready = self.dc("exec", "-T", "app-blue", "wget", "-qO-", "http://localhost:8080/actuator/readiness")
         if self.sha not in ready:
             raise ProbeError("Запущенное приложение не подтвердило полный SHA проверяемого образа")
+        self.dc("run", "--rm", "-T", "mc", "mb", "--ignore-existing", "archive/parts-photos-backup")
         tenant = self.api.require("POST", "/api/provisioning/tenants", {
             "token": self.password, "companyCode": self.company, "companyName": "Проба потерь0120",
             "ownerLogin": "owner", "ownerPassword": self.password, "ownerName": "Проверка0120"})

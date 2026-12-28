@@ -1084,7 +1084,12 @@ if [ -n "$TENANT" ]; then
         > "$DUMP_SET/$TENANT.dump"
     ok "$DUMP_SET/$TENANT.dump — $(du -h "$DUMP_SET/$TENANT.dump" | cut -f1)"
     printf '\nВернуть клиента в живую ячейку (схема будет пересоздана):\n'
-    printf '    PHOTO_DIR=%s/photos ops/restore-tenant.sh %s %s\n' "$BACKUPS" "$TENANT" "$DUMP_SET"
+    if [ -z "${S3_BACKUP_BUCKET:-}" ] && [ -d "$BACKUPS/photos" ]; then
+        printf '    PHOTO_DIR=%s/photos ops/restore-tenant.sh %s %s\n' "$BACKUPS" "$TENANT" "$DUMP_SET"
+    else
+        printf '    ops/restore-tenant.sh %s %s\n' "$TENANT" "$DUMP_SET"
+        [ -n "${S3_BACKUP_BUCKET:-}" ] || warn "Зеркало фотографий не задано. Команда вернёт только данные из дампа."
+    fi
     printf '\nСнимки при этом не откатываются, и это намеренно: ключи в S3\n'
     printf 'неизменяемы, а зеркало бэкапа не удаляет — значит все снимки,\n'
     printf 'на которые ссылаются восстановленные карточки, на месте.\n'
