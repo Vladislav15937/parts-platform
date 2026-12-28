@@ -1,7 +1,7 @@
 ---
 id: 0226
 title: Снимки и их зеркало держат диск ячейки — ёмкость чинится внешним объектным хранилищем, а не второй ячейкой
-status: назначена
+status: в работе
 assignee: coder (ветка feature/0226-external-s3)
 source: решение владельца продукта 29 сентября 2026, пункт 2 ответов в `tasks/0089-mesto-na-diske-posle-0083.md` («ёмкость чинится хранением снимков, а не второй ячейкой»); премисы проверены разведкой 29.09.2026 чтением `docker-compose.prod.yml`, `ops/Caddyfile`, `ops/backup.sh`, `ops/verify-backup.sh`, `ops/restore-tenant.sh`, `S3Properties`, `PhotoStorage`
 pr: —
