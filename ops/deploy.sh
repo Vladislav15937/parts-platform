@@ -637,7 +637,7 @@ SQL
 }
 
 logical_copy() {
-    COMPOSE="$COMPOSE" python3 ops/logical-copy.py "$1" "$SOURCE_DB" "$COPY_DB" "$PG_USER" \
+    COMPOSE="$COMPOSE" python3 ops/logical-replication.py "$1" "$SOURCE_DB" "$COPY_DB" "$PG_USER" \
         --timeout "${REPLICATION_WAIT:-120}"
 }
 

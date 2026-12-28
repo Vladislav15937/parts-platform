@@ -471,7 +471,7 @@ class Cell:
             self.env["DEPLOY_LOSS_CELL"] = str(self.root)
         late = None
         if mode == "without-sequences":
-            helper = self.root / "ops/logical-copy.py"
+            helper = self.root / "ops/logical-replication.py"
             scratch = ROOT / ".scratch"
             scratch.mkdir(exist_ok=True)
             mutant = scratch / (self.project + "-without-sequences.py")
@@ -590,7 +590,7 @@ class Cell:
         # Своя пара баз в том же кластере. У рабочего писателя другая база.
         source = "rules_" + uuid.uuid4().hex[:12]
         target = "parts_blue_" + uuid.uuid4().hex[:12]
-        helper = ["python3", str(self.root / "ops/logical-copy.py")]
+        helper = ["python3", str(self.root / "ops/logical-replication.py")]
 
         def invoke(action, *args, failure=None):
             result = subprocess.run([*helper, action, source, target, "cellowner", *args],
