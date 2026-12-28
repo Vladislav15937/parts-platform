@@ -18,6 +18,7 @@ Caddy и сверяет подтверждённое по client_request_id пр
 import argparse
 import base64
 from collections import Counter
+import http.client
 import http.cookiejar
 import json
 import os
@@ -105,6 +106,10 @@ class Api:
                 return response.status, json.loads(text) if text else None
         except urllib.error.HTTPError as error:
             return error.code, None
+        except (http.client.IncompleteRead, urllib.error.URLError, OSError):
+            # Оборванный ответ через Caddy оставляет результат неизвестным.
+            # Только приёмка повторится с тем же идентификатором запроса.
+            return 0, None
 
     def require(self, method, path, body=None, codes=(200, 201, 204)):
         status, answer = self.request(method, path, body)
@@ -143,6 +148,9 @@ def compare(records, rows):
 
 
 def unit_test():
+    api = Api("http://127.0.0.1")
+    with patch.object(api.opener, "open", side_effect=http.client.IncompleteRead(b'{"id":')):
+        assert api.request("GET", "/probe") == (0, None)
     records = [{"kind": "receipt", "key": "first", "number": 1, "id": 7},
                {"kind": "deal", "key": "first", "number": 1, "id": 9},
                {"kind": "payment", "key": "first", "number": 1, "id": 10}]
@@ -384,10 +392,7 @@ class Cell:
                                "price": 1000, "costPrice": 100, "condition": "USED"}]}
                 receipt = None
                 while not self.stop.is_set():
-                    try:
-                        status, receipt = self.api.request("POST", "/api/intake/receipts", payload)
-                    except (urllib.error.URLError, OSError):
-                        status = 0
+                    status, receipt = self.api.request("POST", "/api/intake/receipts", payload)
                     if status in (200, 201):
                         break
                     self.failures[str(status)] += 1
