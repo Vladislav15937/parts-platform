@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import ru.partsflow.inventory.StockReservationRepository;
+import ru.partsflow.platform.health.DatabaseWriteProbe;
 
 import java.util.stream.Collectors;
 
@@ -28,6 +29,12 @@ import java.util.stream.Collectors;
  */
 @RestControllerAdvice
 public class ApiExceptionHandler {
+
+    private final DatabaseWriteProbe writes;
+
+    public ApiExceptionHandler(DatabaseWriteProbe writes) {
+        this.writes = writes;
+    }
 
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
@@ -321,7 +328,7 @@ public class ApiExceptionHandler {
      */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> unexpected(Exception e) {
-        if (WriteFreeze.isFrozen(e)) {
+        if (writes.rejectedByFreeze(e)) {
             return writeFrozen(e);
         }
         log.error("Необработанная ошибка", e);

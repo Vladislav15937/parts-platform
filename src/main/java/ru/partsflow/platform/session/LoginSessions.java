@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import ru.partsflow.platform.health.DatabaseWriteProbe;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -43,8 +44,10 @@ public class LoginSessions {
     private static final Logger log = LoggerFactory.getLogger(LoginSessions.class);
 
     private final JdbcTemplate jdbc;
+    private final DatabaseWriteProbe writes;
 
-    public LoginSessions(JdbcTemplate jdbc) {
+    public LoginSessions(JdbcTemplate jdbc, DatabaseWriteProbe writes) {
+        this.writes = writes;
         this.jdbc = jdbc;
     }
 
@@ -234,6 +237,10 @@ public class LoginSessions {
         try {
             return jdbc.update(sql.formatted(requireSchema(schema)), args);
         } catch (RuntimeException e) {
+            if (writes.rejectedByFreeze(e)) {
+                log.debug("Журнал сессий, {}: запись заморожена на время выкладки", what);
+                return 0;
+            }
             log.error("Журнал сессий, {}: не записано в схеме {}", what, schema, e);
             return 0;
         }
