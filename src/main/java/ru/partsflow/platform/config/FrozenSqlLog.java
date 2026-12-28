@@ -13,6 +13,8 @@ import org.slf4j.Marker;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.regex.Pattern;
+
 /**
  * Hibernate 6.5 пишет отказ дважды до возврата исключения приложению.
  * WARN содержит SQLSTATE, следующий ERROR того же потока — только текст
@@ -23,6 +25,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 final class FrozenSqlLog extends TurboFilter {
 
     private static final String READ_ONLY = "SQL Error: 0, SQLState: " + WriteFreeze.READ_ONLY_SQL_STATE;
+    // WARN может остаться без пары, если другой фильтр уже убрал ERROR
+    // или Hibernate свернул повторяющиеся тексты SQLException в цепочке.
+    // При неизвестной локали Postgres сохраняем оба сообщения.
+    private static final Pattern REFUSAL = Pattern.compile(
+            "ERROR: cannot execute (?:[A-Z ]+|nextval[(][)]|setval[(][)]) in a read-only transaction");
     private final ThreadLocal<Boolean> frozen = new ThreadLocal<>();
 
     @PostConstruct
@@ -51,7 +58,7 @@ final class FrozenSqlLog extends TurboFilter {
                 && !TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
             frozen.set(true);
         }
-        if (duplicate && level == Level.ERROR && error == null) {
+        if (duplicate && level == Level.ERROR && error == null && REFUSAL.matcher(message).matches()) {
             return FilterReply.DENY;
         }
         return FilterReply.NEUTRAL;

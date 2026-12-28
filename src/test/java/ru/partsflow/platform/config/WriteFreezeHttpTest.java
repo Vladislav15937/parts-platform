@@ -6,6 +6,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import net.javacrumbs.shedlock.core.LockConfiguration;
 import net.javacrumbs.shedlock.core.LockProvider;
+import org.hibernate.engine.jdbc.spi.SqlExceptionHelper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -15,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
 import ru.partsflow.PartsPlatformApplication;
@@ -332,7 +334,38 @@ class WriteFreezeHttpTest extends PostgresTestBase {
                         .hasRootCauseInstanceOf(SQLException.class);
             }
             assertThat(events.list).anyMatch(e -> e.getLevel() == Level.ERROR
-                    && e.getLoggerName().equals(org.hibernate.engine.jdbc.spi.SqlExceptionHelper.class.getName()));
+                    && e.getLoggerName().equals(SqlExceptionHelper.class.getName()));
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
+
+    @Test
+    void anotherContextAndUnpairedWarningsDoNotHideIndependentErrors() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SqlExceptionHelper.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.list = new java.util.concurrent.CopyOnWriteArrayList<>();
+        events.start();
+        logger.addAppender(events);
+        try (var second = new AnnotationConfigApplicationContext(FrozenSqlLog.class)) {
+            var helper = new SqlExceptionHelper(false);
+            // Первый фильтр остановит пару, второй увидит только предупреждение.
+            helper.logExceptions(new SQLException(
+                    "ERROR: cannot execute INSERT in a read-only transaction", "25006"), "freeze");
+            logger.error("independent error");
+
+            // Hibernate отдельно убирает повторы кодов и текстов в цепочке.
+            // Второй отказ остаётся без ERROR, третий — без WARN.
+            var chain = new SQLException("shared message", "22012");
+            chain.setNextException(new SQLException("shared message", "25006"));
+            chain.setNextException(new SQLException("division by zero", "22012"));
+            helper.logExceptions(chain, "chain");
+
+            assertThat(events.list).filteredOn(e -> e.getLevel() == Level.ERROR)
+                    .extracting(ILoggingEvent::getFormattedMessage)
+                    .contains("independent error", "division by zero")
+                    .doesNotContain("ERROR: cannot execute INSERT in a read-only transaction");
         } finally {
             logger.detachAppender(events);
             events.stop();
