@@ -87,7 +87,7 @@ public class DromPriceGenerator {
                    p.installation_price,
                    -- Написание позиции общее у полного файла и дельты. При отсутствии
                    -- исходного поля сохраняем прежний справочный вид.
-                   COALESCE(spelling.name, kind.name) AS part_kind,
+                   kind.name AS part_kind,
                    -- Вид детали нужен ещё и числом: по нему решается, уходят
                    -- ли в объявление снимки машины-донора. Решает это
                    -- выгрузка (FeedSettings.donorPhotoKinds), а не позиция,
@@ -173,11 +173,13 @@ public class DromPriceGenerator {
                    -- (решение владельца 19.10.2026, «как в базон»).
                    -- Импорт таблицы кладёт в part_name даже полный заголовок.
                    -- Приход записан и у строки без номера объявления и карточки Дрома.
-                   COALESCE(spelling.name, CASE WHEN p.drom_ad_number IS NULL AND NOT EXISTS (
-                           SELECT 1 FROM stock_movement m WHERE m.part_id = p.id
-                            AND m.movement_type = 'INTAKE' AND m.reason = 'Импорт из таблицы'
-                       ) THEN pn.name END) AS part_name_text,
-                   spelling.name AS source_spelling,
+                   COALESCE(dc.drom_kind,
+                       CASE WHEN lower(btrim(pn.name)) = lower(p.bazon_part_name)
+                            THEN p.bazon_part_name
+                            WHEN p.drom_ad_number IS NULL AND NOT EXISTS (
+                                SELECT 1 FROM stock_movement m WHERE m.part_id = p.id
+                                 AND m.movement_type = 'INTAKE' AND m.reason = 'Импорт из таблицы'
+                            ) THEN pn.name END) AS part_name_text,
                    p.year_text,
                    ${titleBrand} AS title_brand,
                    ${titleModel} AS title_model,
@@ -273,13 +275,6 @@ public class DromPriceGenerator {
               ) donor_photos ON donor_photos.donor_id = p.donor_id
               LEFT JOIN catalog.part_kind kind ON kind.id = p.part_kind_id
               LEFT JOIN part_name pn ON pn.id = p.part_name_id
-              -- «Вид детали» правится в карточке. Написание строки Bazon относится
-              -- только к её «Запчасти»: при смене наименования берём уже новое.
-              CROSS JOIN LATERAL (SELECT COALESCE(dc.drom_kind,
-                      CASE WHEN p.bazon_part_name IS NOT NULL THEN
-                          CASE WHEN lower(btrim(pn.name)) = lower(p.bazon_part_name)
-                               THEN p.bazon_part_name ELSE pn.name END
-                      END) AS name) spelling
               LEFT JOIN catalog.brand db ON db.id = d.brand_id
               LEFT JOIN catalog.model dm ON dm.id = d.model_id
               LEFT JOIN catalog.generation dg ON dg.id = d.generation_id
@@ -1077,20 +1072,17 @@ public class DromPriceGenerator {
         private String bazonFits() throws SQLException {
             String carried = resultSet.getString("bazon_fits");
             String json = resultSet.getString("fit_rows");
-            String kind = DromTitle.kind(resultSet.getString("part_name_text"),
+            String spelling = DromTitle.spelling(resultSet.getString("part_name_text"),
                     resultSet.getString("part_kind"));
-            String source = resultSet.getString("source_spelling");
-            if (source != null) {
-                kind = DromTitle.capitalize(source);
-                if (carried != null) {
-                    // Только подпись следует за видом. Совместимые автомобили из
-                    // прежнего прайса уже записаны словами продавца, включая переносы.
-                    int end = carried.indexOf('\n');
-                    if (end > 0 && carried.charAt(end - 1) == '\r') {
-                        end--;
-                    }
-                    carried = kind + " подходит:" + (end < 0 ? "" : carried.substring(end));
+            String kind = spelling == null ? null : DromTitle.capitalize(spelling);
+            if (kind != null && carried != null) {
+                // Только подпись следует за видом. Совместимые автомобили из
+                // прежнего прайса уже записаны словами продавца, включая переносы.
+                int end = carried.indexOf('\n');
+                if (end > 0 && carried.charAt(end - 1) == '\r') {
+                    end--;
                 }
+                carried = kind + " подходит:" + (end < 0 ? "" : carried.substring(end));
             }
             if (json == null || kind == null) {
                 return carried;

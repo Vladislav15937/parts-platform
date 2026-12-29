@@ -326,6 +326,32 @@ class DromPriceGeneratorTest extends PostgresTestBase {
         assertThat(delta(id)).contains("<partname></partname>").doesNotContain("с пробегом");
     }
 
+    @Test
+    @DisplayName("Своё наименование одинаково в трёх полях прайса до и после сопоставления с эталоном")
+    void publishesLocalSpelling() {
+        Long id = part("Карточка ручной приёмки", new BigDecimal("300"), true);
+        intake(id, warehouse, 1);
+        String cars = "Toyota Camry 6 поколение 2006–2011";
+        inTenant(() -> {
+            Long nameId = jdbc.queryForObject("INSERT INTO part_name (name) VALUES (?) RETURNING id",
+                    Long.class, "ремень поликлиновый");
+            jdbc.update("UPDATE part SET part_name_id = ?, manual_year = 2011 WHERE id = ?", nameId, id);
+            return jdbc.update("INSERT INTO part_drom_card (part_id, bazon_fits) VALUES (?, ?)",
+                    id, "Ремень подходит:\n" + cars);
+        });
+        assertSourceKind(id, "ремень поликлиновый", "Ремень поликлиновый", "Ремень поликлиновый", cars);
+        inTenant(() -> jdbc.update("UPDATE part SET part_kind_id = (SELECT min(id) FROM catalog.part_kind) "
+                + "WHERE id = ?", id));
+        assertSourceKind(id, "ремень поликлиновый", "Ремень поликлиновый", "Ремень поликлиновый", cars);
+
+        // Импорт таблицы всегда пишет приход. Номер объявления и карточка Дрома необязательны.
+        inTenant(() -> jdbc.update("INSERT INTO stock_movement "
+                + "(part_id, movement_type, qty_delta, to_warehouse_id, reason) "
+                + "VALUES (?, 'INTAKE', 1, ?, 'Импорт из таблицы')", id, warehouse));
+        inTenant(() -> jdbc.update("DELETE FROM part_drom_card WHERE part_id = ?", id));
+        assertThat(delta(id)).doesNotContain("поликлиновый");
+    }
+
     private void assertSourceKind(long id, String partname, String title, String heading, String cars) {
         for (String file : java.util.List.of(price(), delta(id))) {
             assertThat(offerIn(file, title + " 2011")).contains("<partname>" + partname + "</partname>",

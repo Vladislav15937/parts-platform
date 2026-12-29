@@ -98,7 +98,7 @@ final class DromTitle {
      * Тот же «Вид», что открывает название и заголовок «&lt;Вид&gt; подходит:» (задача 0342).
      */
     static String kind(String partName, String partKind) {
-        String kind = collapse(firstNonBlank(partName, partKind));
+        String kind = collapse(spelling(partName, partKind));
         return kind == null ? null : capitalize(kind);
     }
 
@@ -193,8 +193,12 @@ final class DromTitle {
         }
     }
 
-    private static String firstNonBlank(String a, String b) {
-        return a != null && !a.isBlank() ? a : b;
+    /** Дословный вид позиции для partname и подписи; справочный вид — запасной. */
+    static String spelling(String partName, String partKind) {
+        if (partName != null && !partName.isBlank()) {
+            return partName;
+        }
+        return partKind == null || partKind.isBlank() ? null : partKind;
     }
 
     /** Пробелы схлопнуты, края срезаны; пусто — {@code null}. */
