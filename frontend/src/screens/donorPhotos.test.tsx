@@ -46,7 +46,7 @@ describe('снимки машины-донора', () => {
   });
 
   it('показывает снимки машины и называет главный словом', async () => {
-    render(<DonorPhotos donorId={3} title="Toyota Camry 2007" />);
+    render(<DonorPhotos canManage donorId={3} title="Toyota Camry 2007" />);
 
     await waitFor(() => expect(screen.getByText('главный')).toBeTruthy());
     expect(screen.getAllByAltText('Снимок машины')).toHaveLength(2);
@@ -57,7 +57,7 @@ describe('снимки машины-донора', () => {
 
   it('говорит, что снимков нет, а не показывает пустоту', async () => {
     photos = [];
-    render(<DonorPhotos donorId={3} title="Toyota Camry 2007" />);
+    render(<DonorPhotos canManage donorId={3} title="Toyota Camry 2007" />);
 
     await waitFor(() => expect(
       screen.getByText('Снимков машины нет. Добавьте — они пойдут в объявления.')).toBeTruthy());
@@ -67,7 +67,7 @@ describe('снимки машины-донора', () => {
     // Пустая полоса на отказе читается как машина без фотографий, и владелец
     // грузит их заново вместо того, чтобы обновить страницу.
     failing = true;
-    render(<DonorPhotos donorId={3} title="Toyota Camry 2007" />);
+    render(<DonorPhotos canManage donorId={3} title="Toyota Camry 2007" />);
 
     await waitFor(() => expect(screen.getByText('Машина не найдена')).toBeTruthy());
     expect(screen.queryByText('Снимков машины нет. Добавьте — они пойдут в объявления.'))
@@ -75,7 +75,7 @@ describe('снимки машины-донора', () => {
   });
 
   it('«Сделать главным» доходит до сервера и перечитывает полосу', async () => {
-    render(<DonorPhotos donorId={3} title="Toyota Camry 2007" />);
+    render(<DonorPhotos canManage donorId={3} title="Toyota Camry 2007" />);
     await waitFor(() => expect(screen.getByText('главный')).toBeTruthy());
 
     fireEvent.click(screen.getByRole('button', { name: 'Сделать главным' }));
@@ -91,7 +91,7 @@ describe('снимки машины-донора', () => {
   });
 
   it('удаление доходит до сервера', async () => {
-    render(<DonorPhotos donorId={3} title="Toyota Camry 2007" />);
+    render(<DonorPhotos canManage donorId={3} title="Toyota Camry 2007" />);
     await waitFor(() => expect(screen.getByText('главный')).toBeTruthy());
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Удалить' })[0] as HTMLElement);
@@ -104,7 +104,7 @@ describe('снимки машины-донора', () => {
   it('говорит, кому эти снимки видны: пока наименование не отмечено — никому', async () => {
     // Загруженный снимок выглядит как снимок, который видит покупатель,
     // а до отметки наименования у выгрузки его не видит никто.
-    render(<DonorPhotos donorId={3} title="Toyota Camry 2007" />);
+    render(<DonorPhotos canManage donorId={3} title="Toyota Camry 2007" />);
 
     await waitFor(() => expect(screen.getByText(/Снимки машины-донора/)).toBeTruthy());
   });

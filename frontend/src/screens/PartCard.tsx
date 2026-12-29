@@ -486,7 +486,7 @@ export function PartCard({ row, warehouses, rights, extraFields, applicability =
             </div>
 
             {tab === 'donor' ? (
-              <PartDonorView donor={donor} onParts={onDonorParts} />
+              <PartDonorView archived={archived} donor={donor} onParts={onDonorParts} />
             ) : tab === 'fits' ? (
               <div className="card-view__fits">
                 {fitState !== null && typeof fitState.engineMatters === 'boolean' && (

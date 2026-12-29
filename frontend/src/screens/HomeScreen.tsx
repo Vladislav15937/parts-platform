@@ -270,6 +270,7 @@ function HomeWorkspace() {
               online={connected}
               canExpect={rights.has('supply.expected')}
               canRecordCost={rights.has('donor.costs')}
+              canManagePhotos={rights.has('photos.manage')}
               onDonorParts={(donorCode) => {
                 setOpenDonorId(null);
                 setCatalogVisit((visit) => visit + 1);

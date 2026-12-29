@@ -320,16 +320,19 @@ function CatalogContent({ archived = false, active = true, rights, donorFilter =
   const tooManyToLabel = whole && (page?.total ?? 0) > WHOLE_PRINT_LIMIT;
 
   function donorCell({ donorId, donorCode, linkedDonorNumber }: CatalogRow) {
-    if (donorId == null || !linkedDonorNumber || !onOpenDonor || selecting || !rights.has('intake.receive')) {
+    if (donorId == null || !linkedDonorNumber || !onOpenDonor) {
       return donorCode ?? '';
     }
     // Прежняя ручная подпись могла пережить привязку. Оставляем её текстом,
     // а для перехода показываем номер, который действительно стоит у машины.
     return <>{donorCode !== linkedDonorNumber && donorCode ? donorCode + ' · ' : ''}
-      <button type="button" className="mark__link" onClick={(event) => {
-        event.stopPropagation();
-        onOpenDonor(donorId);
-      }}>{linkedDonorNumber}</button></>;
+      {rights.has('intake.receive')
+        ? <button type="button" className="mark__link" onClick={(event) => {
+            event.stopPropagation();
+            onOpenDonor(donorId);
+          }}>{linkedDonorNumber}</button>
+        : <LockedAction permission="intake.receive" label={linkedDonorNumber} className="mark__link" />}
+    </>;
   }
 
   /** Окно печати: строки отмеченного сразу, весь отбор — догрузкой. */

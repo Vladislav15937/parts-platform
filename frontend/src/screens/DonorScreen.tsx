@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
+import { LockedAction } from '../ui/LockedAction';
 import { ApiError, request } from '../api/client';
 import {
   generationForYear,
@@ -76,6 +77,7 @@ interface Props {
    * отобьёт — поле такому сотруднику не показывается вовсе.
    */
   canRecordCost?: boolean;
+  canManagePhotos?: boolean;
 }
 
 interface CreationPhoto {
@@ -86,7 +88,7 @@ interface CreationPhoto {
 }
 
 export function DonorScreen({
-  reference, online, onChanged, canExpect = false, onDonorParts, canRecordCost = false, openDonorId = null,
+  reference, online, onChanged, canExpect = false, onDonorParts, canRecordCost = false, canManagePhotos = false, openDonorId = null,
 }: Props) {
   // Затраты вносятся по уже заведённой машине: до её появления вкладывать
   // не во что, а после — покупка, эвакуатор и разбор идут отдельными
@@ -198,7 +200,7 @@ export function DonorScreen({
   }
 
   const renderCard = (id: number) => (
-    <DonorCard donorId={id} vocabulary={vocabulary} online={online}
+    <DonorCard canManagePhotos={canManagePhotos} donorId={id} vocabulary={vocabulary} online={online}
                catalog={catalog} supplies={reference.supplies} onParts={onDonorParts}
                onSaved={() => {
                  if (!mounted.current) return;
@@ -236,7 +238,7 @@ export function DonorScreen({
 
       <div>
         <p className="note">{photoDonor === null ? 'Фотографии новой машины' : `Фотографии машины №${photoDonor.number}`}</p>
-        <label className="card-view__add-photo">
+        {canManagePhotos ? <label className="card-view__add-photo">
           Добавить фотографии
           <input type="file" accept="image/*" multiple disabled={sending || photoDonor !== null}
                  onChange={(e) => {
@@ -246,7 +248,7 @@ export function DonorScreen({
                    }))]);
                    e.target.value = '';
                  }} />
-        </label>
+        </label> : <LockedAction permission="photos.manage" label="Добавить фотографии" />}
         {creationPhotos.length === 0 && <p className="note">Фотографий нет</p>}
         <ul>
           {creationPhotos.map((photo) => (
@@ -697,7 +699,7 @@ export function DonorScreen({
                 {photosOf === donor.id && cardOf !== donor.id && (
                   <tr>
                     <td colSpan={4}>
-                      <DonorPhotos donorId={donor.id} title={donorTitle(donor)} />
+                      <DonorPhotos canManage={canManagePhotos} donorId={donor.id} title={donorTitle(donor)} />
                     </td>
                   </tr>
                 )}

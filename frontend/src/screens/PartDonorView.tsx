@@ -13,7 +13,8 @@ import { plural } from '../ui/plural';
  * позиции: двадцать строк, из которых заполнены шесть, это шесть строк,
  * потерянных среди прочерков.
  */
-export function PartDonorView({ donor, onParts }: {
+export function PartDonorView({ donor, onParts, archived }: {
+  archived: boolean;
   donor: PartDonor | null;
   /** Показать остальные детали с этой машины; без обработчика — не предлагаем. */
   onParts: ((donorCode: string) => void) | undefined;
@@ -31,7 +32,7 @@ export function PartDonorView({ donor, onParts }: {
       <div className="donor-view__parts">
         <b>{donor.partsCount}</b>
         <span> {plural(donor.partsCount, 'деталь', 'детали', 'деталей')} с этой машины </span>
-        {onParts !== undefined && donor.partsCount > 1 && (
+        {onParts !== undefined && donor.partsCount > (archived ? 0 : 1) && (
           <button type="button" className="mark__link" onClick={() => onParts(donor.code)}>
             Посмотреть
           </button>

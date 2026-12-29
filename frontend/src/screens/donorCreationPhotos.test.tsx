@@ -66,7 +66,7 @@ async function choose(): Promise<void> {
 }
 
 it('три снимка одной формой: отказ виден, повтор использует прежний ключ и не заводит машину снова', async () => {
-  render(<DonorScreen online reference={reference} onChanged={() => {}} />);
+  render(<DonorScreen canManagePhotos online reference={reference} onChanged={() => {}} />);
   await choose();
   const files = ['один.jpg', 'два.jpg', 'три.jpg'].map((name) => new File(['image'], name, { type: 'image/jpeg' }));
   fireEvent.change(screen.getByLabelText('Добавить фотографии'), { target: { files } });
@@ -84,7 +84,7 @@ it('три снимка одной формой: отказ виден, повт
 });
 
 it('отмена формы убирает снимки и ничего не отправляет', async () => {
-  render(<DonorScreen online reference={reference} onChanged={() => {}} />);
+  render(<DonorScreen canManagePhotos online reference={reference} onChanged={() => {}} />);
   await choose();
   fireEvent.change(screen.getByLabelText('Добавить фотографии'), {
     target: { files: [new File(['image'], 'отмена.jpg', { type: 'image/jpeg' })] },
@@ -95,7 +95,7 @@ it('отмена формы убирает снимки и ничего не о�
   expect(creates).toBe(0);
 });
 it('повторный отказ сохраняет файл и ключ для следующего повтора без сброса', async () => {
-  render(<DonorScreen online reference={reference} onChanged={() => {}} />);
+  render(<DonorScreen canManagePhotos online reference={reference} onChanged={() => {}} />);
   await choose();
   fireEvent.change(screen.getByLabelText('Добавить фотографии'), { target: { files: [
     new File(['image'], 'один.jpg', { type: 'image/jpeg' }),
@@ -118,7 +118,7 @@ it('повторный отказ сохраняет файл и ключ для
 
 it('уход посреди фото останавливает следующие загрузки ушедшей формы', async () => {
   holdFirstConfirm = true;
-  render(<DonorScreen online reference={reference} onChanged={() => {}} />);
+  render(<DonorScreen canManagePhotos online reference={reference} onChanged={() => {}} />);
   await choose();
   fireEvent.change(screen.getByLabelText('Добавить фотографии'), { target: { files: [
     new File(['image'], 'один.jpg', { type: 'image/jpeg' }),

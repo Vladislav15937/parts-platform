@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { lockedReason, useCatalogTitles } from '../access/rights';
 import { ApiError } from '../api/client';
 import {
   deleteDonorPhoto,
@@ -27,9 +28,11 @@ import { useMounted } from '../ui/useMounted';
 interface Props {
   donorId: number;
   title: string;
+  canManage: boolean;
 }
 
-export function DonorPhotos({ donorId, title }: Props) {
+export function DonorPhotos({ donorId, title, canManage }: Props) {
+  const titles = useCatalogTitles();
   const [photos, setPhotos] = useState<DonorPhoto[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,6 +52,7 @@ export function DonorPhotos({ donorId, title }: Props) {
         их не видит.
       </p>
 
+      {!canManage && <p className="note">{lockedReason('photos.manage', titles)}</p>}
       {message !== null && <p className="note note--error">{message}</p>}
 
       {/* Три состояния различимы: грузим, пусто и отказ. Пустой блок без слов
@@ -56,7 +60,7 @@ export function DonorPhotos({ donorId, title }: Props) {
       {photos === null && message === null && <p className="note">Загружаем…</p>}
 
       {photos !== null && photos.length === 0 && (
-        <p className="note">Снимков машины нет. Добавьте — они пойдут в объявления.</p>
+        <p className="note">Снимков машины нет.{canManage && ' Добавьте — они пойдут в объявления.'}</p>
       )}
 
       {photos !== null && photos.length > 0 && (
@@ -74,7 +78,7 @@ export function DonorPhotos({ donorId, title }: Props) {
                     <button
                       type="button"
                       className="button--ghost"
-                      disabled={busy}
+                      disabled={busy || !canManage}
                       onClick={() => void setMain(photo.photoId)}
                     >
                       Сделать главным
@@ -83,7 +87,7 @@ export function DonorPhotos({ donorId, title }: Props) {
                 <button
                   type="button"
                   className="button--ghost"
-                  disabled={busy}
+                  disabled={busy || !canManage}
                   onClick={() => void remove(photo.photoId)}
                 >
                   Удалить
@@ -100,7 +104,7 @@ export function DonorPhotos({ donorId, title }: Props) {
           type="file"
           accept="image/*"
           multiple
-          disabled={busy}
+          disabled={busy || !canManage}
           onChange={(e) => void add(e.target.files)}
         />
       </label>

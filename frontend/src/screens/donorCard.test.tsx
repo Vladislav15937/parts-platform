@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { DonorScreen } from './DonorScreen';
+import { PartDonorView } from './PartDonorView';
 import { donorView } from './CatalogScreen';
 import { defaultQuery } from '../inventory/catalog';
 
@@ -157,9 +158,20 @@ describe('карточка машины', () => {
   });
 
   it('показывает в открытой со склада карточке все три снимка этой машины', async () => {
-    render(<DonorScreen online reference={reference()} onChanged={() => {}} openDonorId={7} />);
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} openDonorId={7} canManagePhotos={false} />);
     expect(await screen.findAllByAltText('Снимок машины')).toHaveLength(3);
+    const photos = within(screen.getByText(/Фотографии машины: №350/).parentElement!);
+    expect((photos.getByLabelText('Добавить фото машины') as HTMLInputElement).disabled).toBe(true);
+    for (const action of photos.getAllByRole('button')) expect((action as HTMLButtonElement).disabled).toBe(true);
+    expect(photos.getByText(/Нет права/)).toBeTruthy();
     expect(screen.getByText('АКПП, U340E')).toBeTruthy();
+  });
+
+  it('с архивной позиции можно посмотреть одну оставшуюся активную деталь машины', () => {
+    const open = vi.fn();
+    render(<PartDonorView archived donor={{ ...details({ year: 2003 }).card, partsCount: 1 }} onParts={open} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Посмотреть' }));
+    expect(open).toHaveBeenCalledWith('350');
   });
 
   it('«карандаш» исправляет год, а нетронутое уезжает тем, что лежало', async () => {

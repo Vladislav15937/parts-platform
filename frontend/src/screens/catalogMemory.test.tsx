@@ -83,13 +83,28 @@ describe('память витрины и сброс', () => {
     expect(within(manual).getByText('350').tagName).toBe('TD');
   });
 
-  it('сотрудник без права на экран машины видит обычную подпись', async () => {
+  it('переход по машине из выбранной строки сохраняет отметку позиции', async () => {
+    donorRows = true;
+    stored = { visible: ['title', 'donor'] };
+    const open = vi.fn();
+    render(<CatalogScreen rights={rightsAs('OWNER')} onOpenDonor={open} />);
+    const row = (await screen.findByText('Фара')).closest('tr')!;
+    fireEvent.click(screen.getByRole('button', { name: 'Правка списком' }));
+    fireEvent.click(row);
+    fireEvent.click(within(row).getByRole('button', { name: '350' }));
+    expect(open).toHaveBeenCalledWith(7);
+    expect((within(row).getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('сотрудник без права на экран машины видит прежнюю подпись и причину закрытого перехода', async () => {
     donorRows = true;
     stored = { visible: ['title', 'donor'] };
     render(<CatalogScreen rights={rightsWith()} onOpenDonor={vi.fn()} />);
-    const label = await screen.findByText('старый номер');
-    expect(label.tagName).toBe('TD');
-    expect(screen.queryByRole('button', { name: '350' })).toBeNull();
+    const label = await screen.findByText(/старый номер/);
+    const cell = within(label.closest('td')!);
+    const locked = cell.getByRole('button', { name: '350' }) as HTMLButtonElement;
+    expect(locked.disabled).toBe(true);
+    expect(cell.getByText(/Нет права/)).toBeTruthy();
   });
 
   it('открывается номером по убыванию — новые сверху, как у Bazon', async () => {
