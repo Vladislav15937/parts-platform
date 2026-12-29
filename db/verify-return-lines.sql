@@ -34,6 +34,24 @@ BEGIN
     IF NOT EXISTS (SELECT FROM v_net_sold_item WHERE deal_item_id=line AND quantity=2 AND revenue=194.99) THEN
         RAISE EXCEPTION 'Частичный возврат старого писателя потерял оставшиеся две единицы или фактические деньги';
     END IF;
+    -- Прежний код закрывал сделку датой возврата; выдача осталась в ноябре.
+    UPDATE deal SET issued_at='2026-11-15', closed_at='2026-12-03' WHERE id=sale;
+    IF NOT EXISTS (SELECT FROM v_manager_sales WHERE period='2026-11-01' AND revenue=194.99) OR
+       NOT EXISTS (SELECT FROM v_sales_by_source WHERE period='2026-11-01' AND revenue=194.99) OR
+       EXISTS (SELECT FROM v_manager_sales WHERE period='2026-12-01') OR
+       EXISTS (SELECT FROM v_sales_by_source WHERE period='2026-12-01') THEN
+        RAISE EXCEPTION 'Декабрьский возврат перенёс ноябрьскую продажу';
+    END IF;
+    UPDATE deal SET closed_at=NULL WHERE id=sale;
+    IF NOT EXISTS (SELECT FROM v_manager_sales WHERE period='2026-11-01' AND revenue=194.99) OR
+       NOT EXISTS (SELECT FROM v_sales_by_source WHERE period='2026-11-01' AND revenue=194.99) THEN
+        RAISE EXCEPTION 'Выдача без даты закрытия пропала из отчёта';
+    END IF;
+    UPDATE deal SET issued_at=NULL, closed_at='2026-12-03' WHERE id=sale;
+    IF NOT EXISTS (SELECT FROM v_manager_sales WHERE period='2026-12-01' AND revenue=194.99) OR
+       NOT EXISTS (SELECT FROM v_sales_by_source WHERE period='2026-12-01' AND revenue=194.99) THEN
+        RAISE EXCEPTION 'Продажа без даты выдачи потеряла прежний период закрытия';
+    END IF;
     INSERT INTO deal_item (deal_id, part_id, price, status, warehouse_id) VALUES (sale, part_key, 80, 'ISSUED', wh);
     IF NOT EXISTS (SELECT FROM deal_return_item_resolution WHERE return_item_id=legacy_line
                     AND deal_item_id IS NULL AND issue='AMBIGUOUS') OR
