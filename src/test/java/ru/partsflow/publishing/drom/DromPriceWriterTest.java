@@ -316,7 +316,7 @@ class DromPriceWriterTest {
             String xml = write(abbreviated);
             // Год не задан ни текстом, ни числом — слова нет.
             assertThat(value(xml, "title")).isEqualTo("Фара Toyota Camry 8117033670, передняя левая");
-            assertThat(value(xml, "partname")).isEqualTo("Фара");
+            assertThat(value(xml, "partname")).isEqualTo("фара");
             assertThat(value(xml, "id")).isEqualTo("P-8");
         }
 

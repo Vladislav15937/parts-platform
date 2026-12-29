@@ -134,7 +134,7 @@ public class DromPriceWriter {
         // выгрузка резерв выгружает, — и тогда с приставкой в описании.
         element(w, "state", IN_STOCK);
         // Вид детали отдельным полем: по нему площадка кладёт товар в раздел.
-        element(w, "partname", offer.partKind());
+        element(w, "partname", DromTitle.spelling(offer.partName(), offer.partKind()));
         element(w, "leftRight", lateral(offer.lateralSide()));
         element(w, "frontRear", longitudinal(offer.longitudinalSide()));
 

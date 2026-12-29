@@ -295,6 +295,75 @@ class DromPriceGeneratorTest extends PostgresTestBase {
         assertThat(price()).contains("<title>Воздухозаборник боковой Toyota 2005 123456A100, передний левый</title>");
     }
 
+    @Test
+    @DisplayName("Написание из строки Bazon или поля Дрома доходит до полного файла и дельты")
+    void publishesSourceSpelling() {
+        Long id = part("Полный складской заголовок", new BigDecimal("2500"), true);
+        intake(id, warehouse, 1);
+        String cars = "Toyota Camry 6 поколение 2006–2011 (ACV40)";
+        inTenant(() -> {
+            Long nameId = jdbc.queryForObject("INSERT INTO part_name (name) VALUES (?) RETURNING id",
+                    Long.class, "Клапан  EGR");
+            jdbc.update("UPDATE part SET part_name_id = ?, bazon_part_name = ?, manual_year = 2011 WHERE id = ?",
+                    nameId, "клапан  EGR", id);
+            return jdbc.update("INSERT INTO part_drom_card (part_id, bazon_fits) VALUES (?, ?)",
+                    id, "Устаревший вид подходит:\n" + cars);
+        });
+        assertSourceKind(id, "клапан  EGR", "Клапан EGR", "Клапан  EGR", cars);
+        inTenant(() -> jdbc.update("UPDATE part_name SET name = 'клапан впуска' "
+                + "WHERE id = (SELECT part_name_id FROM part WHERE id = ?)", id));
+        assertSourceKind(id, "клапан впуска", "Клапан впуска", "Клапан впуска", cars);
+        inTenant(() -> jdbc.update("UPDATE part_drom_card SET drom_kind = ? WHERE part_id = ?",
+                "клапан рециркуляции", id));
+        assertSourceKind(id, "клапан рециркуляции", "Клапан рециркуляции", "Клапан рециркуляции", cars);
+        inTenant(() -> {
+            var movement = StockMovement.intake(id, BigDecimal.ONE, warehouse, null);
+            movement.setReason("Импорт из таблицы");
+            ledger.record(movement);
+            jdbc.update("UPDATE part SET bazon_part_name = NULL, drom_ad_number = '278' WHERE id = ?", id);
+            return jdbc.update("UPDATE part_name SET name = 'Полный заголовок объявления с пробегом' "
+                    + "WHERE id = (SELECT part_name_id FROM part WHERE id = ?)", id);
+        });
+        assertSourceKind(id, "клапан рециркуляции", "Клапан рециркуляции", "Клапан рециркуляции", cars);
+        inTenant(() -> jdbc.update("UPDATE part_drom_card SET drom_kind = NULL WHERE part_id = ?", id));
+        assertThat(delta(id)).contains("<partname></partname>").doesNotContain("с пробегом");
+        inTenant(() -> {
+            jdbc.update("UPDATE part SET drom_ad_number = NULL WHERE id = ?", id);
+            return jdbc.update("DELETE FROM part_drom_card WHERE part_id = ?", id);
+        });
+        assertThat(delta(id)).contains("<partname></partname>").doesNotContain("с пробегом");
+    }
+
+    @Test
+    @DisplayName("Своё наименование одинаково в трёх полях прайса до и после сопоставления с эталоном")
+    void publishesLocalSpelling() {
+        Long id = part("Карточка ручной приёмки", new BigDecimal("300"), true);
+        intake(id, warehouse, 1);
+        String cars = "Toyota Camry 6 поколение 2006–2011";
+        inTenant(() -> {
+            Long nameId = jdbc.queryForObject("INSERT INTO part_name (name) VALUES (?) RETURNING id",
+                    Long.class, "ремень поликлиновый");
+            jdbc.update("UPDATE part SET part_name_id = ?, manual_year = 2011 WHERE id = ?", nameId, id);
+            return jdbc.update("INSERT INTO part_drom_card (part_id, bazon_fits) VALUES (?, ?)",
+                    id, "Ремень подходит:\n" + cars);
+        });
+        assertSourceKind(id, "ремень поликлиновый", "Ремень поликлиновый", "Ремень поликлиновый", cars);
+        inTenant(() -> jdbc.update("UPDATE part SET part_kind_id = (SELECT min(id) FROM catalog.part_kind) "
+                + "WHERE id = ?", id));
+        assertSourceKind(id, "ремень поликлиновый", "Ремень поликлиновый", "Ремень поликлиновый", cars);
+
+        // Номер объявления можно внести в ручную позицию после приёмки.
+        inTenant(() -> jdbc.update("UPDATE part SET drom_ad_number = '27801' WHERE id = ?", id));
+        assertSourceKind(id, "ремень поликлиновый", "Ремень поликлиновый", "Ремень поликлиновый", cars);
+    }
+
+    private void assertSourceKind(long id, String partname, String title, String heading, String cars) {
+        for (String file : java.util.List.of(price(), delta(id))) {
+            assertThat(offerIn(file, title + " 2011")).contains("<partname>" + partname + "</partname>",
+                    heading + " подходит:\n" + cars);
+        }
+    }
+
     /**
      * Машина из общего справочника (задача 0377) доезжает до {@code <title>} файла.
      *
