@@ -901,6 +901,35 @@ class DromPriceGeneratorTest extends PostgresTestBase {
                 .doesNotContain("Видео:");
     }
 
+    @Test
+    @DisplayName("Условия продажи в XML берутся из выбранного блока позиции (0276)")
+    void selectedSaleTermsCloseTheDescription() {
+        String name = "Прайс: условия продажи";
+        Long partId = part(name, new BigDecimal("4000"), true);
+        intake(partId, warehouse, 1);
+        String terms = "Доставка  по договорённости.\n\nОплата при получении.";
+        inTenant(() -> {
+            Long blockId = jdbc.queryForObject("""
+                    INSERT INTO text_block (name, body) VALUES ('Условия магазина', ?) RETURNING id
+                    """, Long.class, terms);
+            return jdbc.update("""
+                    UPDATE part SET description = 'Крепления целы.', text_block_id = ?,
+                                    text_block = 'Прежние условия'
+                     WHERE id = ?""", blockId, partId);
+        });
+
+        String offer = offerOf(name);
+        assertThat(descriptionIn(offer)).isEqualTo("\nКрепления целы.\n\n" + terms);
+        assertThat(offer).contains("<deliveryCost></deliveryCost>");
+        inTenant(() -> jdbc.update("""
+                INSERT INTO part_drom_card (part_id, warranty, pickup, delivery_payment)
+                VALUES (?, 'Гарантия из Excel', 'Самовывоз из Excel', 'Доставка из Excel')
+                """, partId));
+
+        assertThat(offerOf(name)).isEqualTo(offer);
+        assertThat(delta(partId)).contains(offer + "</part>");
+    }
+
     /**
      * Пустые поля не дают ни строки, ни подписи.
      *
