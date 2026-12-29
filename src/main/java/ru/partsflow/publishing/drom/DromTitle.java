@@ -74,7 +74,8 @@ final class DromTitle {
 
     /** Название позиции в файле; {@code null}, если собрать нечего (нет вида). */
     static String of(DromOffer offer) {
-        String kind = kind(offer.partName(), offer.partKind());
+        // Если в таблице был только полный заголовок, его слова сохраняются в title.
+        String kind = kind(spelling(offer.partName(), offer.importedTitle()), offer.partKind());
         if (kind == null) {
             return null;
         }

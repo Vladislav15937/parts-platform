@@ -181,6 +181,7 @@ public class DromPriceGenerator {
                                 SELECT 1 FROM stock_movement m WHERE m.part_id = p.id
                                  AND m.movement_type = 'INTAKE' AND m.reason = 'Импорт из таблицы'
                             ) THEN pn.name END) AS part_name_text,
+                   pn.name AS original_name,
                    p.year_text,
                    ${titleBrand} AS title_brand,
                    ${titleModel} AS title_model,
@@ -1164,7 +1165,8 @@ public class DromPriceGenerator {
                     rs.getString("year_text"),
                     rs.getString("title_brand"),
                     rs.getString("title_model"),
-                    bazonFits);
+                    bazonFits,
+                    rs.getString("part_name_text") == null ? rs.getString("original_name") : null);
         }
 
         /** Приставка первой строкой описания: товар в пути или в резерве. */

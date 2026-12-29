@@ -326,12 +326,16 @@ class DromPriceGeneratorTest extends PostgresTestBase {
         });
         assertSourceKind(id, "клапан рециркуляции", "Клапан рециркуляции", "Клапан рециркуляции", cars);
         inTenant(() -> jdbc.update("UPDATE part_drom_card SET drom_kind = NULL WHERE part_id = ?", id));
-        assertThat(delta(id)).contains("<partname></partname>").doesNotContain("с пробегом");
+        assertThat(delta(id)).contains("<partname></partname>",
+                "<title>Полный заголовок объявления с пробегом 2011</title>")
+                .doesNotContain("с пробегом подходит:");
         inTenant(() -> {
             jdbc.update("UPDATE part SET drom_ad_number = NULL WHERE id = ?", id);
             return jdbc.update("DELETE FROM part_drom_card WHERE part_id = ?", id);
         });
-        assertThat(delta(id)).contains("<partname></partname>").doesNotContain("с пробегом");
+        assertThat(delta(id)).contains("<partname></partname>",
+                "<title>Полный заголовок объявления с пробегом 2011</title>")
+                .doesNotContain("с пробегом подходит:");
     }
 
     @Test
