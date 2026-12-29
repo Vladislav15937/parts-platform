@@ -107,5 +107,11 @@ BEGIN
     IF NOT EXISTS (SELECT FROM deal_return_item_resolution WHERE return_id=doc AND return_item_id IS NULL AND issue='INVALID') THEN
         RAISE EXCEPTION 'Шапка прежней модели без строк исчезла из сверки';
     END IF;
+    INSERT INTO deal(status, closed_at) VALUES ('ISSUED', now()) RETURNING id INTO sale;
+    INSERT INTO deal_item(deal_id, part_id, quantity, price, status, warehouse_id)
+        VALUES (sale, part_key, 0.335, 1, 'ISSUED', wh), (sale, part_key, 0.335, 1, 'ISSUED', wh);
+    IF (SELECT round(sum(revenue), 2) FROM v_net_sold_item WHERE deal_id=sale) IS DISTINCT FROM 0.67 THEN
+        RAISE EXCEPTION 'До первого возврата две дробные строки должны стоить 0,67 рубля в сумме';
+    END IF;
 END $$;
 ROLLBACK;

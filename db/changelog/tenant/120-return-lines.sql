@@ -86,7 +86,7 @@ WITH relevant_returns AS (
 ), balances AS (
     SELECT di.id AS deal_item_id, di.deal_id, di.part_id,
            di.quantity - coalesce(r.quantity,0) AS quantity,
-           round(di.price * di.quantity - di.discount,2) - coalesce(r.amount,0) AS revenue
+           di.price * di.quantity - di.discount AS sale_amount, coalesce(r.amount,0) AS refunded
     FROM ${tenant.schema}.deal_item di
     JOIN ${tenant.schema}.deal d ON d.id=di.deal_id
     LEFT JOIN done r ON r.deal_item_id=di.id
@@ -98,7 +98,12 @@ WITH relevant_returns AS (
             AND problem.issue IS NOT NULL
       )
 )
-SELECT deal_item_id, deal_id, part_id, quantity, revenue FROM balances WHERE quantity>0 OR revenue<>0;
+-- Проданные доли сохраняют исходную точность до итогового суммирования.
+-- При полном возврате сравниваем деньги в копейках, как при выплате клиенту.
+SELECT deal_item_id, deal_id, part_id, quantity,
+       CASE WHEN quantity = 0 THEN round(sale_amount,2) ELSE sale_amount END - refunded AS revenue
+FROM balances
+WHERE quantity > 0 OR round(sale_amount,2) <> refunded;
 
 DROP VIEW ${tenant.schema}.v_donor_profitability;
 CREATE VIEW ${tenant.schema}.v_donor_profitability AS
