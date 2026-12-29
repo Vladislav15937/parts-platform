@@ -35,7 +35,8 @@ CREATE VIEW ${tenant.schema}.deal_return_item_resolution AS
 WITH resolved AS (
     SELECT i.id AS return_item_id, r.id AS return_id, r.deal_id, i.part_id,
            coalesce(i.deal_item_id, c.only_id) AS sale_line, c.matches,
-           i.quantity, i.amount, i.restocked, r.status
+           i.quantity, i.amount, i.restocked, r.status, r.amount AS document_amount,
+           sum(i.amount) OVER (PARTITION BY i.return_id) AS items_amount
     FROM ${tenant.schema}.deal_return_item i
     JOIN ${tenant.schema}.deal_return r ON r.id = i.return_id
     LEFT JOIN LATERAL (
@@ -50,7 +51,8 @@ WITH resolved AS (
     SELECT r.*, CASE
         WHEN r.sale_line IS NULL AND r.matches > 1 THEN 'AMBIGUOUS'
         WHEN r.sale_line IS NULL THEN 'MISSING'
-        WHEN (r.status = 'DONE' AND di.status NOT IN ('ISSUED','RETURNED'))
+        WHEN (r.status = 'DONE' AND (di.status NOT IN ('ISSUED','RETURNED')
+            OR r.document_amount <> r.items_amount))
             OR r.quantity = 'NaN' OR di.quantity = 'NaN' OR r.amount = 'NaN' OR r.amount < 0
             OR r.quantity > di.quantity OR (r.status = 'DONE'
                 AND sum(r.quantity) FILTER (WHERE r.status = 'DONE') OVER (PARTITION BY r.sale_line) > di.quantity)
