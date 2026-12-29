@@ -128,6 +128,14 @@ describe('источник платежа в возврате денег из к
     expect(localStorage.getItem('partsflow.lastPaymentSource.t_1.7')).toBe('1');
   });
 
+  it('неопределённый старый возврат требует сверки в карточке продавца', async () => {
+    sent = stubApi({ status: 'ISSUED', returnable: null });
+    render(<SellerScreen canSell rights={rightsAs('SELLER')} company="t_1" memberId={7} />);
+    await openDeal();
+    expect(document.body.textContent).toContain('Остаток к возврату неизвестен');
+    expect(document.querySelector('.stock-row input[type=checkbox]')).toBeNull();
+  });
+
   it('показывает остаток после прошлого возврата и передаёт выбранное количество', async () => {
     sent = stubApi({ status: 'ISSUED', returnable: 2 });
     render(<SellerScreen canSell rights={rightsAs('SELLER')} company="t_1" memberId={7} />);
@@ -353,7 +361,7 @@ interface Sent {
   withdraw: unknown;
 }
 
-function stubApi({ status, balance = 0, returnable }: { status: string; balance?: number; returnable?: number }): Sent {
+function stubApi({ status, balance = 0, returnable }: { status: string; balance?: number; returnable?: number | null }): Sent {
   const sent: Sent = { payment: null, returnDoc: null, topUp: null, withdraw: null };
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -411,7 +419,7 @@ function stubApi({ status, balance = 0, returnable }: { status: string; balance?
   return sent;
 }
 
-function deal(status: string, returnable?: number) {
+function deal(status: string, returnable?: number | null) {
   const issued = status === 'ISSUED';
   return {
     id: 19, number: 19, customerId: 1, managerId: null, status,

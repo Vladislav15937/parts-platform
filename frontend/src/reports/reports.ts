@@ -587,7 +587,7 @@ export function soldItemsExportUrl(filter: SoldItemsFilter): string {
 export function soldFooter(totals: SoldItemsTotals): string {
   const known = totals.items > totals.withoutCost;
   return `${goods(totals.items)} (${pieces(totals.quantity)}): `
-    + `продано на ${count(Math.round(totals.revenue))} · `
+    + `продано на ${count(totals.revenue)} · `
     + `себестоимость ${known ? count(Math.round(totals.cost)) : '—'} · `
     + `выгода ${known ? count(Math.round(totals.profit)) : '—'}`;
 }
@@ -608,7 +608,7 @@ export function dayOf(moment: string): string {
 export function originFooter(tab: OriginTab, totals: OriginTotals): string {
   const what = tab === 'sold' ? 'продано' : 'розничная стоимость';
   return `${goods(totals.items)} (${pieces(totals.quantity)}): `
-    + `${what} — ${count(Math.round(totals.amount))}`;
+    + `${what} — ${count(tab === 'sold' ? totals.amount : Math.round(totals.amount))}`;
 }
 
 /**

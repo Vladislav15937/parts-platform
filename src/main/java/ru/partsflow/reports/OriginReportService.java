@@ -71,7 +71,7 @@ public class OriginReportService {
          */
         SOLD("sold", "(sold.qty > 0 OR sold.amount <> 0)",
                 "sold.qty", "COALESCE(sold.amount, 0)",
-                "round(sold.amount / NULLIF(sold.qty, 0), 2)",
+                "round(sold.original_amount / NULLIF(sold.qty, 0), 2)",
                 "round(sold.cost / NULLIF(sold.qty, 0), 2)"),
 
         /** Остаток обнулён списанием. Сумма — по розничной цене: продажи не было. */
@@ -166,6 +166,7 @@ public class OriginReportService {
             JOIN (SELECT di.part_id,
                               sum(net.quantity)                         AS qty,
                               sum(net.revenue) AS amount,
+                              sum((di.price - di.discount / di.quantity) * net.quantity) AS original_amount,
                               sum(di.cost_price_snapshot * net.quantity) AS cost
                          FROM deal_item di
                          JOIN v_net_sold_item net ON net.deal_item_id = di.id

@@ -313,6 +313,8 @@ class SalesServiceReturnTest extends PostgresTestBase {
         var page = inTenant(() -> report.page(filter, null, null));
         assertThat(page.rows()).singleElement().satisfies(row -> {
             assertThat(row.quantity()).isEqualByComparingTo("2");
+            assertThat(row.price()).isEqualByComparingTo("10");
+            assertThat(row.profit()).isEqualByComparingTo("6");
             assertThat(row.revenue()).isEqualByComparingTo("25.75");
         });
         assertThat(page.totals().revenue()).isEqualByComparingTo("25.75");
@@ -325,6 +327,19 @@ class SalesServiceReturnTest extends PostgresTestBase {
             assertThat(new BigDecimal(row.get(header.indexOf("Количество")))).isEqualByComparingTo("2");
             assertThat(new BigDecimal(row.get(header.indexOf("Выручка")))).isEqualByComparingTo("25.75");
         });
+        // Прежний писатель закрывал сделку и строку при первом частичном возврате.
+        inTenant(() -> {
+            jdbc.update("UPDATE deal_return_item SET deal_item_id=NULL, deal_id=NULL WHERE deal_item_id=?", item);
+            jdbc.update("UPDATE deal_item SET status='RETURNED' WHERE id=?", item);
+            return jdbc.update("UPDATE deal SET status='RETURNED' WHERE id=?", deal.getId());
+        });
+        var issued = inTenant(() -> salesService.listDeals(List.of(DealStatus.ISSUED), null, managerId, 20));
+        assertThat(issued.items()).singleElement().satisfies(row -> {
+            assertThat(row.id()).isEqualTo(deal.getId());
+            assertThat(row.status()).isEqualTo(DealStatus.ISSUED);
+        });
+        assertThat(inTenant(() -> salesService.listDeals(List.of(DealStatus.RETURNED), null, managerId, 20))
+                .items()).isEmpty();
         var extra = new SalesService.ReturnRequest(item, new BigDecimal("3"), null, false);
         assertThatThrownBy(() -> inTenant(() -> salesService.registerReturn(deal.getId(), returnWarehouseId,
                 List.of(extra), null, true, null, managerId))).hasMessageContaining("Доступно к возврату: 2");
@@ -372,6 +387,9 @@ class SalesServiceReturnTest extends PostgresTestBase {
                 null, null, null);
         var page = inTenant(() -> report.page(filter, null, null));
         assertThat(page.rows()).isEmpty();
+        var availability = inTenant(() -> salesService.returnableQuantities(List.of(deal.getId())));
+        assertThat(availability).hasSize(2);
+        assertThat(availability.values()).containsOnlyNulls();
         assertThat(page.unresolved().entries()).isOne();
         assertThat(page.unresolved().amount()).isEqualByComparingTo("8");
         assertThatThrownBy(() -> inTenant(() -> salesService.registerReturn(deal.getId(), returnWarehouseId,

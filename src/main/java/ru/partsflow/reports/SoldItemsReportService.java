@@ -84,7 +84,7 @@ public class SoldItemsReportService {
      * и со скидкой, и с наценкой.
      */
     private static final String UNIT_PRICE =
-            "round(net.revenue / NULLIF(net.quantity, 0), 2)";
+            "round((di.price * di.quantity - di.discount) / di.quantity, 2)";
 
     /**
      * Выгода на штуку: цена продажи минус себестоимость.

@@ -1832,6 +1832,9 @@ function DealCard({
                     выдачи и в корзине: наименование, номер товара. */}
                 {typeof item.number === 'number' && <>· №&nbsp;{partNumber(item.number)} </>}
                 · {Number(item.quantity)} шт · {dealItemStatusName(item.status)}
+                {returnsEnabled && item.returnableQuantity === null && (
+                  <> · Остаток к возврату неизвестен. Требуется сверка прежнего возврата.</>
+                )}
               </span>
             </label>
             <div className="stock-action">

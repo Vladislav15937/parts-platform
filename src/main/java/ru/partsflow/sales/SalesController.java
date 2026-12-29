@@ -915,7 +915,7 @@ public class SalesController {
                            Map<Long, String> stages, Map<Long, String> customerNames,
                            Map<Long, java.time.LocalDate> expectedDates, Map<Long, BigDecimal> returnable) {
             DealStatus status = deal.getStatus();
-            if (status == DealStatus.RETURNED && deal.getItems().stream().anyMatch(i -> returnable.containsKey(i.getId()))) {
+            if (status == DealStatus.RETURNED && deal.getItems().stream().anyMatch(i -> returnable.get(i.getId()) != null)) {
                 status = DealStatus.ISSUED;
             }
             return new DealView(deal.getId(), deal.getNumber(), deal.getCustomerId(),
@@ -1007,7 +1007,7 @@ public class SalesController {
                            Map<Long, PartCondition> conditions, Map<Long, String> primaryOems,
                            Map<Long, BigDecimal> returnable) {
             BigDecimal remaining = returnable.getOrDefault(item.getId(), BigDecimal.ZERO);
-            DealItemStatus status = remaining.signum() > 0 ? DealItemStatus.ISSUED : item.getStatus();
+            DealItemStatus status = remaining != null && remaining.signum() > 0 ? DealItemStatus.ISSUED : item.getStatus();
             return new ItemView(item.getId(), item.getPartId(),
                     numbers.get(item.getPartId()),
                     titles.get(item.getPartId()), conditions.get(item.getPartId()),

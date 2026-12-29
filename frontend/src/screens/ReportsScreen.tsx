@@ -935,7 +935,7 @@ export function ReportsScreen({ canRead }: Props) {
                     {row.profit === null ? '—' : money(row.profit)}
                   </td>
                   <td className="num">{pieces(row.quantity)}</td>
-                  <td className="num">{row.revenue === undefined ? '—' : money(row.revenue)}</td>
+                  <td className="num">{row.revenue === undefined ? '—' : count(row.revenue) + ' ₽'}</td>
                   <td>{row.warehouse ?? '—'}</td>
                   <td>{row.manager ?? '—'}</td>
                   <td>{row.sourceName ?? '—'}</td>
@@ -964,7 +964,7 @@ export function ReportsScreen({ canRead }: Props) {
       {soldPage?.unresolved && soldPage.unresolved.entries > 0 && (
         <p className="note">
           Требуют сверки строки возвратов: {soldPage.unresolved.entries}
-          {soldPage.unresolved.amount !== null && <> на {money(soldPage.unresolved.amount)}</>}.
+          {soldPage.unresolved.amount !== null && <> на {count(soldPage.unresolved.amount) + ' ₽'}</>}.
           Затронутые продажи исключены из итогов. Номера возвратов приведены в выгрузке.
         </p>
       )}

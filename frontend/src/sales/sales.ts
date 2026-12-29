@@ -92,7 +92,7 @@ export interface DealItem {
    * сервера его не несёт.
    */
   primaryOem?: string | null;
-  returnableQuantity?: number | string;
+  returnableQuantity?: number | string | null;
   quantity: string;
   price: string;
   discount: string | null;

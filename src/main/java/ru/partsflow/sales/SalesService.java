@@ -834,6 +834,9 @@ public class SalesService {
                 throw new IllegalArgumentException("Позиция указана в возврате дважды");
             }
             BigDecimal available = remaining.getOrDefault(item.getId(), BigDecimal.ZERO);
+            if (available == null) {
+                throw new IllegalStateException("Нет подтверждённого остатка: требуется сверка прежнего возврата");
+            }
             if (available.signum() <= 0) {
                 throw new IllegalStateException("Нет подтверждённого остатка для возврата по этой позиции");
             }
@@ -1068,7 +1071,7 @@ public class SalesService {
         StringBuilder where = new StringBuilder(" WHERE 1=1");
         List<Object> args = new ArrayList<>();
         if (!statuses.isEmpty()) {
-            where.append(" AND d.status IN (")
+            where.append(" AND ").append(EFFECTIVE_DEAL_STATUS).append(" IN (")
                     .append(String.join(", ", java.util.Collections.nCopies(statuses.size(), "?")))
                     .append(")");
             statuses.forEach(status -> args.add(status.name()));
@@ -1129,7 +1132,7 @@ public class SalesService {
         rowArgs.add(limit);
         List<DealListRow> rows = jdbc.query(
                 "SELECT d.id, d.number, d.created_at, d.customer_id, c.name AS customer_name,"
-                        + " d.total_amount, d.paid_amount, d.status, d.reserved_until,"
+                        + " d.total_amount, d.paid_amount, " + EFFECTIVE_DEAL_STATUS + " AS status, d.reserved_until,"
                         // Ответственный — подписью «Имя (логин, ID N)» (задача 0373,
                         // решение владельца 23.10.2026, пункт 5а).
                         + " d.manager_id, " + MemberSignature.sql("m") + " AS manager_name,"
@@ -1157,7 +1160,9 @@ public class SalesService {
         // Вкладка сохраняет отбор и предел по сделкам. Состав читается одной
         // выборкой, включая товары, у которых сменился склад при приёмке.
         List<DealProduct> goods = !products || rows.isEmpty() ? List.of() : jdbc.query(
-                "SELECT i.deal_id, i.status, p.number, p.title, p.condition, "
+                "SELECT i.deal_id, CASE WHEN i.status='RETURNED' AND EXISTS (SELECT FROM v_net_sold_item n"
+                        + " WHERE n.deal_item_id=i.id AND n.quantity>0) THEN 'ISSUED' ELSE i.status END,"
+                        + " p.number, p.title, p.condition, "
                 + ru.partsflow.inventory.PartNaming.primaryOemSql("p")
                 + " FROM deal_item i JOIN part p ON p.id=i.part_id"
                 + " WHERE i.deal_id=ANY(?) ORDER BY i.deal_id DESC,i.id",
@@ -1316,6 +1321,10 @@ public class SalesService {
             + " WHERE oi.deal_id = d.id AND oi.status IN ('RESERVED','IN_TRANSIT'))";
 
     /** Незакрытая сделка: товар ещё числится обещанным, и по ней есть работа. */
+    private static final String EFFECTIVE_DEAL_STATUS = """
+            CASE WHEN d.status='RETURNED' AND EXISTS (
+                SELECT FROM v_net_sold_item n WHERE n.deal_id=d.id AND n.quantity>0
+            ) THEN 'ISSUED' ELSE d.status END""";
     private static final String BOARD_OPEN = " d.status IN ('DRAFT', 'RESERVED', 'READY')";
 
     /**
@@ -1821,6 +1830,15 @@ public class SalesService {
                         + placeholders + ")",
                 (org.springframework.jdbc.core.RowCallbackHandler) rs ->
                         quantities.put(rs.getLong("deal_item_id"), rs.getBigDecimal("quantity")),
+                dealIds.toArray());
+        jdbc.query("""
+                SELECT di.id FROM deal_item di WHERE EXISTS (
+                    SELECT FROM deal_return_item_resolution problem
+                    WHERE problem.deal_id=di.deal_id AND (problem.part_id IS NULL OR problem.part_id=di.part_id)
+                      AND problem.issue IS NOT NULL AND (problem.status='DONE'
+                           OR (problem.return_item_id IS NULL AND problem.status <> 'CANCELLED'))
+                ) AND di.deal_id IN (""" + placeholders + ")",
+                (org.springframework.jdbc.core.RowCallbackHandler) rs -> quantities.put(rs.getLong("id"), null),
                 dealIds.toArray());
         return quantities;
     }
