@@ -76,6 +76,7 @@ import java.util.List;
  * @param titleBrand   марка для названия: своя, иначе донора, иначе ПЕРВАЯ
  *                     из применимости по порядку строк
  * @param titleModel   модель для названия — так же
+ * @param importedTitle наименование из таблицы для заголовка, если в ней отсутствовал вид детали
  */
 public record DromOffer(
         String orderCode,
@@ -111,7 +112,28 @@ public record DromOffer(
         String yearText,
         String titleBrand,
         String titleModel,
-        String bazonFits) {
+        String bazonFits,
+        String importedTitle) {
+
+    /** Предложение с отдельным видом детали. */
+    public DromOffer(String orderCode, String name, String partKind, String description,
+                     BigDecimal price, BigDecimal availableQty, PartCondition condition,
+                     String manufacturer, String oemNumber, List<String> analogNumbers,
+                     LateralSide lateralSide, LongitudinalSide longitudinalSide,
+                     VerticalSide verticalSide, String color, String marking,
+                     Placement placement, List<String> photos, String carBrand,
+                     String carModel, String bodyCode, String engineCode, Integer year,
+                     boolean fromDonor, String textBlock, String videoUrl,
+                     String installationNote, String expectedNote, String authenticity,
+                     boolean clientText, String partName, String yearText,
+                     String titleBrand, String titleModel, String bazonFits) {
+        this(orderCode, name, partKind, description, price, availableQty, condition,
+                manufacturer, oemNumber, analogNumbers, lateralSide, longitudinalSide,
+                verticalSide, color, marking, placement, photos, carBrand, carModel,
+                bodyCode, engineCode, year, fromDonor, textBlock, videoUrl,
+                installationNote, expectedNote, authenticity, clientText,
+                partName, yearText, titleBrand, titleModel, bazonFits, null);
+    }
 
     /** Состав до задачи 0337: без готового блока «подходит» из файлов Bazon. */
     public DromOffer(String orderCode, String name, String partKind, String description,

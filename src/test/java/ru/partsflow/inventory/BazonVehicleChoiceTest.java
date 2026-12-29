@@ -202,13 +202,13 @@ class BazonVehicleChoiceTest extends PostgresTestBase {
                 SELECT table_name FROM information_schema.tables
                  WHERE table_schema = ? AND table_name LIKE 'bazon%'""", String.class, TENANT))
                 .isEmpty();
-        // У позиции только ссылки: ни одной текстовой колонки bazon_*.
+        // Машину задают только ссылки. Текстовая колонка хранит исходное название запчасти.
         assertThat(jdbc.queryForList("""
                 SELECT column_name || ':' || data_type FROM information_schema.columns
                  WHERE table_schema = ? AND table_name = 'part' AND column_name LIKE 'bazon%'
                  ORDER BY column_name""", String.class, TENANT))
                 .containsExactly("bazon_body_id:bigint", "bazon_mark_id:bigint",
-                        "bazon_model_id:bigint", "bazon_motor_id:bigint");
+                        "bazon_model_id:bigint", "bazon_motor_id:bigint", "bazon_part_name:text");
     }
 
     @Test
