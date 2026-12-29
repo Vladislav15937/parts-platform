@@ -839,7 +839,8 @@ public final class BazonImporter {
                  // колонка, появившаяся в переносе позже, иначе не доедет
                  // до клиента, загруженного раньше, никогда.
                  PreparedStatement fillPart = c.prepareStatement("""
-                     UPDATE %s.part SET %s
+                     WITH incoming AS (SELECT ?::boolean AS has_address)
+                     UPDATE %s.part SET %s FROM incoming
                       WHERE legacy_code = ? AND (%s) IS DISTINCT FROM (%s)"""
                      .formatted(schema, partAssignments(), partColumns(), partCoalesced()));
                  PreparedStatement insertMovement = c.prepareStatement("INSERT INTO " + schema + """
@@ -872,7 +873,10 @@ public final class BazonImporter {
                     try {
                         savepoint = c.setSavepoint();
 
-                        Object[] values = partValues(row, donorSupplies, donors, partNames);
+                        String section = row.get("Секция");
+                        var address = StorageAddress.parse(section);
+                        Object[] values = partValues(row, donorSupplies, donors, partNames,
+                                address.map(StorageAddress::text).orElse(section));
                         ItemNumber wanted = itemNumber(c, row);
                         BazonVehicleMatcher.Result vehicle = matcher.match(row.get("Марка"),
                                 row.get("Модель"), row.get("Кузов"), row.get("Двигатель"));
@@ -903,7 +907,7 @@ public final class BazonImporter {
                                     + ".part WHERE legacy_code = ?", row.get("Номер товара"));
                             boolean filled = false;
                             if (existing != null) {
-                                filled = fillPart(fillPart, values, row.get("Номер товара")) > 0;
+                                filled = fillPart(fillPart, values, row.get("Номер товара"), address.isPresent()) > 0;
                                 insertNumbers(insertOem, row, existing, report);
                                 filled |= queuePhotos(insertPhoto, row, existing, report) > 0;
                             }
@@ -1030,21 +1034,30 @@ public final class BazonImporter {
     }
 
     private static String partAssignments() {
-        return PART_FIELDS.stream().map(f -> "%s = COALESCE(%s, ?)".formatted(f.name(), f.name()))
+        return PART_FIELDS.stream().map(f -> f.name() + " = " + partFillValue(f))
                 .collect(java.util.stream.Collectors.joining(", "));
     }
 
     private static String partCoalesced() {
-        return PART_FIELDS.stream().map(f -> "COALESCE(%s, ?)".formatted(f.name()))
+        return PART_FIELDS.stream().map(BazonImporter::partFillValue)
                 .collect(java.util.stream.Collectors.joining(", "));
+    }
+
+    private static String partFillValue(Column field) {
+        // Явная правка карточки сохраняет и пустой текст. Дозаполняем его только
+        // распознанным адресом: выбор для нестандартной секции ещё открыт.
+        if (field.name().equals("section")) {
+            return "COALESCE(CASE WHEN incoming.has_address AND section ~ '^[[:space:]]*$'"
+                    + " THEN NULL ELSE section END, ?)";
+        }
+        return "COALESCE(%s, ?)".formatted(field.name());
     }
 
     /** Значения полей позиции в порядке {@link #PART_FIELDS}. */
     private Object[] partValues(BazonCsvReader.Row row, Map<String, Long> donorSupplies,
-                                Map<String, Long> donors, Map<String, Long> partNames) {
+                                Map<String, Long> donors, Map<String, Long> partNames, String section) {
 
         String partName = row.get("Запчасть");
-        String section = row.get("Секция");
         var donorNumber = BazonValueParser.parseDonorNumber(row.get("Номер донора"));
         String donorKey = donorNumber == null ? null : donorNumber.number();
 
@@ -1060,7 +1073,7 @@ public final class BazonImporter {
                 row.get("Маркировка"),
                 row.get("Производитель"),
                 row.get("Цвет"),
-                StorageAddress.parse(section).map(StorageAddress::text).orElse(section),
+                section,
                 // Ноль в колонке «Установка» — это незаполненное поле прежней
                 // системы, а не бесплатная установка: в её карточке пустое
                 // и нулевое выглядят одинаково, а у нас «Цена установки 0 ₽» —
@@ -1276,12 +1289,13 @@ public final class BazonImporter {
     }
 
     /** @return сколько строк изменилось: единица — позицию дополнили */
-    private int fillPart(PreparedStatement fill, Object[] values, String legacyCode)
+    private int fillPart(PreparedStatement fill, Object[] values, String legacyCode, boolean hasAddress)
             throws SQLException {
         if (legacyCode == null) {
             return 0;
         }
-        int at = 1;
+        fill.setBoolean(1, hasAddress);
+        int at = 2;
         for (int i = 0; i < PART_FIELDS.size(); i++) {
             bind(fill, at++, PART_FIELDS.get(i), values[i]);
         }
