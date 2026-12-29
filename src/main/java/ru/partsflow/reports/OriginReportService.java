@@ -23,9 +23,9 @@ import java.util.TreeSet;
  * не было и чисел: вьюхи под неё нет вовсе, а контейнер из Японии окупается
  * ровно так же, как машина, и спрашивают про него теми же словами.
  *
- * <p>«Продано» считает физическое выбытие по журналу склада. После продажи
- * одного колеса из пары позиция видна и в проданных, и в остатках.
- * Выручка определяется выданными строками выданных сделок, как в окупаемости.
+ * <p>«Продано» считает оставшееся у покупателя количество и фактическую выручку
+ * по строкам сделки. Брак возвращает деньги, а физически выбывшая деталь
+ * учитывается в списанном без приходного движения.
  *
  * <p>Читается через {@code JdbcTemplate} внутри транзакции: {@code search_path}
  * выставляет провайдер соединений Hibernate, и вне транзакции запрос ушёл бы
@@ -61,7 +61,7 @@ public class OriginReportService {
                 "p.price", "p.cost_price"),
 
         /**
-         * Проданные штуки за вычетом вернувшихся на склад. Сумма — по цене продажи.
+         * Проданные штуки за вычетом проведённых возвратов. Сумма — по цене продажи.
          *
          * <p>И цена в строке — тоже: до задачи 0054 строка показывала
          * {@code p.price} и {@code p.cost_price} из карточки, то есть нынешний
@@ -69,13 +69,13 @@ public class OriginReportService {
          * колонку «Цена» глазами, подвала не получал, а данная при продаже
          * скидка не была видна вовсе.
          */
-        SOLD("sold", "movement.qty > 0",
-                "movement.qty", "COALESCE(sold.amount, 0)",
-                "round(sold.amount / NULLIF(sold.qty, 0), 2)",
+        SOLD("sold", "(sold.qty > 0 OR sold.amount <> 0)",
+                "sold.qty", "COALESCE(sold.amount, 0)",
+                "round(sold.original_amount / NULLIF(sold.qty, 0), 2)",
                 "round(sold.cost / NULLIF(sold.qty, 0), 2)"),
 
         /** Остаток обнулён списанием. Сумма — по розничной цене: продажи не было. */
-        WRITTEN_OFF("written-off", "p.status = 'WRITTEN_OFF'",
+        WRITTEN_OFF("written-off", "(p.status = 'WRITTEN_OFF' OR off.qty > 0)",
                 "COALESCE(off.qty, 0)", "COALESCE(off.qty, 0) * COALESCE(p.price, 0)",
                 "p.price", "p.cost_price"),
 
@@ -163,17 +163,13 @@ public class OriginReportService {
      * остаётся выданной, а возвращённая позиция выручкой быть перестаёт.
      */
     private static final String SOLD_JOIN = """
-            JOIN (SELECT part_id, -sum(qty_delta) AS qty
-                    FROM stock_movement
-                   WHERE movement_type IN ('SALE', 'RETURN')
-                   GROUP BY part_id) movement ON movement.part_id = p.id
-            LEFT JOIN (SELECT di.part_id,
-                              sum(di.quantity)                          AS qty,
-                              sum(di.price * di.quantity - di.discount) AS amount,
-                              sum(di.cost_price_snapshot * di.quantity) AS cost
+            JOIN (SELECT di.part_id,
+                              sum(net.quantity)                         AS qty,
+                              sum(net.revenue) AS amount,
+                              sum((di.price - di.discount / di.quantity) * net.quantity) AS original_amount,
+                              sum(di.cost_price_snapshot * net.quantity) AS cost
                          FROM deal_item di
-                         JOIN deal dl ON dl.id = di.deal_id
-                        WHERE dl.status = 'ISSUED' AND di.status = 'ISSUED'
+                         JOIN v_net_sold_item net ON net.deal_item_id = di.id
                         GROUP BY di.part_id) sold ON sold.part_id = p.id""";
 
     /**
@@ -184,10 +180,12 @@ public class OriginReportService {
      * количество посчиталось бы дважды — на «Продано» и на «Списано».
      */
     private static final String WRITE_OFF_JOIN = """
-            LEFT JOIN (SELECT part_id, -sum(qty_delta) AS qty
-                         FROM stock_movement
-                        WHERE movement_type = 'WRITE_OFF'
-                        GROUP BY part_id) off ON off.part_id = p.id""";
+            LEFT JOIN (SELECT part_id, sum(quantity) AS qty FROM (
+                           SELECT part_id, -qty_delta AS quantity FROM stock_movement WHERE movement_type='WRITE_OFF'
+                           UNION ALL
+                           SELECT part_id, quantity FROM deal_return_item_resolution
+                           WHERE status='DONE' AND NOT restocked AND issue IS NULL
+                       ) discarded GROUP BY part_id) off ON off.part_id = p.id""";
 
     /** Позиции машины: «что именно с неё сняли и что из этого лежит». */
     @Transactional(readOnly = true)
@@ -316,20 +314,21 @@ public class OriginReportService {
 
         // Выручка и себестоимость проданного — одним запросом и тем же
         // условием, что и revenue во вьюхе: сделка выдана И позиция выдана.
-        // Дата — момент закрытия сделки; COALESCE на создание нужен затем,
+        // Дата — момент выдачи; COALESCE на создание нужен затем,
         // чтобы выручка не исчезала с оси из-за незаполненной даты: последняя
         // точка обязана сходиться с «Выручено», а не «почти сходиться».
         Map<YearMonth, BigDecimal> revenue = new HashMap<>();
         Map<YearMonth, BigDecimal> soldCost = new HashMap<>();
         jdbc.query("""
                 SELECT to_char(date_trunc('month',
-                           COALESCE(dl.closed_at, dl.created_at)), 'YYYY-MM') AS ym,
-                       sum(di.price * di.quantity - di.discount)  AS revenue,
-                       sum(di.cost_price_snapshot * di.quantity)  AS cost
+                           COALESCE(dl.issued_at, dl.closed_at, dl.created_at)), 'YYYY-MM') AS ym,
+                       sum(net.revenue)  AS revenue,
+                       sum(di.cost_price_snapshot * net.quantity)  AS cost
                   FROM deal_item di
+                  JOIN v_net_sold_item net ON net.deal_item_id = di.id
                   JOIN deal dl ON dl.id = di.deal_id
                   JOIN part p ON p.id = di.part_id
-                 WHERE dl.status = 'ISSUED' AND di.status = 'ISSUED'""" + " AND " + scope + "\n"
+                 WHERE TRUE""" + " AND " + scope + "\n"
                 + " GROUP BY 1",
                 (RowCallbackHandler) rs -> {
                     YearMonth month = YearMonth.parse(rs.getString("ym"));

@@ -478,7 +478,7 @@ public class SalesController {
                                 i.dealItemId(), i.quantity(), i.amount(), i.restocked()))
                         .toList(),
                 request.reason(), request.refundToAccount(), request.paymentSourceId(),
-                CurrentUser.memberId());
+                CurrentUser.memberId(), request.requestId());
 
         return ResponseEntity.status(HttpStatus.CREATED).body(ReturnView.of(dealReturn));
     }
@@ -568,7 +568,7 @@ public class SalesController {
     @PostMapping("/{dealId}/returns/{returnId}/cancel")
     @PreAuthorize("hasAuthority('deal.return')")
     public ReturnView cancelReturn(@PathVariable Long dealId, @PathVariable Long returnId) {
-        return ReturnView.of(sales.cancelReturn(returnId, CurrentUser.memberId()));
+        return ReturnView.of(sales.cancelReturn(dealId, returnId, CurrentUser.memberId()));
     }
 
     /**
@@ -765,10 +765,11 @@ public class SalesController {
         // запросом на всю выдачу (задача 0170).
         Map<Long, java.time.LocalDate> expectedDates = sales.expectedDatesOf(
                 deals.stream().map(Deal::getId).toList());
+        var returnable = sales.returnableQuantities(deals.stream().map(Deal::getId).toList());
         return deals.stream()
                 .map(deal -> DealView.of(deal, titles, partNumbers, conditions, primaryOems,
                         serviceNames,
-                        managerNames, stages, customerNames, expectedDates))
+                        managerNames, stages, customerNames, expectedDates, returnable))
                 .toList();
     }
 
@@ -814,10 +815,10 @@ public class SalesController {
     }
 
     public record ReturnDocRequest(@NotNull Long warehouseId,
-                                   @NotEmpty List<ReturnItemBody> items,
+                                   @NotEmpty List<@NotNull @Valid ReturnItemBody> items,
                                    String reason,
                                    boolean refundToAccount,
-                                   Long paymentSourceId) {
+                                   Long paymentSourceId, java.util.UUID requestId) {
     }
 
     /**
@@ -912,12 +913,16 @@ public class SalesController {
                            Map<Long, String> primaryOems,
                            Map<Long, String> serviceNames, Map<Long, String> managerNames,
                            Map<Long, String> stages, Map<Long, String> customerNames,
-                           Map<Long, java.time.LocalDate> expectedDates) {
+                           Map<Long, java.time.LocalDate> expectedDates, Map<Long, BigDecimal> returnable) {
+            DealStatus status = deal.getStatus();
+            if (status == DealStatus.RETURNED && deal.getItems().stream().anyMatch(i -> returnable.get(i.getId()) != null)) {
+                status = DealStatus.ISSUED;
+            }
             return new DealView(deal.getId(), deal.getNumber(), deal.getCustomerId(),
                     nameOf(deal.getCustomerId(), customerNames),
                     deal.getManagerId(), nameOf(deal.getManagerId(), managerNames),
                     stageOf(deal.getId(), stages),
-                    deal.getStatus(), deal.getReservedUntil(),
+                    status, deal.getReservedUntil(),
                     deal.getTotalAmount(), deal.getPaidAmount(), deal.debt(),
                     deal.getCreatedAt(), deal.getIssuedAt(),
                     deal.getDealSourceId(), deal.getWarehouseId(),
@@ -926,7 +931,7 @@ public class SalesController {
                     deal.getDeliveryNote(),
                     deal.getItems().stream()
                             .map(item -> ItemView.of(item, titles, partNumbers, conditions,
-                                    primaryOems))
+                                    primaryOems, returnable))
                             .toList(),
                     deal.getServices().stream()
                             .map(s -> new ServiceLineView(s.getId(), s.getServiceId(),
@@ -996,16 +1001,19 @@ public class SalesController {
     public record ItemView(Long id, Long partId, Long number, String title,
                            PartCondition condition, String primaryOem, BigDecimal quantity,
                            BigDecimal price, BigDecimal discount, Long warehouseId,
-                           DealItemStatus status) {
+                           DealItemStatus status, BigDecimal returnableQuantity) {
 
         static ItemView of(DealItem item, Map<Long, String> titles, Map<Long, Long> numbers,
-                           Map<Long, PartCondition> conditions, Map<Long, String> primaryOems) {
+                           Map<Long, PartCondition> conditions, Map<Long, String> primaryOems,
+                           Map<Long, BigDecimal> returnable) {
+            BigDecimal remaining = returnable.getOrDefault(item.getId(), BigDecimal.ZERO);
+            DealItemStatus status = remaining != null && remaining.signum() > 0 ? DealItemStatus.ISSUED : item.getStatus();
             return new ItemView(item.getId(), item.getPartId(),
                     numbers.get(item.getPartId()),
                     titles.get(item.getPartId()), conditions.get(item.getPartId()),
                     primaryOems.get(item.getPartId()),
                     item.getQuantity(),
-                    item.getPrice(), item.getDiscount(), item.getWarehouseId(), item.getStatus());
+                    item.getPrice(), item.getDiscount(), item.getWarehouseId(), status, remaining);
         }
     }
 

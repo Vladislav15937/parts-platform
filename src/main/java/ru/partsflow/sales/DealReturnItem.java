@@ -24,6 +24,12 @@ public class DealReturnItem {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(name = "deal_id")
+    private Long dealId;
+
+    @Column(name = "deal_item_id")
+    private Long dealItemId;
+
     @Column(name = "part_id", nullable = false)
     private Long partId;
 
@@ -39,16 +45,18 @@ public class DealReturnItem {
     protected DealReturnItem() {
     }
 
-    DealReturnItem(Long partId, BigDecimal quantity, BigDecimal amount, boolean restocked) {
+    DealReturnItem(Long dealId, DealItem item, BigDecimal quantity, BigDecimal amount, boolean restocked) {
         if (quantity == null || quantity.signum() <= 0) {
             throw new IllegalArgumentException("Количество в возврате должно быть больше нуля");
         }
         if (amount == null || amount.signum() < 0) {
             throw new IllegalArgumentException("Сумма возврата не может быть отрицательной");
         }
-        this.partId = partId;
+        this.dealId = dealId;
+        this.dealItemId = item.getId();
+        this.partId = item.getPartId();
         this.quantity = quantity;
-        this.amount = amount;
+        this.amount = amount.setScale(2, java.math.RoundingMode.HALF_UP);
         this.restocked = restocked;
     }
 

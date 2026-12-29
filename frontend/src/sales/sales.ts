@@ -92,6 +92,7 @@ export interface DealItem {
    * сервера его не несёт.
    */
   primaryOem?: string | null;
+  returnableQuantity?: number | string | null;
   quantity: string;
   price: string;
   discount: string | null;
@@ -729,6 +730,16 @@ export function payDeal(
   });
 }
 
+/** randomUUID требует HTTPS, getRandomValues доступен и в локальной сети разборки. */
+export function returnRequestId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 15) | 64;
+  bytes[8] = (bytes[8]! & 63) | 128;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
 /** Позиция, которую возвращают. */
 export interface ReturnLine {
   dealItemId: number;
@@ -737,6 +748,7 @@ export interface ReturnLine {
    * почти всегда единица, и заставлять продавца писать «1» незачем.
    */
   quantity?: string;
+  amount?: string;
   /**
    * Снимают для брака: деньги клиенту вернуть, а в остаток не ставить.
    * Продать сломанное второй раз нельзя, и висеть на складе оно не должно.
@@ -781,10 +793,11 @@ export function registerReturn(
   reason: string,
   refundToAccount = false,
   paymentSourceId: number | null = null,
+  requestId?: string,
 ): Promise<ReturnDoc> {
   return request<ReturnDoc>(`/api/deals/${dealId}/returns`, {
     method: 'POST',
-    body: { warehouseId, items, reason, refundToAccount, paymentSourceId },
+    body: { warehouseId, items, reason, refundToAccount, paymentSourceId, requestId },
   });
 }
 
@@ -904,7 +917,8 @@ export function transferable(deal: Deal): DealItem[] {
  * второй раз.
  */
 export function returnable(deal: Deal): DealItem[] {
-  return deal.items.filter((item) => item.status === 'ISSUED');
+  return deal.items.filter((item) => item.returnableQuantity === undefined
+    ? item.status === 'ISSUED' : Number(item.returnableQuantity) > 0);
 }
 
 /**

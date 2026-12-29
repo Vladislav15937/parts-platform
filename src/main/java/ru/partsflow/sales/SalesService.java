@@ -798,37 +798,72 @@ public class SalesService {
     public DealReturn registerReturn(Long dealId, Long warehouseId, List<ReturnRequest> requests,
                                      String reason, boolean refundToAccount,
                                      Long paymentSourceId, Long managerId) {
+        return registerReturn(dealId, warehouseId, requests, reason, refundToAccount,
+                paymentSourceId, managerId, null);
+    }
+
+    @Transactional
+    public DealReturn registerReturn(Long dealId, Long warehouseId, List<ReturnRequest> requests,
+                                     String reason, boolean refundToAccount, Long paymentSourceId,
+                                     Long managerId, java.util.UUID requestId) {
         features.requireReturns();
         if (requests == null || requests.isEmpty()) {
             throw new IllegalArgumentException("Возврат без позиций не имеет смысла");
         }
-        Deal deal = requireDeal(dealId);
+        Deal deal = lockedDeal(dealId);
+        String fingerprint = null;
+        if (requestId != null) {
+            fingerprint = returnFingerprint(warehouseId, requests, reason, refundToAccount, paymentSourceId);
+            var prior = dealReturnRepository.findByDealIdAndRequestId(dealId, requestId);
+            if (prior.isPresent()) {
+                prior.get().verifyRepeat(fingerprint);
+                return prior.get();
+            }
+        }
+        var remaining = returnableQuantities(List.of(dealId));
+        var seen = new java.util.HashSet<Long>();
         Instant now = Instant.now();
 
-        DealReturn dealReturn = new DealReturn(dealId, deal.getCustomerId(), warehouseId);
+        DealReturn dealReturn = new DealReturn(dealId, deal.getCustomerId(), warehouseId, requestId, fingerprint);
         dealReturn.setReason(reason);
         dealReturn.setCreatedBy(managerId);
 
         for (ReturnRequest request : requests) {
             DealItem item = requireIssuedItem(deal, request.dealItemId());
-            BigDecimal quantity = request.quantity() != null ? request.quantity() : item.getQuantity();
-
-            if (quantity.compareTo(item.getQuantity()) > 0) {
-                throw new IllegalArgumentException(
-                        "Возвращают больше, чем выдали: «%s», выдано %s, возврат %s"
-                                .formatted(namedPart(item.getPartId()),
-                                        item.getQuantity(), quantity));
+            if (!seen.add(item.getId())) {
+                throw new IllegalArgumentException("Позиция указана в возврате дважды");
             }
-            dealReturn.addItem(item.getPartId(), quantity,
-                    request.amount() != null ? request.amount() : refundFor(item, quantity),
-                    request.restocked());
+            BigDecimal available = remaining.getOrDefault(item.getId(), BigDecimal.ZERO);
+            if (available == null) {
+                throw new IllegalStateException("Нет подтверждённого остатка: требуется сверка прежнего возврата");
+            }
+            if (available.signum() <= 0) {
+                throw new IllegalStateException("Нет подтверждённого остатка для возврата по этой позиции");
+            }
+            BigDecimal quantity = request.quantity() == null ? available : request.quantity();
+            if (quantity.signum() <= 0 || quantity.stripTrailingZeros().scale() > 3) {
+                throw new IllegalArgumentException("Количество для «%s» должно быть положительным, с точностью до тысячной"
+                        .formatted(namedPart(item.getPartId())));
+            }
+            if (quantity.compareTo(available) > 0) {
+                throw new IllegalArgumentException("Возвращают больше, чем выдали: «%s», выдано %s, возврат %s. Доступно к возврату: %s шт."
+                        .formatted(namedPart(item.getPartId()), item.getQuantity().stripTrailingZeros().toPlainString(),
+                                quantity.stripTrailingZeros().toPlainString(), available.stripTrailingZeros().toPlainString()));
+            }
+            BigDecimal before = item.getQuantity().subtract(available);
+            // Разность накопленных долей распределяет копейки даже при трёх возвратах по одной.
+            BigDecimal amount = request.amount() == null
+                    ? refundFor(item, before.add(quantity)).subtract(refundFor(item, before))
+                    : request.amount();
+            dealReturn.addItem(item, quantity, amount, request.restocked());
+            remaining.put(item.getId(), available.subtract(quantity));
         }
 
         // Документ сохраняется до движений: журнал склада ссылается на его номер,
         // и без идентификатора ссылку не поставить.
         DealReturn saved = dealReturnRepository.saveAndFlush(dealReturn);
 
-        deal.registerReturn(requests.stream().map(ReturnRequest::dealItemId).toList(), now);
+        deal.registerReturn(remaining);
         dealRepository.saveAndFlush(deal);
 
         saved.complete(now);
@@ -853,11 +888,16 @@ public class SalesService {
 
     /** Отменяет незавершённый возврат: склад и касса ещё не тронуты. */
     @Transactional
-    public DealReturn cancelReturn(Long returnId, Long managerId) {
+    public DealReturn cancelReturn(Long dealId, Long returnId, Long managerId) {
         features.requireReturns();
+        lockDeal(dealId);
         DealReturn dealReturn = dealReturnRepository.findById(returnId)
+                .filter(document -> dealId.equals(document.getDealId()))
                 .orElseThrow(() -> NotFound.DEAL_RETURN.error(returnId));
 
+        if (dealReturn.getStatus() == ReturnStatus.CANCELLED) {
+            return dealReturn;
+        }
         dealReturn.cancel();
         DealReturn saved = dealReturnRepository.saveAndFlush(dealReturn);
         eventRepository.save(DocumentEvent.forReturn(returnId, "CANCELLED",
@@ -1035,7 +1075,7 @@ public class SalesService {
         StringBuilder where = new StringBuilder(" WHERE 1=1");
         List<Object> args = new ArrayList<>();
         if (!statuses.isEmpty()) {
-            where.append(" AND d.status IN (")
+            where.append(" AND ").append(EFFECTIVE_DEAL_STATUS).append(" IN (")
                     .append(String.join(", ", java.util.Collections.nCopies(statuses.size(), "?")))
                     .append(")");
             statuses.forEach(status -> args.add(status.name()));
@@ -1096,7 +1136,7 @@ public class SalesService {
         rowArgs.add(limit);
         List<DealListRow> rows = jdbc.query(
                 "SELECT d.id, d.number, d.created_at, d.customer_id, c.name AS customer_name,"
-                        + " d.total_amount, d.paid_amount, d.status, d.reserved_until,"
+                        + " d.total_amount, d.paid_amount, " + EFFECTIVE_DEAL_STATUS + " AS status, d.reserved_until,"
                         // Ответственный — подписью «Имя (логин, ID N)» (задача 0373,
                         // решение владельца 23.10.2026, пункт 5а).
                         + " d.manager_id, " + MemberSignature.sql("m") + " AS manager_name,"
@@ -1124,7 +1164,9 @@ public class SalesService {
         // Вкладка сохраняет отбор и предел по сделкам. Состав читается одной
         // выборкой, включая товары, у которых сменился склад при приёмке.
         List<DealProduct> goods = !products || rows.isEmpty() ? List.of() : jdbc.query(
-                "SELECT i.deal_id, i.status, p.number, p.title, p.condition, "
+                "SELECT i.deal_id, CASE WHEN i.status='RETURNED' AND EXISTS (SELECT FROM v_net_sold_item n"
+                        + " WHERE n.deal_item_id=i.id AND n.quantity>0) THEN 'ISSUED' ELSE i.status END,"
+                        + " p.number, p.title, p.condition, "
                 + ru.partsflow.inventory.PartNaming.primaryOemSql("p")
                 + " FROM deal_item i JOIN part p ON p.id=i.part_id"
                 + " WHERE i.deal_id=ANY(?) ORDER BY i.deal_id DESC,i.id",
@@ -1283,6 +1325,10 @@ public class SalesService {
             + " WHERE oi.deal_id = d.id AND oi.status IN ('RESERVED','IN_TRANSIT'))";
 
     /** Незакрытая сделка: товар ещё числится обещанным, и по ней есть работа. */
+    private static final String EFFECTIVE_DEAL_STATUS = """
+            CASE WHEN d.status='RETURNED' AND EXISTS (
+                SELECT FROM v_net_sold_item n WHERE n.deal_id=d.id AND n.quantity>0
+            ) THEN 'ISSUED' ELSE d.status END""";
     private static final String BOARD_OPEN = " d.status IN ('DRAFT', 'RESERVED', 'READY')";
 
     /**
@@ -1776,14 +1822,51 @@ public class SalesService {
     public record ReturnsPage(List<ReturnListRow> items, long total, BigDecimal totalAmount) {
     }
 
+    /** Остаток по строке общий с отчётами. Неопределённая старая связь не разрешает новый возврат. */
+    @Transactional(readOnly = true)
+    public java.util.Map<Long, BigDecimal> returnableQuantities(List<Long> dealIds) {
+        var quantities = new java.util.HashMap<Long, BigDecimal>();
+        if (dealIds.isEmpty()) {
+            return quantities;
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(dealIds.size(), "?"));
+        jdbc.query("SELECT deal_item_id, quantity FROM v_net_sold_item WHERE quantity > 0 AND deal_id IN ("
+                        + placeholders + ")",
+                (org.springframework.jdbc.core.RowCallbackHandler) rs ->
+                        quantities.put(rs.getLong("deal_item_id"), rs.getBigDecimal("quantity")),
+                dealIds.toArray());
+        jdbc.query("""
+                SELECT di.id FROM deal_item di WHERE EXISTS (
+                    SELECT FROM deal_return_item_resolution problem
+                    WHERE problem.deal_id=di.deal_id AND (problem.part_id IS NULL OR problem.part_id=di.part_id)
+                      AND problem.issue IS NOT NULL AND (problem.status='DONE'
+                           OR (problem.return_item_id IS NULL AND problem.status <> 'CANCELLED'))
+                ) AND di.deal_id IN (""" + placeholders + ")",
+                (org.springframework.jdbc.core.RowCallbackHandler) rs -> quantities.put(rs.getLong("id"), null),
+                dealIds.toArray());
+        return quantities;
+    }
+
+    private static String returnFingerprint(Long warehouseId, List<ReturnRequest> requests,
+                                            String reason, boolean toAccount, Long sourceId) {
+        var sorted = requests.stream().sorted(java.util.Comparator.comparing(ReturnRequest::dealItemId))
+                .map(r -> new ReturnRequest(r.dealItemId(),
+                        r.quantity() == null ? null : r.quantity().stripTrailingZeros(),
+                        r.amount() == null ? null : r.amount().stripTrailingZeros(), r.restocked()))
+                .toList();
+        byte[] bytes = EventPayloads.write(java.util.Arrays.asList(warehouseId, sorted, reason, toAccount, sourceId));
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /**
      * Сумма к возврату по позиции. Считается от строки сделки, а не от текущей
      * цены запчасти: клиенту возвращают то, что он заплатил, включая скидку.
      */
     private BigDecimal refundFor(DealItem item, BigDecimal quantity) {
-        if (quantity.compareTo(item.getQuantity()) == 0) {
-            return item.lineTotal();
-        }
         return item.lineTotal()
                 .multiply(quantity)
                 .divide(item.getQuantity(), 2, RoundingMode.HALF_UP);
@@ -1822,7 +1905,7 @@ public class SalesService {
 
         // Проверяем здесь, а не при пересчёте статусов: иначе сумма возврата
         // будет посчитана по позиции, которую вернуть нельзя.
-        if (item.getStatus() != DealItemStatus.ISSUED) {
+        if (item.getStatus() != DealItemStatus.ISSUED && item.getStatus() != DealItemStatus.RETURNED) {
             throw new IllegalStateException(
                     "Вернуть можно только выданное, а «%s» в состоянии %s"
                             .formatted(namedPart(item.getPartId()),

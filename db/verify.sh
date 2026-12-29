@@ -137,6 +137,9 @@ if $PSQL -c "UPDATE t_000042.part_stock SET qty_reserved = 5;" >/dev/null 2>&1; 
 fi
 ok "резерв больше остатка отбит ограничением"
 
+$PSQL < verify-return-lines.sql
+ok "строки возврата сверены с продажами и отчётами"
+
 $PSQL < verify-staged-moves.sql
 ok "заявка одна, отправка и приёмка сходятся с журналом"
 

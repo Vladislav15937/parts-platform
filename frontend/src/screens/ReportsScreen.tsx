@@ -899,6 +899,7 @@ export function ReportsScreen({ canRead }: Props) {
                 <th className="num">Себестоимость</th>
                 <th className="num">Выгода</th>
                 <th className="num">Количество</th>
+                <th className="num">Выручка</th>
                 <th>Склад выдачи</th>
                 <th>Ответственный</th>
                 <th>Источник</th>
@@ -917,11 +918,11 @@ export function ReportsScreen({ canRead }: Props) {
                   <td>{row.title}<OemWord number={row.primaryOem} /></td>
                   <td>{row.condition ?? '—'}</td>
                   <td className="num">
-                    {money(row.price)}
+                    {row.price === null ? '—' : money(row.price)}
                     {/* Прежняя цена зачёркнутой — как у ориентира: продают
                         и со скидкой, и с наценкой, и по одной цене продажи
                         этого не видно вовсе. */}
-                    {row.listPrice !== row.price && (
+                    {row.price !== null && row.listPrice !== row.price && (
                       <div className="muted"><s>{money(row.listPrice)}</s></div>
                     )}
                   </td>
@@ -934,6 +935,7 @@ export function ReportsScreen({ canRead }: Props) {
                     {row.profit === null ? '—' : money(row.profit)}
                   </td>
                   <td className="num">{pieces(row.quantity)}</td>
+                  <td className="num">{row.revenue === undefined ? '—' : count(row.revenue) + ' ₽'}</td>
                   <td>{row.warehouse ?? '—'}</td>
                   <td>{row.manager ?? '—'}</td>
                   <td>{row.sourceName ?? '—'}</td>
@@ -959,6 +961,13 @@ export function ReportsScreen({ canRead }: Props) {
         </p>
       )}
 
+      {soldPage?.unresolved && soldPage.unresolved.entries > 0 && (
+        <p className="note">
+          Требуют сверки строки возвратов: {soldPage.unresolved.entries}
+          {soldPage.unresolved.amount !== null && <> на {count(soldPage.unresolved.amount) + ' ₽'}</>}.
+          Затронутые продажи исключены из итогов. Номера возвратов приведены в выгрузке.
+        </p>
+      )}
       {soldPage !== null && soldPage.totals.withoutCost > 0 && (
         <p className="note">
           Позиций без закупочной цены: {soldPage.totals.withoutCost}. В себестоимость

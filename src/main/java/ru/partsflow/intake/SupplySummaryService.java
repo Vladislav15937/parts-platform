@@ -27,7 +27,7 @@ import java.util.List;
  * приходом.
  *
  * <p>«Продано» сверяется со штуками в отчётах по машине и поставке:
- * выбывшее продажей за вычетом возвращённого на склад.
+ * выданное за вычетом проведённых возвратов. Брак без оприходования входит в списанное.
  *
  * <p><b>«Остаток» — {@code qty_on_hand}</b>, то же, по чему вкладка
  * «Остатки» считает {@code stock_value}: лежит на полке, включая отложенное.
@@ -97,20 +97,23 @@ public class SupplySummaryService {
     private Goods goods(long supplyId) {
         List<Goods> rows = jdbc.query("""
                 SELECT COALESCE(sum(p.qty_on_hand), 0) AS remaining,
-                       COALESCE(sum(m.sold), 0)        AS sold,
-                       COALESCE(sum(m.written_off), 0) AS written_off,
+                       COALESCE(sum(sold.qty), 0)        AS sold,
+                       COALESCE(sum(m.written_off), 0) + COALESCE(sum(defect.qty), 0) AS written_off,
                        COALESCE(sum(m.received), 0)    AS total
                   FROM part p
                   LEFT JOIN (SELECT part_id,
                                     sum(qty_delta) FILTER (WHERE movement_type = 'INTAKE')
                                         AS received,
-                                    -sum(qty_delta) FILTER (WHERE movement_type IN ('SALE', 'RETURN'))
-                                        AS sold,
                                     -sum(qty_delta) FILTER (WHERE movement_type = 'WRITE_OFF')
                                         AS written_off
                                FROM stock_movement
-                              WHERE movement_type IN ('INTAKE', 'SALE', 'RETURN', 'WRITE_OFF')
+                              WHERE movement_type IN ('INTAKE', 'WRITE_OFF')
                               GROUP BY part_id) m ON m.part_id = p.id
+                  LEFT JOIN (SELECT part_id, sum(quantity) AS qty FROM v_net_sold_item
+                              GROUP BY part_id) sold ON sold.part_id=p.id
+                  LEFT JOIN (SELECT part_id, sum(quantity) AS qty FROM deal_return_item_resolution
+                              WHERE status='DONE' AND NOT restocked AND issue IS NULL
+                              GROUP BY part_id) defect ON defect.part_id=p.id
                  WHERE p.supply_id = ?""",
                 (rs, i) -> new Goods(
                         rs.getBigDecimal("remaining"),

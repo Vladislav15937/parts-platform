@@ -48,7 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * помесячно вместо накопления — линия выручки не пересекла бы вложенного
  * ни разу.
  *
- * <p><b>Даты продаж двигаются прямым UPDATE</b> по {@code deal.closed_at}:
+ * <p><b>Даты продаж двигаются прямым UPDATE</b> по {@code deal.issued_at}:
  * выдать сделку задним числом система не даёт и не должна, а без разных
  * месяцев проверять на графике нечего.
  *
@@ -326,7 +326,7 @@ class OriginChartTest extends PostgresTestBase {
                 .andExpect(status().isOk());
 
         inTenant(TENANT, () -> jdbc.update(
-                "UPDATE deal SET closed_at = ?::timestamptz WHERE id = ?",
+                "UPDATE deal SET issued_at = ?::timestamptz WHERE id = ?",
                 month.atDay(15) + " 12:00:00+00", deal));
     }
 

@@ -137,7 +137,10 @@
     <include file="tenant/117-part-archive.sql" relativeToChangelogFile="true"/>
     <include file="tenant/118-staged-moves.sql" relativeToChangelogFile="true"/>
     <include file="tenant/119-service-admin-checks.sql" relativeToChangelogFile="true"/>
-    <!-- Вьюхи идут последними: они читают колонки, добавленные в 010. -->
+    <!-- Исходные вьюхи читают колонки из 010; 120 обновляет отчёты, созданные в 009. -->
     <include file="tenant/009-views.sql"                relativeToChangelogFile="true"/>
+
+    <include file="tenant/120-return-lines.sql" relativeToChangelogFile="true"/>
+    <include file="tenant/121-sale-period.sql" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>
