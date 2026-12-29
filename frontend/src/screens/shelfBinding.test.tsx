@@ -4,8 +4,8 @@ import * as cameraOverlay from '../scan/ScanOverlay';
 import { ShelfBinding } from './ShelfBinding';
 
 const shelf = '01-01-03-01-02';
-const first = { number: 731, title: 'Фара', revision: 'r1' };
-const second = { number: 732, title: 'Зеркало', revision: 'r2' };
+const first = { id: 41, number: 731, title: 'Фара', revision: 'r1' };
+const second = { id: 42, number: 732, title: 'Зеркало', revision: 'r2' };
 
 afterEach(() => {
   cleanup();
@@ -199,4 +199,73 @@ it('отложенный ответ переполненного набора н
   expect(put.mock.calls).toEqual([[[{number: 732, revision: 'r2'}]]]);
   await act(async () => { releaseWrite(); await write; });
   await screen.findByText(/Привязано к полке/);
+});
+
+it('показывает снимки выбранного товара и сохраняет набор до повторного скана полки', async () => {
+  const put = vi.fn();
+  const requests: string[] = [];
+  const items = [first, { ...second, title: first.title }, { id: 43, number: 733, title: 'Капот', revision: 'r3' }];
+  const json = (body: unknown) => new Response(JSON.stringify(body));
+  let deny = true;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, options: RequestInit) => {
+    const url = new URL(path, 'http://localhost');
+    if (options.method === 'PUT') {
+      put(JSON.parse(String(options.body)));
+      return json({ section: shelf });
+    }
+    if (url.pathname.endsWith('/item')) return json(items.find(i => String(i.number) === url.searchParams.get('code')));
+    if (url.pathname.endsWith('/label')) return json([]);
+    if (url.pathname.endsWith('/photos')) {
+      requests.push(path);
+      if (path === '/api/parts/41/photos') return json([
+        { photoId: 51, url: '/front.png' }, { photoId: 52, url: '/side.png' },
+      ]);
+      if (path === '/api/parts/42/photos') {
+        if (deny) { deny = false; return new Response(null, { status: 503 }); }
+        return json([{ photoId: 53, url: '/other.png' }]);
+      }
+      if (path === '/api/parts/43/photos') return json([]);
+      throw new Error('Неизвестный товар');
+    }
+    return json({ items: [], total: 0 });
+  }));
+  render(<ShelfBinding onChanged={() => {}} />);
+  fireEvent.click(screen.getByText('Сканировать полку'));
+  read('Этикетка полки', shelf);
+  fireEvent.click(await screen.findByText('Привязать товары'));
+  const scanner = 'Этикетка товара или той же полки';
+  async function add(number: number) {
+    read(scanner, String(number));
+    await screen.findByText(new RegExp('Добавлен товар № ' + number));
+  }
+  function toggle(number: number, label = 'Фото') {
+    const row = screen.getAllByRole('listitem').find(li => li.textContent?.includes('№ ' + number))!;
+    fireEvent.click(within(row).getByRole('button', { name: label }));
+  }
+  await add(731);
+  await add(732);
+  expect(requests).toEqual([]);
+  toggle(731);
+  expect((await screen.findByRole('img', { name: 'Снимок 1 товара № 731' })).getAttribute('src')).toBe('/front.png');
+  const side = screen.getByRole('img', { name: 'Снимок 2 товара № 731' });
+  expect(side.getAttribute('src')).toBe('/side.png');
+  fireEvent.error(side);
+  await screen.findByText('Снимок 2 недоступен.');
+  toggle(732);
+  await screen.findByText('Не удалось загрузить фотографии.');
+  expect(screen.queryByRole('img')).toBeNull();
+  toggle(732, 'К сканированию');
+  toggle(732);
+  expect((await screen.findByRole('img', { name: 'Снимок 1 товара № 732' })).getAttribute('src')).toBe('/other.png');
+  toggle(732, 'К сканированию');
+  expect(document.activeElement).toBe(screen.getByRole('textbox', { name: scanner }));
+  await add(733);
+  toggle(733);
+  await screen.findByText('Снимков нет.');
+  expect(requests).toEqual(['/api/parts/41/photos', '/api/parts/42/photos', '/api/parts/42/photos', '/api/parts/43/photos']);
+  expect(put).not.toHaveBeenCalled();
+  toggle(733, 'К сканированию');
+  read(scanner, shelf);
+  await screen.findByText(/Привязано к полке/);
+  expect(put.mock.calls).toEqual([[items.map(({ number, revision }) => ({ number, revision }))]]);
 });

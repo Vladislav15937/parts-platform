@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, request } from '../api/client';
+import { loadPhotos, type PartPhoto } from '../inventory/catalog';
 import { normalizeAddress } from '../inventory/storageAddress';
 import { PART_NUMBER_TITLE, partNumber } from '../inventory/partNumber';
 import { ScanOverlay } from '../scan/ScanOverlay';
 import { useMounted } from '../ui/useMounted';
 import { goods } from '../ui/plural';
 
-interface Item { number: number; title: string; revision: string }
+interface Item { id: number; number: number; title: string; revision: string }
 interface Contents { items: Item[]; total: number }
 
 function readShelf(address: string, after = 0): Promise<Contents> {
@@ -204,7 +205,7 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
       {address && !collecting && <button type="button" onClick={() => setCollecting(true)}>Привязать товары</button>}
       {collecting && <>
         <p>Набрано: {goods(selected.length)}. Для завершения отсканируйте ту же полку.</p>
-        <Items items={selected} />
+        <Items items={selected} onResumeScan={() => input.current?.focus()} />
       </>}
       {choice && !overflow && <>
         {choice.items.length === 1 && choice.items.map(item => <button key={item.number} type="button" onClick={() => {
@@ -244,7 +245,42 @@ export function ShelfBinding({ onChanged }: { onChanged: () => void }) {
   </>;
 }
 
-function Items({ items }: { items: Item[] }) {
-  return items.length > 0 && <ul>{items.map(item =>
-    <li key={item.number}>№ {partNumber(item.number)} · {item.title}</li>)}</ul>;
+function Items({ items, onResumeScan }: { items: Item[]; onResumeScan?: () => void }) {
+  const [shown, setShown] = useState<number | null>(null);
+  return items.length > 0 && <ul>{items.map(item => {
+    const expanded = shown === item.id;
+    return <li key={item.number}>
+      <span>№ {partNumber(item.number)} · {item.title}</span>
+      {onResumeScan && <>
+        {' '}<button type="button" className="button--ghost" aria-expanded={expanded} onClick={() => {
+          setShown(expanded ? null : item.id);
+          if (expanded) onResumeScan();
+        }}>{expanded ? 'К сканированию' : 'Фото'}</button>
+        {expanded && <ShelfPhotos item={item} />}
+      </>}
+    </li>;
+  })}</ul>;
+}
+
+function ShelfPhotos({ item }: { item: Item }) {
+  const [photos, setPhotos] = useState<PartPhoto[] | null>(null);
+  const [error, setError] = useState(false);
+  const [failed, setFailed] = useState<number[]>([]);
+  const mounted = useMounted();
+  useEffect(() => {
+    // Подписанные ссылки берём при открытии строки, пока они действительны.
+    void loadPhotos(item.id).then(
+      found => { if (mounted.current) setPhotos(found); },
+      () => { if (mounted.current) setError(true); },
+    );
+  }, [item.id, mounted]);
+
+  if (error) return <p role="alert">Не удалось загрузить фотографии.</p>;
+  if (photos === null) return <p role="status">Загружаем фотографии…</p>;
+  if (!photos.length) return <p className="note">Снимков нет.</p>;
+  return <div>{photos.map((photo, index) => failed.includes(photo.photoId)
+    ? <p key={photo.photoId} role="alert">Снимок {index + 1} недоступен.</p>
+    : <img key={photo.photoId} className="card-view__main" src={photo.url}
+        alt={`Снимок ${index + 1} товара № ${partNumber(item.number)}`}
+        onError={() => setFailed(previous => [...previous, photo.photoId])} />)}</div>;
 }

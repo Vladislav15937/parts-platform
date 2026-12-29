@@ -920,7 +920,7 @@ public class PartService {
     }
 
     /** Метка прочитанной карточки защищает от запоздалого повтора после новой раскладки. */
-    public record ShelfItem(long number, String title, Instant revision) {}
+    public record ShelfItem(long id, long number, String title, Instant revision) {}
     public record ShelfSelection(Long number, Instant revision) {}
     public record ShelfContents(List<ShelfItem> items, long total) {}
 
@@ -930,7 +930,8 @@ public class PartService {
     }
 
     private static final RowMapper<ShelfItem> SHELF_ITEM = (row, index) ->
-            new ShelfItem(row.getLong("number"), row.getString("title"), row.getTimestamp("updated_at").toInstant());
+            new ShelfItem(row.getLong("id"), row.getLong("number"), row.getString("title"),
+                    row.getTimestamp("updated_at").toInstant());
 
     @Transactional(readOnly = true)
     public ShelfContents shelfContents(String typed, long after) {
@@ -944,7 +945,7 @@ public class PartService {
                 address.row(), address.section(), address.shelf()));
         long total = jdbc.queryForObject("SELECT count(*) " + where, Long.class, args.toArray());
         args.add(after);
-        List<ShelfItem> items = jdbc.query("SELECT number, title, updated_at " + where
+        List<ShelfItem> items = jdbc.query("SELECT id, number, title, updated_at " + where
                 + " AND number > ? ORDER BY number LIMIT 50", SHELF_ITEM, args.toArray());
         return new ShelfContents(items, total);
     }
@@ -969,7 +970,7 @@ public class PartService {
         if (!manual && number != null && !number.toString().equals(label)) {
             number = null;
         }
-        String select = "SELECT number, title, updated_at FROM part WHERE NOT is_archived AND ";
+        String select = "SELECT id, number, title, updated_at FROM part WHERE NOT is_archived AND ";
         if (manual) {
             return number == null ? List.of() : jdbc.query(select + "number = ?", SHELF_ITEM, number);
         }

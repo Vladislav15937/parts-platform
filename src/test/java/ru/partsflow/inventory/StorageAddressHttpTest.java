@@ -226,10 +226,11 @@ class StorageAddressHttpTest extends PostgresTestBase {
         String url = "/api/parts/shelves/item";
         for (String code : java.util.List.of(oldBarcode, oldCode)) {
             mvc.perform(get(url).param("code", code).session(keeper)).andExpect(status().isOk())
-                    .andExpect(jsonPath("$.number").value(other));
+                    .andExpect(jsonPath("$.number").value(other)).andExpect(jsonPath("$.id").value(otherId));
         }
         mvc.perform(get(url).param("code", oldBarcode).param("manual", "true").session(keeper))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.number").value(number));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.number").value(number))
+                .andExpect(jsonPath("$.id").value(partId));
         mvc.perform(get(url).param("code", oldCode).param("manual", "true").session(keeper))
                 .andExpect(status().isBadRequest());
         mvc.perform(get(url).param("code", "неизвестный").session(keeper))
@@ -241,7 +242,8 @@ class StorageAddressHttpTest extends PostgresTestBase {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.number").value(number));
         inTenant(() -> jdbc.update("UPDATE part SET barcode = '01-01-03-01-02' WHERE id = ?", otherId));
         mvc.perform(get("/api/parts/shelves/label").param("code", "01-01-03-01-02").session(keeper))
-                .andExpect(status().isOk()).andExpect(jsonPath("$[0].number").value(other));
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].number").value(other))
+                .andExpect(jsonPath("$[0].id").value(otherId));
         inTenant(() -> jdbc.update("UPDATE part SET section = '1—1—3—1—2' WHERE id = ?", partId));
         mvc.perform(get("/api/parts/shelves/01-01-03-01-02").session(keeper))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].number").value(number));
