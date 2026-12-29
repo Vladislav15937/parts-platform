@@ -4,6 +4,7 @@ import ru.partsflow.catalog.BazonVehicles;
 import ru.partsflow.inventory.PartCondition;
 import ru.partsflow.inventory.PartIdentity;
 import ru.partsflow.inventory.PartTitleGenerator;
+import ru.partsflow.inventory.StorageAddress;
 
 import javax.sql.DataSource;
 import java.io.InputStream;
@@ -1043,6 +1044,7 @@ public final class BazonImporter {
                                 Map<String, Long> donors, Map<String, Long> partNames) {
 
         String partName = row.get("Запчасть");
+        String section = row.get("Секция");
         var donorNumber = BazonValueParser.parseDonorNumber(row.get("Номер донора"));
         String donorKey = donorNumber == null ? null : donorNumber.number();
 
@@ -1058,7 +1060,7 @@ public final class BazonImporter {
                 row.get("Маркировка"),
                 row.get("Производитель"),
                 row.get("Цвет"),
-                row.get("Секция"),
+                StorageAddress.parse(section).map(StorageAddress::text).orElse(section),
                 // Ноль в колонке «Установка» — это незаполненное поле прежней
                 // системы, а не бесплатная установка: в её карточке пустое
                 // и нулевое выглядят одинаково, а у нас «Цена установки 0 ₽» —

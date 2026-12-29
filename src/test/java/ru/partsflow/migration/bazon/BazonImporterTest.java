@@ -55,6 +55,7 @@ class BazonImporterTest extends PostgresTestBase {
     private static final String YEAR_REFILL = "t_000918";
     private static final String DONOR_NUMBER = "t_000365";
     private static final String DONOR_STATUS = "t_000391";
+    private static final String SECTION = "t_003871";
 
     @Autowired
     private DataSource dataSource;
@@ -69,7 +70,7 @@ class BazonImporterTest extends PostgresTestBase {
     static void migrate() {
         provisionTenants(IMPORT, REPEAT, HEADER, NAMES, BAD_ROW, UNKNOWN, BACKFILL,
                 PARTS_BACKFILL, JUNK_OEM, BROKEN_ROW, NO_PUBLISH, CONDITION_COL,
-                YEAR_TEXT, YEAR_REFILL, DONOR_NUMBER, DONOR_STATUS);
+                YEAR_TEXT, YEAR_REFILL, DONOR_NUMBER, DONOR_STATUS, SECTION);
     }
 
     @Test
@@ -355,6 +356,32 @@ class BazonImporterTest extends PostgresTestBase {
         assertThat(count(BACKFILL, "donor"))
                 .as("дозаполнение завело вторую машину вместо правки первой")
                 .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Перенос дополняет части адреса нулями при создании и дозаполнении")
+    void canonicalizesImportedSection() throws Exception {
+        String header = "Номер товара;Запчасть;Секция\n";
+        Path donors = donorsFixture();
+        Path first = write("first.csv", header + """
+                501;Стартер;1-02-3-4-05
+                502;Фара;
+                503;Насос;А-01-1
+                """);
+        new BazonImporter(dataSource, SECTION).importAll(donors, first);
+        assertThat(textOf(SECTION, "501", "section")).isEqualTo("01-02-03-04-05");
+        assertThat(textOf(SECTION, "502", "section")).isNull();
+        assertThat(textOf(SECTION, "503", "section")).isEqualTo("А-01-1");
+
+        Path second = write("second.csv", header + """
+                501;Стартер;9-9-9-9-9
+                502;Фара;2 – 3 – 4 – 5 – 6
+                503;Насос;1-1-1-1-1
+                """);
+        new BazonImporter(dataSource, SECTION).importAll(donors, second);
+        assertThat(textOf(SECTION, "501", "section")).isEqualTo("01-02-03-04-05");
+        assertThat(textOf(SECTION, "502", "section")).isEqualTo("02-03-04-05-06");
+        assertThat(textOf(SECTION, "503", "section")).isEqualTo("А-01-1");
     }
 
     @Test
