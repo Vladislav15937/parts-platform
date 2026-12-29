@@ -317,12 +317,20 @@ class DromPriceGeneratorTest extends PostgresTestBase {
                 "клапан рециркуляции", id));
         assertSourceKind(id, "клапан рециркуляции", "Клапан рециркуляции", "Клапан рециркуляции", cars);
         inTenant(() -> {
+            var movement = StockMovement.intake(id, BigDecimal.ONE, warehouse, null);
+            movement.setReason("Импорт из таблицы");
+            ledger.record(movement);
             jdbc.update("UPDATE part SET bazon_part_name = NULL, drom_ad_number = '278' WHERE id = ?", id);
             return jdbc.update("UPDATE part_name SET name = 'Полный заголовок объявления с пробегом' "
                     + "WHERE id = (SELECT part_name_id FROM part WHERE id = ?)", id);
         });
         assertSourceKind(id, "клапан рециркуляции", "Клапан рециркуляции", "Клапан рециркуляции", cars);
         inTenant(() -> jdbc.update("UPDATE part_drom_card SET drom_kind = NULL WHERE part_id = ?", id));
+        assertThat(delta(id)).contains("<partname></partname>").doesNotContain("с пробегом");
+        inTenant(() -> {
+            jdbc.update("UPDATE part SET drom_ad_number = NULL WHERE id = ?", id);
+            return jdbc.update("DELETE FROM part_drom_card WHERE part_id = ?", id);
+        });
         assertThat(delta(id)).contains("<partname></partname>").doesNotContain("с пробегом");
     }
 
@@ -344,12 +352,9 @@ class DromPriceGeneratorTest extends PostgresTestBase {
                 + "WHERE id = ?", id));
         assertSourceKind(id, "ремень поликлиновый", "Ремень поликлиновый", "Ремень поликлиновый", cars);
 
-        // Импорт таблицы всегда пишет приход. Номер объявления и карточка Дрома необязательны.
-        inTenant(() -> jdbc.update("INSERT INTO stock_movement "
-                + "(part_id, movement_type, qty_delta, to_warehouse_id, reason) "
-                + "VALUES (?, 'INTAKE', 1, ?, 'Импорт из таблицы')", id, warehouse));
-        inTenant(() -> jdbc.update("DELETE FROM part_drom_card WHERE part_id = ?", id));
-        assertThat(delta(id)).doesNotContain("поликлиновый");
+        // Номер объявления можно внести в ручную позицию после приёмки.
+        inTenant(() -> jdbc.update("UPDATE part SET drom_ad_number = '27801' WHERE id = ?", id));
+        assertSourceKind(id, "ремень поликлиновый", "Ремень поликлиновый", "Ремень поликлиновый", cars);
     }
 
     private void assertSourceKind(long id, String partname, String title, String heading, String cars) {

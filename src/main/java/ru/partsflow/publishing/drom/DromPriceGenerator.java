@@ -172,11 +172,12 @@ public class DromPriceGenerator {
                    -- Первое у применимости — по порядку строк, а не по алфавиту
                    -- (решение владельца 19.10.2026, «как в базон»).
                    -- Импорт таблицы кладёт в part_name даже полный заголовок.
-                   -- Приход записан и у строки без номера объявления и карточки Дрома.
+                   -- Приход отмечает каждую импортированную строку. Номер объявления
+                   -- можно вписать вручную после приёмки, он источника не определяет.
                    COALESCE(dc.drom_kind,
                        CASE WHEN lower(btrim(pn.name)) = lower(p.bazon_part_name)
                             THEN p.bazon_part_name
-                            WHEN p.drom_ad_number IS NULL AND NOT EXISTS (
+                            WHEN NOT EXISTS (
                                 SELECT 1 FROM stock_movement m WHERE m.part_id = p.id
                                  AND m.movement_type = 'INTAKE' AND m.reason = 'Импорт из таблицы'
                             ) THEN pn.name END) AS part_name_text,
