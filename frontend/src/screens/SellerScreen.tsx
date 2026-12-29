@@ -1532,6 +1532,7 @@ function DealCard({
   const [notice, setNotice] = useState<string | null>(null);
   const moves = useMovesEnabled();
   const returnsEnabled = useReturnsEnabled();
+  const [returnSequence, setReturnSequence] = useState(0);
   const returnAttempt = useRef<{ signature: string; key: string } | null>(null);
   const [docs, setDocs] = useState<ReturnDoc[]>([]);
   // Открыт ли подбор нового контрагента. Сделка заводится на «Частном лице»,
@@ -2008,7 +2009,7 @@ function DealCard({
           // Ключ по сделке: панель стоит на одном месте дерева, и без него
           // выбранный склад, причина и брак переезжают в чужую сделку —
           // ровно как переезжали отметки и сообщение до сброса в useEffect.
-          key={deal.id}
+          key={deal.id + ":" + returnSequence}
           chosen={chosen}
           defaultWarehouseId={returnWarehouseDefault(deal)}
           canSell={canReturn}
@@ -2030,12 +2031,15 @@ function DealCard({
               }
               const left = await returnsOf(deal.id);
               if (!mounted.current) return;
-              setPicked([]);
               setNotice(
                 (doc.number === null ? 'Возврат на ' : `Возврат №${doc.number} на `)
                   + `${Number(doc.amount).toLocaleString('ru-RU')} ₽ оформлен.`,
               );
               setDocs(left);
+            }, () => {
+              setPicked([]);
+              returnAttempt.current = null;
+              setReturnSequence((sequence) => sequence + 1);
             })
           }
         />
@@ -2168,7 +2172,7 @@ function DealCard({
     }
   }
 
-  async function act(operation: () => Promise<unknown>): Promise<void> {
+  async function act(operation: () => Promise<unknown>, afterRefresh?: () => void): Promise<void> {
     try {
       await operation();
       // Перечитываем со стороны сервера, а не собираем состояние сами:
@@ -2178,6 +2182,7 @@ function DealCard({
       const fresh = deals.find((d) => d.id === deal.id);
       if (fresh !== undefined) {
         onChanged(fresh);
+        afterRefresh?.();
       }
     } catch (cause) {
       if (!mounted.current) return;

@@ -58,7 +58,7 @@ public class SoldItemsReportService {
      * в окупаемости и сумма этого отчёта назвали бы разные числа.
      */
     private static final String SOLD = """
-             WHERE dl.closed_at IS NOT NULL""";
+             WHERE coalesce(dl.issued_at, dl.closed_at) IS NOT NULL""";
 
     private static final String FROM = """
               FROM v_net_sold_item net
@@ -134,14 +134,14 @@ public class SoldItemsReportService {
             // Сравнение кортежей: порядок задан парой, и продолжать надо
             // по ней же. По одному `id` страница потеряла бы строки —
             // позиция попадает в сделку раньше, чем сделку выдают.
-            cursor = " AND (dl.closed_at, di.id) < (?, ?)";
+            cursor = " AND (coalesce(dl.issued_at, dl.closed_at), di.id) < (?, ?)";
             args.add(Timestamp.from(at.soldAt()));
             args.add(at.itemId());
         }
         args.add(limit + 1);
 
         List<Item> rows = jdbc.query(
-                "SELECT di.id AS item_id, dl.closed_at, dl.id AS deal_id, dl.number AS deal_number,"
+                "SELECT di.id AS item_id, coalesce(dl.issued_at, dl.closed_at) AS sold_at, dl.id AS deal_id, dl.number AS deal_number,"
                         + " p.id AS part_id, p.number AS part_number,"
                         + " p.public_code, p.title,\n"
                         + "       " + CatalogService.CONDITION + " AS condition_word,\n"
@@ -157,11 +157,11 @@ public class SoldItemsReportService {
                         + "       d.number::text AS donor_code\n"
                         + FROM_WITH_SOURCE + "\n"
                         + SOLD + where + cursor + "\n"
-                        + " ORDER BY dl.closed_at DESC, di.id DESC\n"
+                        + " ORDER BY coalesce(dl.issued_at, dl.closed_at) DESC, di.id DESC\n"
                         + " LIMIT ?",
                 (rs, i) -> new Item(
                         rs.getLong("item_id"),
-                        rs.getTimestamp("closed_at").toInstant(),
+                        rs.getTimestamp("sold_at").toInstant(),
                         rs.getLong("deal_id"),
                         rs.getLong("deal_number"),
                         rs.getLong("part_id"),
@@ -286,7 +286,7 @@ public class SoldItemsReportService {
         List<Object> args = new ArrayList<>();
         String where = where(filter, args);
 
-        String sql = "SELECT dl.closed_at, dl.number AS deal_number,\n"
+        String sql = "SELECT coalesce(dl.issued_at, dl.closed_at) AS sold_at, dl.number AS deal_number,\n"
                 + "       p.number AS part_number, p.public_code, p.title,\n"
                 + "       " + CatalogService.CONDITION + " AS condition_word,\n"
                 + "       " + PartNaming.primaryOemSql("p") + ",\n"
@@ -298,7 +298,7 @@ public class SoldItemsReportService {
                 + "       d.number::text AS donor_code\n"
                 + FROM_WITH_SOURCE + "\n"
                 + SOLD + where + "\n"
-                + " ORDER BY dl.closed_at DESC, di.id DESC";
+                + " ORDER BY coalesce(dl.issued_at, dl.closed_at) DESC, di.id DESC";
 
         jdbc.query(connection -> {
             var ps = connection.prepareStatement(sql);
@@ -310,7 +310,7 @@ public class SoldItemsReportService {
             return ps;
         }, rs -> {
             writer.accept(List.of(
-                    day(rs.getTimestamp("closed_at")),
+                    day(rs.getTimestamp("sold_at")),
                     String.valueOf(rs.getLong("deal_number")),
                     String.valueOf(rs.getLong("part_number")),
                     text(rs.getString("title")),
@@ -387,14 +387,14 @@ public class SoldItemsReportService {
     private static String where(Filter filter, List<Object> args) {
         StringBuilder where = new StringBuilder();
         if (filter.from() != null) {
-            where.append(" AND dl.closed_at >= ?");
+            where.append(" AND coalesce(dl.issued_at, dl.closed_at) >= ?");
             args.add(Timestamp.valueOf(filter.from().atStartOfDay()));
         }
         if (filter.to() != null) {
             // Включительно: «по 30 сентября» означает тридцатое целиком,
             // а не полночь перед ним — иначе из отчёта пропадает день,
             // и пропадает молча.
-            where.append(" AND dl.closed_at < ?");
+            where.append(" AND coalesce(dl.issued_at, dl.closed_at) < ?");
             args.add(Timestamp.valueOf(filter.to().plusDays(1).atStartOfDay()));
         }
         if (filter.warehouseId() != null) {

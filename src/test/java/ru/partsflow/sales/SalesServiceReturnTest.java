@@ -333,6 +333,18 @@ class SalesServiceReturnTest extends PostgresTestBase {
             jdbc.update("UPDATE deal_item SET status='RETURNED' WHERE id=?", item);
             return jdbc.update("UPDATE deal SET status='RETURNED' WHERE id=?", deal.getId());
         });
+        var issuedDay = java.time.LocalDate.now().withDayOfMonth(15).minusMonths(2);
+        var refundDay = issuedDay.plusMonths(1);
+        inTenant(() -> jdbc.update("UPDATE deal SET issued_at=?::date + interval '12 hours',"
+                        + " closed_at=?::date + interval '12 hours' WHERE id=?",
+                issuedDay, refundDay, deal.getId()));
+        var issueFilter = new ru.partsflow.reports.SoldItemsReportService.Filter(issuedDay, issuedDay,
+                issueWarehouseId, null, null, null);
+        var refundFilter = new ru.partsflow.reports.SoldItemsReportService.Filter(refundDay, refundDay,
+                issueWarehouseId, null, null, null);
+        assertThat(inTenant(() -> report.page(issueFilter, null, null)).totals().revenue())
+                .isEqualByComparingTo("25.75");
+        assertThat(inTenant(() -> report.page(refundFilter, null, null)).rows()).isEmpty();
         var issued = inTenant(() -> salesService.listDeals(List.of(DealStatus.ISSUED), null, managerId, 20));
         assertThat(issued.items()).singleElement().satisfies(row -> {
             assertThat(row.id()).isEqualTo(deal.getId());

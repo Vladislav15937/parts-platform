@@ -314,14 +314,14 @@ public class OriginReportService {
 
         // Выручка и себестоимость проданного — одним запросом и тем же
         // условием, что и revenue во вьюхе: сделка выдана И позиция выдана.
-        // Дата — момент закрытия сделки; COALESCE на создание нужен затем,
+        // Дата — момент выдачи; COALESCE на создание нужен затем,
         // чтобы выручка не исчезала с оси из-за незаполненной даты: последняя
         // точка обязана сходиться с «Выручено», а не «почти сходиться».
         Map<YearMonth, BigDecimal> revenue = new HashMap<>();
         Map<YearMonth, BigDecimal> soldCost = new HashMap<>();
         jdbc.query("""
                 SELECT to_char(date_trunc('month',
-                           COALESCE(dl.closed_at, dl.created_at)), 'YYYY-MM') AS ym,
+                           COALESCE(dl.issued_at, dl.closed_at, dl.created_at)), 'YYYY-MM') AS ym,
                        sum(net.revenue)  AS revenue,
                        sum(di.cost_price_snapshot * net.quantity)  AS cost
                   FROM deal_item di

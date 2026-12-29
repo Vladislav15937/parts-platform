@@ -153,6 +153,45 @@ describe('источник платежа в возврате денег из к
     }));
   });
 
+  it('сетевой отказ сохраняет черновик и ключ для повтора того же возврата', async () => {
+    sent = stubApi({ status: 'ISSUED', returnable: 3, failFirstReturn: true });
+    render(<SellerScreen canSell rights={rightsAs('SELLER')} company="t_1" memberId={7} />);
+    await openIssuedDeal();
+    const quantity = document.querySelector('input[max]') as HTMLInputElement;
+    const amount = document.querySelector('[placeholder="По цене продажи со скидкой"]') as HTMLInputElement;
+    fireEvent.change(quantity, { target: { value: '1' } });
+    fireEvent.change(amount, { target: { value: '80' } });
+    await submitReturn();
+    await waitFor(() => expect(sent.returnDoc).toBeTruthy());
+    const first = sent.returnDoc;
+    expect(quantity.value).toBe('1');
+    expect(amount.value).toBe('80');
+    await submitReturn();
+    await waitFor(() => expect(document.querySelector('input[max]')).toBeNull());
+    expect(sent.returnDoc).toEqual(first);
+  });
+
+  it('после успеха следующему возврату достаётся доступное количество и пустая сумма', async () => {
+    sent = stubApi({ status: 'ISSUED', returnable: 3 });
+    render(<SellerScreen canSell rights={rightsAs('SELLER')} company="t_1" memberId={7} />);
+    await openIssuedDeal();
+    const quantity = () => document.querySelector('input[max]') as HTMLInputElement;
+    const amount = () => document.querySelector('[placeholder="По цене продажи со скидкой"]') as HTMLInputElement;
+    fireEvent.change(quantity(), { target: { value: '1' } });
+    fireEvent.change(amount(), { target: { value: '80' } });
+    await submitReturn();
+    await waitFor(() => expect(quantity()).toBeNull());
+    fireEvent.click(document.querySelector('.stock-row input[type=checkbox]') as HTMLElement);
+    expect(quantity().value).toBe('2');
+    expect(amount().value).toBe('');
+    expect(reasonInput().value).toBe('');
+    await submitReturn();
+    await waitFor(() => expect(sent.returnDoc).toMatchObject({
+      items: [{ dealItemId: 1, quantity: '2', restocked: true }], reason: '',
+    }));
+    expect(JSON.stringify(sent.returnDoc)).not.toContain('"amount"');
+  });
+
   it('деньги на лицевой счёт — источника нет вовсе', async () => {
     render(<SellerScreen canSell rights={rightsAs('SELLER')} company="t_1" memberId={7} />);
     await openIssuedDeal();
@@ -361,7 +400,9 @@ interface Sent {
   withdraw: unknown;
 }
 
-function stubApi({ status, balance = 0, returnable }: { status: string; balance?: number; returnable?: number | null }): Sent {
+function stubApi({ status, balance = 0, returnable, failFirstReturn = false }: {
+  status: string; balance?: number; returnable?: number | null; failFirstReturn?: boolean;
+}): Sent {
   const sent: Sent = { payment: null, returnDoc: null, topUp: null, withdraw: null };
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -399,14 +440,16 @@ function stubApi({ status, balance = 0, returnable }: { status: string; balance?
         email: null, customerType: 'PERSON' }]);
     }
     if (url.includes('/api/deals?customerId')) {
-      return json([deal(status, returnable)]);
+      return json([deal(status, returnable === 3 && sent.returnDoc ? 2 : returnable)]);
     }
     if (url.includes('/api/deals/19/payments') && method === 'POST') {
       sent.payment = body();
       return json({ id: 1, dealId: 19, amount: '1000', paidAt: '2026-09-05T10:00:00Z' });
     }
     if (url.includes('/api/deals/19/returns') && method === 'POST') {
+      const failed = failFirstReturn && !sent.returnDoc;
       sent.returnDoc = body();
+      if (failed) throw new TypeError('Failed to fetch');
       return json({ id: 3, number: 3, dealId: 19, warehouseId: 2, status: 'COMPLETED',
         amount: '3500', reason: 'не подошла', createdAt: '2026-09-05T10:00:00Z' });
     }
