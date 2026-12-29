@@ -142,5 +142,6 @@
 
     <include file="tenant/120-return-lines.sql" relativeToChangelogFile="true"/>
     <include file="tenant/121-sale-period.sql" relativeToChangelogFile="true"/>
+    <include file="tenant/122-part-bazon-name.sql" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>
