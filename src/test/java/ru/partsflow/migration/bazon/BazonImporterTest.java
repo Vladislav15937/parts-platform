@@ -55,6 +55,8 @@ class BazonImporterTest extends PostgresTestBase {
     private static final String YEAR_REFILL = "t_000918";
     private static final String DONOR_NUMBER = "t_000365";
     private static final String DONOR_STATUS = "t_000391";
+    private static final String SECTION = "t_003871";
+    private static final String BLANK_SECTION = "t_003872";
 
     @Autowired
     private DataSource dataSource;
@@ -69,7 +71,7 @@ class BazonImporterTest extends PostgresTestBase {
     static void migrate() {
         provisionTenants(IMPORT, REPEAT, HEADER, NAMES, BAD_ROW, UNKNOWN, BACKFILL,
                 PARTS_BACKFILL, JUNK_OEM, BROKEN_ROW, NO_PUBLISH, CONDITION_COL,
-                YEAR_TEXT, YEAR_REFILL, DONOR_NUMBER, DONOR_STATUS);
+                YEAR_TEXT, YEAR_REFILL, DONOR_NUMBER, DONOR_STATUS, SECTION, BLANK_SECTION);
     }
 
     @Test
@@ -355,6 +357,68 @@ class BazonImporterTest extends PostgresTestBase {
         assertThat(count(BACKFILL, "donor"))
                 .as("дозаполнение завело вторую машину вместо правки первой")
                 .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Перенос дополняет части адреса нулями при создании и дозаполнении")
+    void canonicalizesImportedSection() throws Exception {
+        String header = "Номер товара;Запчасть;Секция\n";
+        Path donors = donorsFixture();
+        Path first = write("first.csv", header + """
+                501;Стартер;1-02-3-4-05
+                502;Фара;
+                503;Насос;А-01-1
+                """);
+        new BazonImporter(dataSource, SECTION).importAll(donors, first);
+        assertThat(textOf(SECTION, "501", "section")).isEqualTo("01-02-03-04-05");
+        assertThat(textOf(SECTION, "502", "section")).isNull();
+        assertThat(textOf(SECTION, "503", "section")).isEqualTo("А-01-1");
+
+        Path second = write("second.csv", header + """
+                501;Стартер;9-9-9-9-9
+                502;Фара;2 – 3 – 4 – 5 – 6
+                503;Насос;1-1-1-1-1
+                """);
+        new BazonImporter(dataSource, SECTION).importAll(donors, second);
+        assertThat(textOf(SECTION, "501", "section")).isEqualTo("01-02-03-04-05");
+        assertThat(textOf(SECTION, "502", "section")).isEqualTo("02-03-04-05-06");
+        assertThat(textOf(SECTION, "503", "section")).isEqualTo("А-01-1");
+    }
+
+    @Test
+    @DisplayName("Повтор переноса дозаполняет пустой текст секции только адресом по схеме")
+    void fillsBlankSectionWithRecognizedAddress() throws Exception {
+        String header = "Номер товара;Запчасть;Секция\n";
+        Path donors = donorsFixture();
+        Path first = write("first.csv", header + """
+                504;Крыло;
+                505;Капот;
+                506;Фара;
+                507;Насос;
+                """);
+        new BazonImporter(dataSource, BLANK_SECTION).importAll(donors, first);
+        jdbc.update("UPDATE " + BLANK_SECTION + ".part SET section = ''");
+        jdbc.update("UPDATE " + BLANK_SECTION + ".part SET section = ? WHERE legacy_code IN ('505', '506')", " \t");
+
+        Path withoutSection = write("without-section.csv", "Номер товара;Запчасть\n505;Капот\n");
+        ImportReport missing = new BazonImporter(dataSource, BLANK_SECTION).importAll(donors, withoutSection);
+        assertThat(missing.loaded("товаров дополнено")).isZero();
+        assertThat(textOf(BLANK_SECTION, "505", "section")).isEqualTo(" \t");
+
+        Path second = write("second.csv", header + """
+                504;Крыло;4-5-6-7-8
+                505;Капот;5-6-7-8-9
+                506;Фара;
+                507;Насос;А-01-1
+                """);
+        ImportReport report = new BazonImporter(dataSource, BLANK_SECTION).importAll(donors, second);
+        assertThat(textOf(BLANK_SECTION, "504", "section")).isEqualTo("04-05-06-07-08");
+        assertThat(textOf(BLANK_SECTION, "505", "section")).isEqualTo("05-06-07-08-09");
+        assertThat(textOf(BLANK_SECTION, "506", "section")).isEqualTo(" \t");
+        assertThat(textOf(BLANK_SECTION, "507", "section")).isEmpty();
+        assertThat(report.loaded("товаров дополнено")).isEqualTo(2);
+        ImportReport repeat = new BazonImporter(dataSource, BLANK_SECTION).importAll(donors, second);
+        assertThat(repeat.loaded("товаров дополнено")).isZero();
     }
 
     @Test
