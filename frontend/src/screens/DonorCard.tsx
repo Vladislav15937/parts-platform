@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { generationForYear, generationsOf, modelsOf, type VehicleCatalog } from '../catalog/vehicles';
 import type { SupplyRef } from '../reference/reference';
 import { ApiError } from '../api/client';
@@ -16,6 +16,32 @@ import { useMounted } from '../ui/useMounted';
 import { supplyLabel } from './SupplyList';
 import { DonorPhotos } from './DonorPhotos';
 import { donorRows } from './PartDonorView';
+
+export function DonorYearField({ year, onChange, onFinish }: {
+  year: string;
+  onChange: (year: string) => void;
+  onFinish: (previousYear: string, nextYear: string) => void;
+}) {
+  // При замене года с клавиатуры пустая строка и первые цифры ещё не означают
+  // потерю поколения. Сравнить нужно с годом перед началом ввода.
+  const previous = useRef<string | null>(null);
+  function finish(next: string): void {
+    if (previous.current === null) return;
+    onFinish(previous.current, next);
+    previous.current = null;
+  }
+  return <label>
+    Год
+    <input type="number" inputMode="numeric" value={year} placeholder="2012"
+           onChange={(e) => {
+             const next = e.target.value;
+             previous.current ??= year;
+             onChange(next);
+             if (/^\d{4}$/.test(next)) finish(next);
+           }}
+           onBlur={() => finish(year)} />
+  </label>;
+}
 
 /** Словарь руля, КПП и привода: пока грузится, не загрузился, есть. */
 export type VocabularyState = DonorVocabulary | 'loading' | 'failed';
@@ -460,27 +486,28 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
                          options={catalog.brands} onChange={(id) => {
                            setBrandId(id);
                            setModelId(null);
-                           changeGeneration(null);
+                           changeGeneration(null, null);
                          }} />
             <DonorSelect label="Модель" value={modelId} empty="— не выбрана" currentTitle={card.model}
                          options={modelsOf(catalog, brandId)} disabled={brandId === null}
                          onChange={(id) => {
                            setModelId(id);
                            // Пустое значение сохраняет подбор по году до ручного выбора.
-                           changeGeneration(null);
+                           changeGeneration(null, id);
                          }} />
             <DonorSelect label="Поколение" value={generationId} currentTitle={card.generation}
                          empty={automaticGeneration ? `По году · ${automaticGeneration.name}` : '—'}
                          options={generations} disabled={modelId === null}
-                         onChange={changeGeneration} />
+                         onChange={(id) => changeGeneration(id, modelId)} />
           </div>
           {brandId === null && <p className="note">Выберите марку машины.</p>}
           <div className="row">
-            <label>
-              Год
-              <input type="number" inputMode="numeric" value={year} placeholder="2012"
-                     onChange={(e) => setYear(e.target.value)} />
-            </label>
+            <DonorYearField year={year} onChange={setYear} onFinish={(previous, next) => {
+              if (generationId === null) {
+                clearRestylingIfChanged(generationForYear(generations, Number(previous))?.id,
+                  generationForYear(generations, Number(next))?.id);
+              }
+            }} />
             <label>
               Кузов
               <input value={bodyCode} placeholder="ACV40" autoCapitalize="characters"
@@ -521,8 +548,13 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
     </div>
   );
 
-  function changeGeneration(id: number | null): void {
-    if (generationId !== id) setExtra((previous) => ({ ...previous, restyling: '' }));
+  function clearRestylingIfChanged(previous: number | undefined, next: number | undefined): void {
+    if (previous !== next) setExtra((extra) => ({ ...extra, restyling: '' }));
+  }
+
+  function changeGeneration(id: number | null, model: number | null): void {
+    const next = id ?? generationForYear(generationsOf(catalog, model), Number(year))?.id;
+    clearRestylingIfChanged(generationId ?? automaticGeneration?.id, next);
     setGenerationId(id);
   }
 

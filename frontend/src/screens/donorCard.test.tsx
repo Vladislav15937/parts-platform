@@ -42,7 +42,8 @@ describe('карточка машины', () => {
           ],
           models: [{ id: 10, brandId: 1, name: 'Camry' }, { id: 20, brandId: 2, name: 'Note' }],
           generations: [
-            { id: 100, modelId: 10, name: 'XV30' },
+            { id: 100, modelId: 10, name: 'XV30', yearFrom: 2001, yearTo: 2006 },
+            { id: 101, modelId: 10, name: 'XV40', yearFrom: 2006, yearTo: 2011 },
             { id: 200, modelId: 20, name: 'E11', yearFrom: 2000, yearTo: 2009 },
             { id: 201, modelId: 20, name: 'E12', yearFrom: 2010, yearTo: 2020 },
           ],
@@ -281,11 +282,36 @@ describe('карточка машины', () => {
     fireEvent.change(card.getByLabelText('Марка'), { target: { value: '2' } });
     fireEvent.click(card.getByRole('button', { name: 'Изменить: Модель' }));
     fireEvent.change(card.getByLabelText('Модель'), { target: { value: '20' } });
+    fireEvent.change(card.getByLabelText('Рестайлинг'), { target: { value: 'первый' } });
     fireEvent.change(card.getByLabelText('Год'), { target: { value: '2015' } });
     fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
     await waitFor(() => expect(put?.year).toEqual(2015));
-    expect(put?.generationId).toBeNull();
+    expect(put).toMatchObject({ generationId: null, restyling: null });
   });
+  it.each(['2006', '1999', ''])('учитывает настоящее поколение при подборе по году «%s»', async (year) => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
+    fireEvent.click(await screen.findByRole('button', { name: '✎ Изменить' }));
+    const card = within(screen.getByText('Сохранить').closest('.donor-view') as HTMLElement);
+    const restyling = card.getByLabelText<HTMLInputElement>('Рестайлинг');
+    const yearField = card.getByLabelText('Год');
+    fireEvent.click(card.getByRole('button', { name: 'Изменить: Поколение' }));
+    fireEvent.change(card.getByLabelText('Поколение'), { target: { value: '' } });
+    expect(restyling.value).toBe('1 рест.');
+    for (const value of ['', '2', '20', '200', '2004']) {
+      fireEvent.change(yearField, { target: { value } });
+    }
+    expect(restyling.value).toBe('1 рест.');
+    fireEvent.change(yearField, { target: { value: year } });
+    fireEvent.blur(yearField);
+    expect(restyling.value).toBe('');
+    if (year === '2006') fireEvent.change(restyling, { target: { value: '2 рест.' } });
+    fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(put).toMatchObject({
+      generationId: null, restyling: year === '2006' ? '2 рест.' : null,
+    }));
+  });
+
   // Задача 0383: правка года тянет за собой названия деталей машины, и экран
   // называет, сколько их; ноль про позиции не говорит ничего.
   it('правка, переименовавшая позиции, называет их число', async () => {
@@ -352,7 +378,7 @@ function details({ year }: { year: number }) {
       location: 'ряд 2', note: null, partsCount: 12,
     },
     form: {
-      brandId: 1, modelId: 10, generationId: 100, year, bodyCode: 'ACV30',
+      brandId: 1, modelId: 10, generationId: 100, year, bodyCode: 'ACV30', restyling: '1 рест.',
       engineCode: null, steering: 'RIGHT', transmissionType: 'AT', transmissionModel: 'U340E',
       driveType: 'FWD', color: 'Черный', equipmentCode: '500000', vin: null,
       mileageKm: 158000, supplyId: 5, note: null,

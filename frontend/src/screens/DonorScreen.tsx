@@ -20,6 +20,7 @@ import {
   DonorRestylingField,
   DonorSpecFields,
   DonorVideoField,
+  DonorYearField,
   EMPTY_EXTRA,
   EMPTY_SPEC,
   extraBad,
@@ -297,7 +298,7 @@ export function DonorScreen({
             setBrandInput(e.target.value);
             setBrand(null);
             setModelId(null);
-            setGenerationId(null);
+            chooseGeneration(null, null);
           }}
           placeholder="тойота, toyota"
           autoCapitalize="none"
@@ -335,23 +336,15 @@ export function DonorScreen({
       )}
 
       <div className="row">
-        <label>
-          Год
-          <input
-            type="number"
-            inputMode="numeric"
-            value={year}
-            placeholder="2012"
-            onChange={(e) => changeYear(e.target.value)}
-          />
-        </label>
+        <DonorYearField year={year} onChange={setYear} onFinish={(previous, next) =>
+          chooseGeneration(matchGeneration(modelId, next), modelId, next, previous)} />
 
         <label>
           Поколение
           <select
             value={generationId ?? ''}
             onChange={(e) =>
-              chooseGeneration(e.target.value === '' ? null : Number(e.target.value))
+              chooseGeneration(e.target.value === '' ? null : Number(e.target.value), modelId)
             }
             disabled={generations.length === 0}
           >
@@ -749,26 +742,23 @@ export function DonorScreen({
     setBrand(picked);
     setBrandInput(picked.name);
     setModelId(null);
-    chooseGeneration(null);
+    chooseGeneration(null, null);
   }
 
   function pickModel(id: number | null): void {
     setModelId(id);
     // Год уже введён — поколение подставится само, менять его руками незачем.
-    chooseGeneration(matchGeneration(id, year));
-  }
-
-  function changeYear(value: string): void {
-    setYear(value);
-    chooseGeneration(matchGeneration(modelId, value));
+    chooseGeneration(matchGeneration(id, year), id);
   }
 
   /**
    * Рестайлинг принадлежит поколению: сменилось поколение — вписанный
    * рестайлинг про другую машину, и ориентир его стирает («Будет удалено»).
    */
-  function chooseGeneration(id: number | null): void {
-    if (id !== generationId) {
+  function chooseGeneration(id: number | null, model: number | null, nextYear = year, previousYear = year): void {
+    const previous = generationId ?? matchGeneration(modelId, previousYear);
+    const next = id ?? matchGeneration(model, nextYear);
+    if (previous !== next) {
       setExtra((was) => ({ ...was, restyling: '' }));
     }
     setGenerationId(id);
