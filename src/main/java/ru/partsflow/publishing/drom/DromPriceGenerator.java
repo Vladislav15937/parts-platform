@@ -85,10 +85,9 @@ public class DromPriceGenerator {
                    -- если владелец включил её у этой выгрузки. NULL и ноль
                    -- значат «услуги нет», а не «бесплатно».
                    p.installation_price,
-                   -- Вид детали отдельным полем: по нему площадка кладёт товар
-                   -- в раздел. Пока его не было, ей оставалось угадывать
-                   -- по заголовку, а угадывает она не всегда.
-                   kind.name AS part_kind,
+                   -- Написание позиции общее у полного файла и дельты. При отсутствии
+                   -- исходного поля сохраняем прежний справочный вид.
+                   COALESCE(spelling.name, kind.name) AS part_kind,
                    -- Вид детали нужен ещё и числом: по нему решается, уходят
                    -- ли в объявление снимки машины-донора. Решает это
                    -- выгрузка (FeedSettings.donorPhotoKinds), а не позиция,
@@ -172,7 +171,13 @@ public class DromPriceGenerator {
                    -- год текстом как в Bazon и ПЕРВОЕ значение марки и модели.
                    -- Первое у применимости — по порядку строк, а не по алфавиту
                    -- (решение владельца 19.10.2026, «как в базон»).
-                   pn.name       AS part_name_text,
+                   -- Импорт таблицы кладёт в part_name даже полный заголовок.
+                   -- Приход записан и у строки без номера объявления и карточки Дрома.
+                   COALESCE(spelling.name, CASE WHEN p.drom_ad_number IS NULL AND NOT EXISTS (
+                           SELECT 1 FROM stock_movement m WHERE m.part_id = p.id
+                            AND m.movement_type = 'INTAKE' AND m.reason = 'Импорт из таблицы'
+                       ) THEN pn.name END) AS part_name_text,
+                   spelling.name AS source_spelling,
                    p.year_text,
                    ${titleBrand} AS title_brand,
                    ${titleModel} AS title_model,
@@ -268,6 +273,13 @@ public class DromPriceGenerator {
               ) donor_photos ON donor_photos.donor_id = p.donor_id
               LEFT JOIN catalog.part_kind kind ON kind.id = p.part_kind_id
               LEFT JOIN part_name pn ON pn.id = p.part_name_id
+              -- «Вид детали» правится в карточке. Написание строки Bazon относится
+              -- только к её «Запчасти»: при смене наименования берём уже новое.
+              CROSS JOIN LATERAL (SELECT COALESCE(dc.drom_kind,
+                      CASE WHEN p.bazon_part_name IS NOT NULL THEN
+                          CASE WHEN lower(btrim(pn.name)) = lower(p.bazon_part_name)
+                               THEN p.bazon_part_name ELSE pn.name END
+                      END) AS name) spelling
               LEFT JOIN catalog.brand db ON db.id = d.brand_id
               LEFT JOIN catalog.model dm ON dm.id = d.model_id
               LEFT JOIN catalog.generation dg ON dg.id = d.generation_id
@@ -1056,8 +1068,8 @@ public class DromPriceGenerator {
         }
 
         /**
-         * Блок «&lt;Вид&gt; подходит:» позиции: перенесённый из файла Bazon берётся
-         * дословно, а у заведённой у нас собирается по справочнику (задача 0342).
+         * У перенесённого блока строки совместимости дословные, подпись следует за
+         * текущим видом. У заведённой у нас позиции блок собирается по справочнику (0342).
          * Перенесённый сильнее: это текст, который клиент уже видит на Дроме, и
          * «идентично Bazon» — решение владельца; собранный по нашим годам может
          * разойтись с ним на стыке поколений.
@@ -1067,6 +1079,19 @@ public class DromPriceGenerator {
             String json = resultSet.getString("fit_rows");
             String kind = DromTitle.kind(resultSet.getString("part_name_text"),
                     resultSet.getString("part_kind"));
+            String source = resultSet.getString("source_spelling");
+            if (source != null) {
+                kind = DromTitle.capitalize(source);
+                if (carried != null) {
+                    // Только подпись следует за видом. Совместимые автомобили из
+                    // прежнего прайса уже записаны словами продавца, включая переносы.
+                    int end = carried.indexOf('\n');
+                    if (end > 0 && carried.charAt(end - 1) == '\r') {
+                        end--;
+                    }
+                    carried = kind + " подходит:" + (end < 0 ? "" : carried.substring(end));
+                }
+            }
             if (json == null || kind == null) {
                 return carried;
             }

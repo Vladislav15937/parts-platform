@@ -58,6 +58,8 @@ class BazonImporterTest extends PostgresTestBase {
     private static final String SECTION = "t_003871";
     private static final String BLANK_SECTION = "t_003872";
 
+    private static final String SPELLING = "t_002781";
+
     @Autowired
     private DataSource dataSource;
 
@@ -71,7 +73,7 @@ class BazonImporterTest extends PostgresTestBase {
     static void migrate() {
         provisionTenants(IMPORT, REPEAT, HEADER, NAMES, BAD_ROW, UNKNOWN, BACKFILL,
                 PARTS_BACKFILL, JUNK_OEM, BROKEN_ROW, NO_PUBLISH, CONDITION_COL,
-                YEAR_TEXT, YEAR_REFILL, DONOR_NUMBER, DONOR_STATUS, SECTION, BLANK_SECTION);
+                YEAR_TEXT, YEAR_REFILL, DONOR_NUMBER, DONOR_STATUS, SECTION, BLANK_SECTION, SPELLING);
     }
 
     @Test
@@ -542,6 +544,35 @@ class BazonImporterTest extends PostgresTestBase {
                 Integer.class))
                 .as("карточка без наименования не попадёт в разбор нераспознанных")
                 .isZero();
+    }
+
+    @Test
+    @DisplayName("Запчасть хранит регистр каждой строки, повтор восстанавливает только подтверждённое написание")
+    void carriesSpellingPerPart() throws Exception {
+        Path donors = donorsFixture();
+        Path catalog = write("spelling.csv", """
+                Номер товара;Запчасть;Ткацкая (свободно);Ткацкая (резерв);Ткацкая (ожидается)
+                601;насос ABS;1;0;0
+                602;Насос ABS;1;0;0
+                603;Крыло;1;0;0
+                604;Капот;0;0;0
+                """);
+        var importer = new BazonImporter(dataSource, SPELLING);
+        importer.importAll(donors, catalog);
+        assertThat(textOf(SPELLING, "601", "bazon_part_name")).isEqualTo("насос ABS");
+        assertThat(textOf(SPELLING, "602", "bazon_part_name")).isEqualTo("Насос ABS");
+        jdbc.update("UPDATE " + SPELLING + ".part SET bazon_part_name = NULL WHERE number <> 601");
+        Path repeat = write("repeat.csv", java.nio.file.Files.readString(catalog, BazonCsvReader.CHARSET)
+                .replace("603;Крыло", "603;Дверь").replace("601;насос ABS", "601;НАСОС ABS"));
+        ImportReport report = importer.importAll(donors, repeat);
+        assertThat(textOf(SPELLING, "601", "bazon_part_name")).isEqualTo("насос ABS");
+        assertThat(textOf(SPELLING, "602", "bazon_part_name")).isEqualTo("Насос ABS");
+        assertThat(textOf(SPELLING, "603", "bazon_part_name")).isNull();
+        assertThat(textOf(SPELLING, "604", "bazon_part_name")).isNull();
+        assertThat(report.problemCount()).isEqualTo(3);
+        assertThat(report.loaded("товаров дополнено")).isOne();
+        assertThat(importer.importAll(donors, repeat).loaded("товаров дополнено")).isZero();
+        assertThat(qtyOf(SPELLING, "602")).isEqualByComparingTo("1");
     }
 
     @Test

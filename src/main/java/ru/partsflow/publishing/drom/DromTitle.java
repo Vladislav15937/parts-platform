@@ -99,7 +99,12 @@ final class DromTitle {
      */
     static String kind(String partName, String partKind) {
         String kind = collapse(firstNonBlank(partName, partKind));
-        return kind == null ? null : Character.toUpperCase(kind.charAt(0)) + kind.substring(1);
+        return kind == null ? null : capitalize(kind);
+    }
+
+    static String capitalize(String kind) {
+        int first = kind.codePointAt(0);
+        return Character.toString(Character.toUpperCase(first)) + kind.substring(Character.charCount(first));
     }
 
     /** Номер без всех знаков, кроме букв и цифр, заглавными. */

@@ -829,9 +829,9 @@ public final class BazonImporter {
             // вовсе — и «в наличии» осталось бы у карточки, за которой ничего
             // не лежит. У переехавшего клиента таких оказалось десять.
             try (PreparedStatement insertPart = c.prepareStatement("""
-                     INSERT INTO %s.part (%s, category_id, title, legacy_code, is_published,
+                     INSERT INTO %s.part (%s, bazon_part_name, category_id, title, legacy_code, is_published,
                                           condition, status, number)
-                     VALUES (%s, ?, ?, ?, ?, ?, 'DRAFT', COALESCE(?, nextval('%s.part_number_seq')))
+                     VALUES (%s, ?, ?, ?, ?, ?, ?, 'DRAFT', COALESCE(?, nextval('%s.part_number_seq')))
                      ON CONFLICT (legacy_code) WHERE legacy_code IS NOT NULL DO NOTHING
                      RETURNING id, number"""
                      .formatted(schema, partColumns(), partHolders(), schema));
@@ -843,6 +843,16 @@ public final class BazonImporter {
                      UPDATE %s.part SET %s FROM incoming
                       WHERE legacy_code = ? AND (%s) IS DISTINCT FROM (%s)"""
                      .formatted(schema, partAssignments(), partColumns(), partCoalesced()));
+                 PreparedStatement existingPart = c.prepareStatement("""
+                     SELECT p.id, p.bazon_part_name,
+                            p.bazon_part_name IS NULL AND p.part_name_id = ? AND p.number = ?
+                              AND EXISTS (SELECT 1 FROM %s.stock_movement m
+                                           WHERE m.part_id = p.id AND m.movement_type = 'INTAKE'
+                                             AND m.reason = 'Перенос из предыдущей системы') AS confirmed
+                       FROM %s.part p WHERE p.legacy_code = ? FOR UPDATE OF p
+                     """.formatted(schema, schema));
+                 PreparedStatement restoreSpelling = c.prepareStatement("UPDATE " + schema
+                         + ".part SET bazon_part_name = ? WHERE id = ?");
                  PreparedStatement insertMovement = c.prepareStatement("INSERT INTO " + schema + """
                      .stock_movement (part_id, movement_type, qty_delta, to_warehouse_id, reason)
                      VALUES (?, 'INTAKE', ?, ?, 'Перенос из предыдущей системы')""");
@@ -875,7 +885,9 @@ public final class BazonImporter {
 
                         String section = row.get("Секция");
                         var address = StorageAddress.parse(section);
-                        Object[] values = partValues(row, donorSupplies, donors, partNames,
+                        String spelling = row.get("Запчасть");
+                        Long nameId = spelling == null ? null : partNames.get(spelling.toLowerCase().strip());
+                        Object[] values = partValues(row, donorSupplies, donors, nameId,
                                 address.map(StorageAddress::text).orElse(section));
                         ItemNumber wanted = itemNumber(c, row);
                         BazonVehicleMatcher.Result vehicle = matcher.match(row.get("Марка"),
@@ -903,13 +915,18 @@ public final class BazonImporter {
                             // дозаполняем пустое, дописываем номера и ставим
                             // в очередь недостающие снимки. Движения при этом
                             // не повторяются — они бы удвоили остаток.
-                            Long existing = selectId(c, "SELECT id FROM " + schema
-                                    + ".part WHERE legacy_code = ?", row.get("Номер товара"));
+                            setLong(existingPart, 1, nameId);
+                            setLong(existingPart, 2, wanted.parsed());
+                            existingPart.setString(3, row.get("Номер товара"));
                             boolean filled = false;
-                            if (existing != null) {
-                                filled = fillPart(fillPart, values, row.get("Номер товара"), address.isPresent()) > 0;
-                                insertNumbers(insertOem, row, existing, report);
-                                filled |= queuePhotos(insertPhoto, row, existing, report) > 0;
+                            try (ResultSet previous = existingPart.executeQuery()) {
+                                if (previous.next()) {
+                                    long existing = previous.getLong("id");
+                                    filled = restoreSpelling(restoreSpelling, previous, row, report);
+                                    filled |= fillPart(fillPart, values, row.get("Номер товара"), address.isPresent()) > 0;
+                                    insertNumbers(insertOem, row, existing, report);
+                                    filled |= queuePhotos(insertPhoto, row, existing, report) > 0;
+                                }
                             }
                             c.releaseSavepoint(savepoint);
                             report.count(filled
@@ -1055,14 +1072,13 @@ public final class BazonImporter {
 
     /** Значения полей позиции в порядке {@link #PART_FIELDS}. */
     private Object[] partValues(BazonCsvReader.Row row, Map<String, Long> donorSupplies,
-                                Map<String, Long> donors, Map<String, Long> partNames, String section) {
+                                Map<String, Long> donors, Long nameId, String section) {
 
-        String partName = row.get("Запчасть");
         var donorNumber = BazonValueParser.parseDonorNumber(row.get("Номер донора"));
         String donorKey = donorNumber == null ? null : donorNumber.number();
 
         return new Object[] {
-                partName == null ? null : partNames.get(partName.toLowerCase().strip()),
+                nameId,
                 donorKey == null ? null : donors.get(donorKey),
                 donorKey == null ? null : donorSupplies.get(donorKey),
                 row.get("Комментарий"),
@@ -1121,6 +1137,24 @@ public final class BazonImporter {
         }
     }
 
+    // Старый код правится в карточке. Для старых позиций сверяем также номер,
+    // прежнее наименование и приход из переноса до дозаполнения остальных полей.
+    private static boolean restoreSpelling(PreparedStatement restore, ResultSet previous,
+                                           BazonCsvReader.Row row, ImportReport report) throws SQLException {
+        String spelling = row.get("Запчасть");
+        if (spelling == null || spelling.equals(previous.getString("bazon_part_name"))) {
+            return false;
+        }
+        if (!previous.getBoolean("confirmed")) {
+            report.problem(row.lineNumber(), "Написание «Запчасть» в прайсе не обновлено. "
+                    + "Сверьте номер товара и вид детали с перенесённой позицией.");
+            return false;
+        }
+        restore.setString(1, spelling);
+        restore.setLong(2, previous.getLong("id"));
+        return restore.executeUpdate() == 1;
+    }
+
     private Inserted insertPart(PreparedStatement ps, Object[] values, BazonCsvReader.Row row,
                                 java.util.Set<String> unknownPublish,
                                 long categoryId, Long number,
@@ -1130,6 +1164,7 @@ public final class BazonImporter {
         for (int i = 0; i < PART_FIELDS.size(); i++) {
             bind(ps, at++, PART_FIELDS.get(i), values[i]);
         }
+        ps.setString(at++, row.get("Запчасть"));
         ps.setLong(at++, categoryId);
         ps.setString(at++, buildTitle(row, row.get("Запчасть"), chosen));
         // Номер в прежней системе — естественный ключ импорта: по нему повторный
