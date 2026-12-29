@@ -841,10 +841,14 @@ public class SalesService {
                 throw new IllegalStateException("Нет подтверждённого остатка для возврата по этой позиции");
             }
             BigDecimal quantity = request.quantity() == null ? available : request.quantity();
-            if (quantity.signum() <= 0 || quantity.stripTrailingZeros().scale() > 3
-                    || quantity.compareTo(available) > 0) {
-                throw new IllegalArgumentException("Доступно к возврату: %s шт. Количество должно быть положительным, с точностью до тысячной"
-                        .formatted(available.stripTrailingZeros().toPlainString()));
+            if (quantity.signum() <= 0 || quantity.stripTrailingZeros().scale() > 3) {
+                throw new IllegalArgumentException("Количество для «%s» должно быть положительным, с точностью до тысячной"
+                        .formatted(namedPart(item.getPartId())));
+            }
+            if (quantity.compareTo(available) > 0) {
+                throw new IllegalArgumentException("Возвращают больше, чем выдали: «%s», выдано %s, возврат %s. Доступно к возврату: %s шт."
+                        .formatted(namedPart(item.getPartId()), item.getQuantity().stripTrailingZeros().toPlainString(),
+                                quantity.stripTrailingZeros().toPlainString(), available.stripTrailingZeros().toPlainString()));
             }
             BigDecimal before = item.getQuantity().subtract(available);
             // Разность накопленных долей распределяет копейки даже при трёх возвратах по одной.

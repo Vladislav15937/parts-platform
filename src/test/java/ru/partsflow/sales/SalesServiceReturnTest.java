@@ -352,6 +352,14 @@ class SalesServiceReturnTest extends PostgresTestBase {
         });
         assertThat(inTenant(() -> salesService.listDeals(List.of(DealStatus.RETURNED), null, managerId, 20))
                 .items()).isEmpty();
+        for (String invalidQuantity : List.of("0", "-1", "0.0001")) {
+            var invalid = new SalesService.ReturnRequest(item, new BigDecimal(invalidQuantity), null, false);
+            assertThatThrownBy(() -> inTenant(() -> salesService.registerReturn(deal.getId(), returnWarehouseId,
+                    List.of(invalid), null, true, null, managerId)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("должно быть положительным, с точностью до тысячной")
+                    .hasMessageNotContaining("Доступно к возврату");
+        }
         var extra = new SalesService.ReturnRequest(item, new BigDecimal("3"), null, false);
         assertThatThrownBy(() -> inTenant(() -> salesService.registerReturn(deal.getId(), returnWarehouseId,
                 List.of(extra), null, true, null, managerId))).hasMessageContaining("Доступно к возврату: 2");
