@@ -138,6 +138,9 @@ class CatalogEquipmentFileTest extends PostgresTestBase {
                 DRIVE.put(value.name(), part(warehouse, "привод " + value, null, null, value.name()));
             }
             combined = part(warehouse, "руль, коробка и привод", "LEFT", "DCT", "FWD");
+            jdbc.update("""
+                    UPDATE donor SET transmission_model = 'DQ250', equipment_code = 'GLX'
+                    WHERE id = (SELECT donor_id FROM part WHERE id = ?)""", combined[1]);
             for (LongitudinalSide value : LongitudinalSide.values()) {
                 SIDES.put("side_fr:" + value, sided(warehouse, "side_fr", value.name()));
             }
@@ -240,11 +243,13 @@ class CatalogEquipmentFileTest extends PostgresTestBase {
             assertThat(donorCard(entry.getValue()[1]).path("driveType").asText())
                     .as("карточка донора, привод %s", entry.getKey()).isEqualTo(word);
         }
-        // Пример владельца дословно — с разделителями, как в клетке.
+        // У позиции четвёртым значением идёт комплектация донора, модель КПП видна у машины.
         assertThat(screen.get(combined[0])).as("клетка «Комплектация» у донора с рулём, коробкой и приводом")
-                .isEqualTo("Левый руль, Робот DSG, Передний");
+                .isEqualTo("Левый руль, Робот DSG, Передний, GLX");
         assertThat(file.get(combined[0])).as("файл склада у того же донора")
-                .isEqualTo("Левый руль, Робот DSG, Передний");
+                .isEqualTo("Левый руль, Робот DSG, Передний, GLX");
+        assertThat(donorCard(combined[1]).path("transmission").asText())
+                .as("КПП в карточке машины").isEqualTo("Робот DSG, DQ250");
     }
 
     /**

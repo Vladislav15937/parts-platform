@@ -534,7 +534,7 @@ public class CatalogService {
             + ValueWords.sqlSteering("d.steering") + ", "
             + ValueWords.sqlTransmission("d.transmission_type") + ", "
             + ValueWords.sqlDrive("d.drive_type") + ", "
-            + "d.transmission_model, d.equipment_code), ''))";
+            + "d.equipment_code), ''))";
 
     /*
      * Клетки страницы, которые читаются подзапросом, — одним выражением
