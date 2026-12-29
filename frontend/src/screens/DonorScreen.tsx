@@ -20,13 +20,14 @@ import {
   DonorRestylingField,
   DonorSpecFields,
   DonorVideoField,
+  DonorYearField,
   EMPTY_EXTRA,
   EMPTY_SPEC,
   extraBad,
   extraToFields,
   mileageBad,
   specToFields,
-  type DonorExtra,
+  useDonorExtra,
   type DonorSpec,
   type VocabularyState,
 } from './DonorCard';
@@ -119,14 +120,20 @@ export function DonorScreen({
   const [brandInput, setBrandInput] = useState('');
   const [modelId, setModelId] = useState<number | null>(null);
   const [year, setYear] = useState('');
-  const [generationId, setGenerationId] = useState<number | null>(null);
+  const [generationYear, setGenerationYear] = useState('');
+  // «—» остаётся пустым в запросе, а автоматический выбор виден в списке.
+  const [pickedGeneration, setPickedGeneration] = useState<number | null | 'auto'>('auto');
+  const generations = catalog ? generationsOf(catalog, modelId) : [];
+  const automaticId = generationForYear(generations,
+    /^\d{4}$/.test(generationYear) ? Number(generationYear) : null)?.id ?? null;
+  const generationId = pickedGeneration === 'auto' ? automaticId : pickedGeneration;
   const [bodyCode, setBodyCode] = useState('');
   const [engineCode, setEngineCode] = useState('');
   const [vin, setVin] = useState('');
   const [scanning, setScanning] = useState(false);
   const [supplyId, setSupplyId] = useState<number | null>(null);
   const [spec, setSpec] = useState<DonorSpec>(EMPTY_SPEC);
-  const [extra, setExtra] = useState<DonorExtra>(EMPTY_EXTRA);
+  const { extra, setExtra } = useDonorExtra(generationId ?? automaticId);
   // «Стоимость» только при заведении: дальше покупка — запись журнала затрат,
   // и правят её там, а не в форме машины.
   const [cost, setCost] = useState('');
@@ -227,7 +234,6 @@ export function DonorScreen({
           .toLowerCase().includes(needle));
 
   const models = modelsOf(catalog, brand?.id ?? null);
-  const generations = generationsOf(catalog, modelId);
   const suggestions = brand === null ? suggestBrands(catalog.brands, brandInput) : [];
   const vinTouched = vin.trim() !== '';
   const vinBad = vinTouched && !isValidVin(vin);
@@ -297,7 +303,7 @@ export function DonorScreen({
             setBrandInput(e.target.value);
             setBrand(null);
             setModelId(null);
-            setGenerationId(null);
+            setPickedGeneration('auto');
           }}
           placeholder="тойота, toyota"
           autoCapitalize="none"
@@ -335,23 +341,18 @@ export function DonorScreen({
       )}
 
       <div className="row">
-        <label>
-          Год
-          <input
-            type="number"
-            inputMode="numeric"
-            value={year}
-            placeholder="2012"
-            onChange={(e) => changeYear(e.target.value)}
-          />
-        </label>
+        <DonorYearField year={year} generationYear={generationYear} onChange={setYear}
+                        onFinish={(next) => {
+                          setGenerationYear(next);
+                          setPickedGeneration('auto');
+                        }} />
 
         <label>
           Поколение
           <select
             value={generationId ?? ''}
             onChange={(e) =>
-              chooseGeneration(e.target.value === '' ? null : Number(e.target.value))
+              setPickedGeneration(e.target.value === '' ? null : Number(e.target.value))
             }
             disabled={generations.length === 0}
           >
@@ -513,7 +514,8 @@ export function DonorScreen({
                 setBrand(null);
                 setBrandInput('');
                 setModelId(null);
-                setGenerationId(null);
+                setPickedGeneration('auto');
+                setGenerationYear('');
                 setYear('');
                 setBodyCode('');
                 setEngineCode('');
@@ -749,29 +751,13 @@ export function DonorScreen({
     setBrand(picked);
     setBrandInput(picked.name);
     setModelId(null);
-    chooseGeneration(null);
+    setPickedGeneration('auto');
   }
 
   function pickModel(id: number | null): void {
     setModelId(id);
     // Год уже введён — поколение подставится само, менять его руками незачем.
-    chooseGeneration(matchGeneration(id, year));
-  }
-
-  function changeYear(value: string): void {
-    setYear(value);
-    chooseGeneration(matchGeneration(modelId, value));
-  }
-
-  /**
-   * Рестайлинг принадлежит поколению: сменилось поколение — вписанный
-   * рестайлинг про другую машину, и ориентир его стирает («Будет удалено»).
-   */
-  function chooseGeneration(id: number | null): void {
-    if (id !== generationId) {
-      setExtra((was) => ({ ...was, restyling: '' }));
-    }
-    setGenerationId(id);
+    setPickedGeneration('auto');
   }
 
   /**
@@ -791,21 +777,6 @@ export function DonorScreen({
       // Номер не подсказан — поле пустое, сервер выдаст следующий сам.
       if (mounted.current) setSuggested(null);
     }
-  }
-
-  /**
-   * Подбирает поколение по году.
-   *
-   * <p>Год приёмщик знает из документов, а какое это поколение — вопрос,
-   * на который он отвечать не должен. Ошибка тут тихая: деталь уедет
-   * в объявление с чужой применимостью.
-   */
-  function matchGeneration(model: number | null, value: string): number | null {
-    if (catalog === null || model === null || value.length !== 4) {
-      return null;
-    }
-    const matched = generationForYear(generationsOf(catalog, model), Number(value));
-    return matched?.id ?? null;
   }
 
   async function createSupply(): Promise<void> {
@@ -925,14 +896,15 @@ export function DonorScreen({
         body: {
           brandId: brand.id,
           modelId,
-          generationId,
+          // При автоматическом подборе окончательное поколение определяет сервер.
+          generationId: pickedGeneration === 'auto' ? null : pickedGeneration,
           year: year === '' ? null : Number(year),
           bodyCode: bodyCode.trim() === '' ? null : bodyCode.trim(),
           engineCode: engineCode.trim() === '' ? null : engineCode.trim(),
           vin: vin.trim() === '' ? null : vin.trim(),
           ...specToFields(spec),
           supplyId,
-          ...extraToFields(extra),
+          ...extraToFields(extra, generationId ?? automaticId),
           number,
           cost: canRecordCost && cost.trim() !== '' ? Number(cost) : null,
         },
@@ -944,7 +916,8 @@ export function DonorScreen({
       void reloadDonors();
       // Марку оставляем: партию однотипных машин заводят подряд.
       setModelId(null);
-      setGenerationId(null);
+      setPickedGeneration('auto');
+      setGenerationYear('');
       setYear('');
       setBodyCode('');
       setEngineCode('');

@@ -17,6 +17,25 @@ import { supplyLabel } from './SupplyList';
 import { DonorPhotos } from './DonorPhotos';
 import { donorRows } from './PartDonorView';
 
+export function DonorYearField({ year, generationYear, onChange, onFinish }: {
+  year: string;
+  generationYear: string;
+  onChange: (year: string) => void;
+  onFinish: (year: string) => void;
+}) {
+  // При замене года с клавиатуры первые цифры ещё не означают потерю поколения.
+  return <label>
+    Год
+    <input type="number" inputMode="numeric" value={year} placeholder="2012"
+           onChange={(e) => {
+             const next = e.target.value;
+             onChange(next);
+             if (/^\d{4}$/.test(next)) onFinish(next);
+           }}
+           onBlur={() => { if (year !== generationYear) onFinish(year); }} />
+  </label>;
+}
+
 /** Словарь руля, КПП и привода: пока грузится, не загрузился, есть. */
 export type VocabularyState = DonorVocabulary | 'loading' | 'failed';
 
@@ -108,6 +127,22 @@ export const EMPTY_EXTRA: DonorExtra = {
   restyling: '',
 };
 
+export function useDonorExtra(generationId: number | null) {
+  const [extra, setExtra] = useState<DonorExtra>(EMPTY_EXTRA);
+  const [previousGeneration, setPreviousGeneration] = useState(generationId);
+  // Справочник телефона может обновиться в открытой форме. Даже без нового
+  // ввода подбор по году тогда меняет поколение, которому принадлежит слово.
+  if (previousGeneration !== generationId) {
+    setPreviousGeneration(generationId);
+    if (extra.restyling !== '') setExtra({ ...extra, restyling: '' });
+  }
+  function loadExtra(form: DonorFields, generation: number | null): void {
+    setPreviousGeneration(generation);
+    setExtra(extraOf(form));
+  }
+  return { extra, setExtra, loadExtra };
+}
+
 /** Номер донора — целое больше нуля; иначе форма скажет до отправки. */
 export function numberBad(value: string): boolean {
   return value.trim() !== '' && !/^0*[1-9]\d{0,17}$/.test(value.trim());
@@ -127,14 +162,15 @@ export function videoBad(value: string): boolean {
  * заведения шлёт, только если человек его изменил (предложенный номер
  * — подсмотр, и две открытые формы показали бы одно число).
  */
-export function extraToFields(extra: DonorExtra): Pick<DonorFields,
-    'statusId' | 'clientDescription' | 'note' | 'videoUrl' | 'restyling'> {
+export function extraToFields(extra: DonorExtra, generationId: number | null): Pick<DonorFields,
+    'statusId' | 'clientDescription' | 'note' | 'videoUrl' | 'restyling' | 'restylingContext'> {
   return {
     statusId: extra.statusId === '' ? null : Number(extra.statusId),
     clientDescription: orNull(extra.clientDescription),
     note: orNull(extra.note),
     videoUrl: orNull(extra.videoUrl),
     restyling: orNull(extra.restyling),
+    restylingContext: { generationId },
   };
 }
 
@@ -385,10 +421,14 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
   const [generationId, setGenerationId] = useState<number | null>(null);
   const [supplyId, setSupplyId] = useState<number | null>(null);
   const [year, setYear] = useState('');
+  const [generationYear, setGenerationYear] = useState('');
   const [bodyCode, setBodyCode] = useState('');
   const [engineCode, setEngineCode] = useState('');
   const [vin, setVin] = useState('');
-  const [extra, setExtra] = useState<DonorExtra>(EMPTY_EXTRA);
+  const generations = generationsOf(catalog, modelId);
+  const automaticGeneration = generationForYear(generations, Number(generationYear));
+  const effectiveGeneration = generationId ?? automaticGeneration?.id ?? null;
+  const { extra, setExtra, loadExtra } = useDonorExtra(effectiveGeneration);
   const [spec, setSpec] = useState<DonorSpec>(EMPTY_SPEC);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -416,8 +456,6 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
     rows.splice(afterStatus >= 0 ? afterStatus + 1 : beforeBrand >= 0 ? beforeBrand : rows.length,
       0, ['Стоимость', `${details.purchaseCost.toLocaleString('ru-RU')} ₽`]);
   }
-  const generations = generationsOf(catalog, modelId);
-  const automaticGeneration = generationForYear(generations, Number(year));
   const yearBad = year.trim() !== '' && !/^\d{4}$/.test(year.trim());
 
   return (
@@ -460,27 +498,24 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
                          options={catalog.brands} onChange={(id) => {
                            setBrandId(id);
                            setModelId(null);
-                           changeGeneration(null);
+                           setGenerationId(null);
                          }} />
             <DonorSelect label="Модель" value={modelId} empty="— не выбрана" currentTitle={card.model}
                          options={modelsOf(catalog, brandId)} disabled={brandId === null}
                          onChange={(id) => {
                            setModelId(id);
                            // Пустое значение сохраняет подбор по году до ручного выбора.
-                           changeGeneration(null);
+                           setGenerationId(null);
                          }} />
             <DonorSelect label="Поколение" value={generationId} currentTitle={card.generation}
                          empty={automaticGeneration ? `По году · ${automaticGeneration.name}` : '—'}
                          options={generations} disabled={modelId === null}
-                         onChange={changeGeneration} />
+                         onChange={setGenerationId} />
           </div>
           {brandId === null && <p className="note">Выберите марку машины.</p>}
           <div className="row">
-            <label>
-              Год
-              <input type="number" inputMode="numeric" value={year} placeholder="2012"
-                     onChange={(e) => setYear(e.target.value)} />
-            </label>
+            <DonorYearField year={year} generationYear={generationYear} onChange={setYear}
+                            onFinish={setGenerationYear} />
             <label>
               Кузов
               <input value={bodyCode} placeholder="ACV40" autoCapitalize="characters"
@@ -521,21 +556,18 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
     </div>
   );
 
-  function changeGeneration(id: number | null): void {
-    if (generationId !== id) setExtra((previous) => ({ ...previous, restyling: '' }));
-    setGenerationId(id);
-  }
-
   function startEditing(): void {
     setBrandId(form.brandId);
     setModelId(form.modelId);
     setGenerationId(form.generationId);
     setSupplyId(form.supplyId);
-    setYear(form.year === null ? '' : String(form.year));
+    const savedYear = form.year === null ? '' : String(form.year);
+    setYear(savedYear);
+    setGenerationYear(savedYear);
     setBodyCode(form.bodyCode ?? '');
     setEngineCode(form.engineCode ?? '');
     setVin(form.vin ?? '');
-    setExtra(extraOf(form));
+    loadExtra(form, form.generationId ?? generationForYear(generationsOf(catalog, form.modelId), form.year)?.id ?? null);
     setSpec(specOf(form));
     setMessage(null);
     setEditing(true);
@@ -553,7 +585,7 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
         engineCode: orNull(engineCode),
         vin: orNull(vin),
         ...specToFields(spec),
-        ...extraToFields(extra),
+        ...extraToFields(extra, effectiveGeneration),
         // Пустое — «не менять»: снять номер у машины нельзя, сервер его оставит.
         number: extra.number.trim() === '' ? null : Number(extra.number.trim()),
       });

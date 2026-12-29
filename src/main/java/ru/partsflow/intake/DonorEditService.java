@@ -1,5 +1,6 @@
 package ru.partsflow.intake;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.partsflow.inventory.DonorRetitle;
@@ -129,7 +130,7 @@ public class DonorEditService {
         if (change.number() != null && !change.number().equals(donor.getNumber())) {
             donor.setNumber(numbers.assign(change.number(), donorId));
         }
-        donor.setRestyling(text(change.restyling()));
+        donor.setRestyling(RestylingContext.forGeneration(change.restyling(), change.restylingContext(), generation));
         donor.setClientDescription(text(change.clientDescription()));
         donor.setVideoUrl(videoUrl(change.videoUrl()));
         donor.setStatusId(statusOf(change.statusId()));
@@ -230,7 +231,8 @@ public class DonorEditService {
                               @jakarta.validation.constraints.PositiveOrZero Integer mileageKm,
                               Long supplyId, String note,
                               Long number, String restyling, String clientDescription,
-                              String videoUrl, Long statusId) {
+                              String videoUrl, Long statusId,
+                              @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) RestylingContext restylingContext) {
 
         static DonorFields of(Donor donor) {
             return new DonorFields(donor.getBrandId(), donor.getModelId(),
@@ -240,7 +242,7 @@ public class DonorEditService {
                     donor.getEquipmentCode(), donor.getVin(), donor.getMileageKm(),
                     donor.getSupplyId(), donor.getNote(), donor.getNumber(),
                     donor.getRestyling(), donor.getClientDescription(), donor.getVideoUrl(),
-                    donor.getStatusId());
+                    donor.getStatusId(), null);
         }
     }
 

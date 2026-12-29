@@ -29,7 +29,10 @@ describe('форма машины: номер донора и общая инф�
       if (url.includes('/api/catalog/vehicles')) {
         return json({
           loadedAt: new Date().toISOString(),
-          brands: [{ id: 1, slug: 'toyota', name: 'Toyota', nameRu: 'Тойота' }],
+          brands: [
+            { id: 1, slug: 'toyota', name: 'Toyota', nameRu: 'Тойота' },
+            { id: 2, slug: 'nissan', name: 'Nissan', nameRu: 'Ниссан' },
+          ],
           models: [{ id: 10, slug: 'camry', name: 'Camry', brandId: 1 }],
           generations: [
             { id: 100, modelId: 10, name: 'XV30', yearFrom: 2001, yearTo: 2005 },
@@ -153,6 +156,10 @@ describe('форма машины: номер донора и общая инф�
     fireEvent.change(screen.getByLabelText('Модель'), { target: { value: '10' } });
     fireEvent.change(screen.getByLabelText('Год'), { target: { value: '2003' } });
     fireEvent.change(screen.getByLabelText('Рестайлинг'), { target: { value: '1 рест.' } });
+    for (const value of ['', '2', '20', '200', '2004']) {
+      fireEvent.change(screen.getByLabelText('Год'), { target: { value } });
+    }
+    expect(screen.getByLabelText<HTMLInputElement>('Рестайлинг').value).toBe('1 рест.');
     // Год другого поколения — рестайлинг был про прежнее и стирается.
     fireEvent.change(screen.getByLabelText('Год'), { target: { value: '2008' } });
     expect((screen.getByLabelText('Рестайлинг') as HTMLInputElement).value).toBe('');
@@ -164,10 +171,24 @@ describe('форма машины: номер донора и общая инф�
 
     await waitFor(() => expect(posted).not.toBeNull());
     expect(posted).toMatchObject({
-      statusId: 3, generationId: 101, restyling: '2 рест.',
+      statusId: 3, generationId: null, restyling: '2 рест.', restylingContext: { generationId: 101 },
       clientDescription: 'Целая левая сторона', note: 'Синий маркер',
       videoUrl: 'https://youtu.be/abc',
     });
+  });
+
+  it('новая марка без модели не получает рестайлинг прежнего поколения', async () => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    await pickToyota();
+    fireEvent.change(screen.getByLabelText('Модель'), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText('Год'), { target: { value: '2003' } });
+    fireEvent.change(screen.getByLabelText('Рестайлинг'), { target: { value: '1 рест.' } });
+    fireEvent.change(screen.getByPlaceholderText('тойота, toyota'), { target: { value: 'нис' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Nissan/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Завести машину' }));
+    await waitFor(() => expect(posted).toMatchObject({
+      brandId: 2, modelId: null, generationId: null, restyling: null,
+    }));
   });
 
   it('ссылка на видео без адреса — сказано, и завести нельзя', async () => {

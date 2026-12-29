@@ -4,7 +4,22 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { DonorScreen } from './DonorScreen';
 import { PartDonorView } from './PartDonorView';
 import { donorView } from './CatalogScreen';
+import { put as cache, STORE_REFERENCE } from '../storage/db';
 import { defaultQuery } from '../inventory/catalog';
+
+const vehicleCatalog = {
+  brands: [
+    { id: 1, slug: 'toyota', name: 'Toyota', nameRu: 'Тойота' },
+    { id: 2, slug: 'nissan', name: 'Nissan', nameRu: 'Ниссан' },
+  ],
+  models: [{ id: 10, brandId: 1, name: 'Camry' }, { id: 20, brandId: 2, name: 'Note' }],
+  generations: [
+    { id: 100, modelId: 10, name: 'XV30', yearFrom: 2001, yearTo: 2006 },
+    { id: 101, modelId: 10, name: 'XV40', yearFrom: 2006, yearTo: 2011 },
+    { id: 200, modelId: 20, name: 'E11', yearFrom: 2000, yearTo: 2009 },
+    { id: 201, modelId: 20, name: 'E12', yearFrom: 2010, yearTo: 2020 },
+  ],
+};
 
 /**
  * Машина целиком одной формой и правка после заведения (задача 0364).
@@ -22,8 +37,10 @@ describe('карточка машины', () => {
   let renamed: number | undefined;
 
   let release: (() => void) | undefined;
+  let catalogGate: Promise<void> | null;
   let delayPut = false;
   beforeEach(() => {
+    catalogGate = null;
     delayPut = false;
     renamed = 0;
     posted = null;
@@ -34,19 +51,8 @@ describe('карточка машины', () => {
       const url = String(input);
       const method = init?.method ?? 'GET';
       if (url.includes('/api/catalog/vehicles')) {
-        return json({
-          loadedAt: new Date().toISOString(),
-          brands: [
-            { id: 1, slug: 'toyota', name: 'Toyota', nameRu: 'Тойота' },
-            { id: 2, slug: 'nissan', name: 'Nissan', nameRu: 'Ниссан' },
-          ],
-          models: [{ id: 10, brandId: 1, name: 'Camry' }, { id: 20, brandId: 2, name: 'Note' }],
-          generations: [
-            { id: 100, modelId: 10, name: 'XV30' },
-            { id: 200, modelId: 20, name: 'E11', yearFrom: 2000, yearTo: 2009 },
-            { id: 201, modelId: 20, name: 'E12', yearFrom: 2010, yearTo: 2020 },
-          ],
-        });
+        if (catalogGate) await catalogGate;
+        return json(vehicleCatalog);
       }
       if (url.endsWith('/api/intake/donor-vocabulary')) {
         if (vocabularyFails) return json({ message: 'сломалось' }, 500);
@@ -281,11 +287,84 @@ describe('карточка машины', () => {
     fireEvent.change(card.getByLabelText('Марка'), { target: { value: '2' } });
     fireEvent.click(card.getByRole('button', { name: 'Изменить: Модель' }));
     fireEvent.change(card.getByLabelText('Модель'), { target: { value: '20' } });
+    fireEvent.change(card.getByLabelText('Рестайлинг'), { target: { value: 'первый' } });
     fireEvent.change(card.getByLabelText('Год'), { target: { value: '2015' } });
     fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
     await waitFor(() => expect(put?.year).toEqual(2015));
-    expect(put?.generationId).toBeNull();
+    expect(put).toMatchObject({ generationId: null, restyling: null });
   });
+  it.each(['2006', '1999', ''])('учитывает настоящее поколение при подборе по году «%s»', async (year) => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
+    fireEvent.click(await screen.findByRole('button', { name: '✎ Изменить' }));
+    const card = within(screen.getByText('Сохранить').closest('.donor-view') as HTMLElement);
+    const restyling = card.getByLabelText<HTMLInputElement>('Рестайлинг');
+    const yearField = card.getByLabelText('Год');
+    fireEvent.click(card.getByRole('button', { name: 'Изменить: Поколение' }));
+    fireEvent.change(card.getByLabelText('Поколение'), { target: { value: '' } });
+    expect(restyling.value).toBe('1 рест.');
+    for (const value of ['', '2', '20', '200', '2004']) {
+      fireEvent.change(yearField, { target: { value } });
+    }
+    expect(restyling.value).toBe('1 рест.');
+    fireEvent.change(yearField, { target: { value: year } });
+    fireEvent.blur(yearField);
+    expect(restyling.value).toBe('');
+    if (year === '2006') fireEvent.change(restyling, { target: { value: '2 рест.' } });
+    fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(put).toMatchObject({
+      generationId: null, restyling: year === '2006' ? '2 рест.' : null,
+    }));
+  });
+
+  it.each([
+    ['создание', 'ожидается'], ['правка', 'ожидается'],
+    ['создание', 'получен'], ['правка', 'получен'],
+    ['создание', 'недоступен'], ['правка', 'недоступен'],
+  ])('%s при сохранении слова, когда свежий справочник %s', async (mode, refreshState) => {
+    await cache(STORE_REFERENCE, {
+      ...vehicleCatalog, loadedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+      generations: [{ ...vehicleCatalog.generations[0], yearTo: null }],
+    }, 'vehicles');
+    let refresh!: () => void;
+    let fail!: () => void;
+    catalogGate = new Promise<void>((resolve, reject) => {
+      refresh = resolve;
+      fail = () => reject(new Error('нет связи'));
+    });
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    let fields = within(document.body);
+    if (mode === 'правка') {
+      fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
+      fireEvent.click(await screen.findByRole('button', { name: '✎ Изменить' }));
+      fields = within(screen.getByText('Сохранить').closest('.donor-view') as HTMLElement);
+      fireEvent.click(fields.getByRole('button', { name: 'Изменить: Поколение' }));
+      fireEvent.change(fields.getByLabelText('Поколение'), { target: { value: '' } });
+    } else {
+      fireEvent.change(await fields.findByPlaceholderText('тойота, toyota'), { target: { value: 'toy' } });
+      fireEvent.click(await fields.findByRole('button', { name: /Toyota/ }));
+      fireEvent.change(fields.getByLabelText('Модель'), { target: { value: '10' } });
+    }
+    fireEvent.change(fields.getByLabelText('Год'), { target: { value: '2008' } });
+    const restyling = fields.getByLabelText<HTMLInputElement>('Рестайлинг');
+    fireEvent.change(restyling, { target: { value: 'из старого справочника' } });
+    if (refreshState === 'получен') {
+      refresh();
+      await fields.findByRole('option', { name: 'XV40' });
+      expect(restyling.value).toBe('');
+      // Тот же текст разрешено заново вписать уже для другого поколения.
+      fireEvent.change(restyling, { target: { value: 'из старого справочника' } });
+    } else if (refreshState === 'недоступен') {
+      fail();
+    }
+    fireEvent.click(fields.getByRole('button', { name: mode === 'правка' ? 'Сохранить' : 'Завести машину' }));
+    await waitFor(() => expect(mode === 'правка' ? put : posted).toMatchObject({
+      generationId: null, restyling: 'из старого справочника',
+      restylingContext: { generationId: refreshState === 'получен' ? 101 : 100 },
+    }));
+    if (refreshState === 'ожидается') refresh();
+  });
+
   // Задача 0383: правка года тянет за собой названия деталей машины, и экран
   // называет, сколько их; ноль про позиции не говорит ничего.
   it('правка, переименовавшая позиции, называет их число', async () => {
@@ -352,7 +431,7 @@ function details({ year }: { year: number }) {
       location: 'ряд 2', note: null, partsCount: 12,
     },
     form: {
-      brandId: 1, modelId: 10, generationId: 100, year, bodyCode: 'ACV30',
+      brandId: 1, modelId: 10, generationId: 100, year, bodyCode: 'ACV30', restyling: '1 рест.',
       engineCode: null, steering: 'RIGHT', transmissionType: 'AT', transmissionModel: 'U340E',
       driveType: 'FWD', color: 'Черный', equipmentCode: '500000', vin: null,
       mileageKm: 158000, supplyId: 5, note: null,
