@@ -1,6 +1,6 @@
-import { rightsAs } from '../test/rights';
+import { rightsAs, rightsWith } from '../test/rights';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { CatalogScreen } from './CatalogScreen';
 
@@ -29,7 +29,9 @@ describe('память витрины и сброс', () => {
   /** Адреса запросов к самой витрине — по ним виден применённый отбор. */
   let asked: string[] = [];
 
+  let donorRows = false;
   beforeEach(() => {
+    donorRows = false;
     stored = null;
     written = [];
     asked = [];
@@ -53,7 +55,10 @@ describe('память витрины и сброс', () => {
           total: empty ? 0 : 1,
           warehouses: [],
           filterable: ['brand', 'code'],
-          rows: empty ? [] : [catalogRow()],
+          rows: empty ? [] : donorRows ? [
+            { ...catalogRow(), donorId: 7, donorCode: 'старый номер', linkedDonorNumber: '350' },
+            { ...catalogRow(), id: 2, title: 'Дверь', donorCode: '350' },
+          ] : [catalogRow()],
         });
       }
       return json([]);
@@ -63,6 +68,28 @@ describe('память витрины и сброс', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it('по номеру ведёт только к связанной машине, ручное совпадение остаётся текстом', async () => {
+    donorRows = true;
+    stored = { visible: ['title', 'donor'] };
+    const open = vi.fn();
+    render(<CatalogScreen rights={rightsAs('OWNER')} onOpenDonor={open} />);
+    const linked = await screen.findByRole('button', { name: '350' });
+    expect(linked.closest('td')?.textContent).toContain('старый номер');
+    fireEvent.click(linked);
+    expect(open).toHaveBeenCalledWith(7);
+    const manual = screen.getByText('Дверь').closest('tr')!;
+    expect(within(manual).getByText('350').tagName).toBe('TD');
+  });
+
+  it('сотрудник без права на экран машины видит обычную подпись', async () => {
+    donorRows = true;
+    stored = { visible: ['title', 'donor'] };
+    render(<CatalogScreen rights={rightsWith()} onOpenDonor={vi.fn()} />);
+    const label = await screen.findByText('старый номер');
+    expect(label.tagName).toBe('TD');
+    expect(screen.queryByRole('button', { name: '350' })).toBeNull();
   });
 
   it('открывается номером по убыванию — новые сверху, как у Bazon', async () => {

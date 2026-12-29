@@ -38,6 +38,8 @@ export interface CatalogRow {
   engine: string | null;
   year: number | null;
   donorCode: string | null;
+  donorId?: number | null;
+  linkedDonorNumber?: string | null;
   price: number | null;
   installationPrice: number | null;
   color: string | null;

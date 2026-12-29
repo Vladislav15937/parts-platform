@@ -48,7 +48,7 @@ describe('склад с карточки машины', () => {
 
     await waitFor(() => expect(asked.length).toBeGreaterThan(0));
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain('filter=donor:350');
+    expect(asked[0]).toContain('filter=linkedDonor:350');
     expect(asked[0]).toContain('missing=true');
     expect(asked[0], 'прежний отбор по марке остался').not.toContain('brand');
     // Номер отдан и забыт оболочкой: следующее открытие склада — обычное.
@@ -59,7 +59,7 @@ describe('склад с карточки машины', () => {
   it('без номера машины открывается запомненным', async () => {
     render(<CatalogScreen rights={rightsAs('OWNER')} />);
     await waitFor(() => expect(asked.length).toBeGreaterThan(0));
-    expect(asked[0]).not.toContain('donor:');
+    expect(asked[0]).not.toContain('linkedDonor:');
     // Фикстура и правда ставит отбор — иначе проверка выше шла бы вхолостую.
     expect(asked[0]).toContain('filter=brand:Ford');
   });

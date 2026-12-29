@@ -400,8 +400,7 @@ public class CatalogService {
      * «Номер донора»: своё у позиции, иначе номер машины (tenant/108). До задачи
      * 0364 здесь стоял {@code coalesce(legacy_code, public_code)} — у машины,
      * заведённой у нас, это шестнадцатеричный внутренний код, которого
-     * владелец не видел нигде. Тем же выражением ищет «Посмотреть» из карточки
-     * машины: число на плитке и строки, к которым оно ведёт, обязаны сойтись.
+     * владелец не видел нигде. Плитка машины отбирает отдельно по связанной машине.
      */
     static final String DONOR_CODE = PartVehicle.donorCode("d.number::text");
     /**
@@ -997,7 +996,10 @@ public class CatalogService {
         // по виду значения.
         if (columns != null) {
             for (var entry : columns.entrySet()) {
-                String expression = columnExpression(entry.getKey());
+                // Плитке нужны детали связанной машины. Обычный отбор по колонке
+                // также принимает номера, вписанные вручную у позиций без донора.
+                String expression = "linkedDonor".equals(entry.getKey())
+                        ? "d.number::text" : columnExpression(entry.getKey());
                 String value = entry.getValue();
                 // Пустое значение — «условие не задано», а не «равно пустоте»:
                 // отбор по нему не находит ничего, и у выгрузки это пустой
@@ -1791,7 +1793,7 @@ public class CatalogService {
                        + """
                        """ + VEHICLE_BODY + " AS body_code, " + VEHICLE_ENGINE + " AS engine_code, "
                        + VEHICLE_YEAR + " AS year, " + DONOR_CODE + " AS donor_code," + """
-                       p.price, p.installation_price, p.color, p.description, p.note,
+                       p.donor_id, d.number AS linked_donor_number, p.price, p.installation_price, p.color, p.description, p.note,
                        p.manufacturer, p.marking, p.section, p.side_lr, p.side_fr,
                        p.qty_on_hand, p.is_published, p.barcode, p.legacy_code,
                        p.drom_ad_number, p.authenticity,
@@ -1842,7 +1844,8 @@ public class CatalogService {
                         (Integer) rs.getObject("year_from"), (Integer) rs.getObject("year_to"),
                         rs.getString("body_code"), rs.getString("engine_code"),
                         (Integer) rs.getObject("year"),
-                        rs.getString("donor_code"),
+                        rs.getString("donor_code"), (Long) rs.getObject("donor_id"),
+                        rs.getString("linked_donor_number"),
                         rs.getBigDecimal("price"), rs.getBigDecimal("installation_price"),
                         rs.getString("color"), rs.getString("description"), rs.getString("note"),
                         rs.getString("manufacturer"), rs.getString("marking"),
@@ -2231,7 +2234,7 @@ public class CatalogService {
                       String code, String title, String qualityGrade, String condition,
                       String brand, String model, String generation,
                       Integer yearFrom, Integer yearTo, String body, String engine,
-                      Integer year, String donorCode,
+                      Integer year, String donorCode, Long donorId, String linkedDonorNumber,
                       BigDecimal price, BigDecimal installationPrice,
                       String color, String description, String note,
                       String manufacturer, String marking, String section,
@@ -2325,7 +2328,7 @@ public class CatalogService {
         Row withStock(Map<Long, BigDecimal> found, Map<Long, BigDecimal> held, Map<Long, BigDecimal> transit) {
             return new Row(id, number, code, title, qualityGrade, condition, brand, model,
                     generation,
-                    yearFrom, yearTo, body, engine, year, donorCode, price, installationPrice,
+                    yearFrom, yearTo, body, engine, year, donorCode, donorId, linkedDonorNumber, price, installationPrice,
                     color, description, note, manufacturer, marking, section, cellCode,
                     sideLr, sideFr,
                     qty, oem, crosses, photoKey, supply, equipment,

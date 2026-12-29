@@ -76,6 +76,9 @@ describe('карточка машины', () => {
         const saved = details({ year: put.year as number });
         return json({ ...saved, form: { ...saved.form, ...put }, renamed });
       }
+      if (url.endsWith('/api/intake/donors/7/photos')) {
+        return json([1, 2, 3].map(photoId => ({ photoId, main: photoId === 1, url: '/photo/' + photoId })));
+      }
       if (url.endsWith('/api/intake/donors/7')) {
         return json(details({ year: 2003 }));
       }
@@ -151,6 +154,12 @@ describe('карточка машины', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Посмотреть' }));
     expect(opened).toEqual(['350']);
+  });
+
+  it('показывает в открытой со склада карточке все три снимка этой машины', async () => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} openDonorId={7} />);
+    expect(await screen.findAllByAltText('Снимок машины')).toHaveLength(3);
+    expect(screen.getByText('АКПП, U340E')).toBeTruthy();
   });
 
   it('«карандаш» исправляет год, а нетронутое уезжает тем, что лежало', async () => {
@@ -313,7 +322,7 @@ describe('склад с карточки машины', () => {
       { query: { ...base, q: 'фара', missing: false, columns: { brand: 'Ford' } }, visible: ['title'] },
       '350');
 
-    expect(view.query.columns).toEqual({ donor: '350' });
+    expect(view.query.columns).toEqual({ linkedDonor: '350' });
     expect(view.query.q).toBe(base.q);
     // Плитка считает и проданное — без отсутствующих число разошлось бы со строками.
     expect(view.query.missing).toBe(true);

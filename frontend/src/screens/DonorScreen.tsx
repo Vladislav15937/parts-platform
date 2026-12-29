@@ -67,6 +67,7 @@ interface Props {
   onChanged: () => void;
   /** Заводить ожидаемый товар по поставке может владелец (задача 0170). */
   canExpect?: boolean;
+  openDonorId?: number | null;
   /** «N запчастей — Посмотреть»: открыть склад с отбором по машине (задача 0364). */
   onDonorParts?: (donorCode: string) => void;
   /**
@@ -85,7 +86,7 @@ interface CreationPhoto {
 }
 
 export function DonorScreen({
-  reference, online, onChanged, canExpect = false, onDonorParts, canRecordCost = false,
+  reference, online, onChanged, canExpect = false, onDonorParts, canRecordCost = false, openDonorId = null,
 }: Props) {
   // Затраты вносятся по уже заведённой машине: до её появления вкладывать
   // не во что, а после — покупка, эвакуатор и разбор идут отдельными
@@ -145,12 +146,12 @@ export function DonorScreen({
   // только те, с которых можно снимать (в разборе и разобранные),
   // и только что купленной машины в нём нет.
   useEffect(() => {
-    void reloadDonors();
-  }, []);
+    if (openDonorId === null) void reloadDonors();
+  }, [openDonorId]);
 
   useEffect(() => {
-    void suggestNumber();
-  }, []);
+    if (openDonorId === null) void suggestNumber();
+  }, [openDonorId]);
 
   useEffect(() => {
     void donorVocabulary()
@@ -194,6 +195,20 @@ export function DonorScreen({
         </button>
       </section>
     );
+  }
+
+  const renderCard = (id: number) => (
+    <DonorCard donorId={id} vocabulary={vocabulary} online={online}
+               catalog={catalog} supplies={reference.supplies} onParts={onDonorParts}
+               onSaved={() => {
+                 if (!mounted.current) return;
+                 setSupplyRevision((rev) => rev + 1);
+                 if (openDonorId === null) void reloadDonors();
+                 onChanged();
+               }} />
+  );
+  if (openDonorId !== null) {
+    return <section className="card"><h2>Машина</h2>{renderCard(openDonorId)}</section>;
   }
 
   // Ищем по тому же, что видно в строке, плюс VIN: владелец помнит машину
@@ -648,7 +663,10 @@ export function DonorScreen({
                     <button
                       type="button"
                       className="button--ghost"
-                      onClick={() => setPhotosOf(photosOf === donor.id ? null : donor.id)}
+                      onClick={() => {
+                        if (cardOf === donor.id) setCardOf(null);
+                        setPhotosOf(photosOf === donor.id ? null : donor.id);
+                      }}
                     >
                       {photosOf === donor.id ? 'Свернуть' : 'Фото'}
                     </button>
@@ -662,14 +680,7 @@ export function DonorScreen({
                 {cardOf === donor.id && (
                   <tr>
                     <td colSpan={4}>
-                      <DonorCard donorId={donor.id} vocabulary={vocabulary} online={online}
-                                 catalog={catalog} supplies={reference.supplies} onParts={onDonorParts}
-                                 onSaved={() => {
-                                   if (!mounted.current) return;
-                                   setSupplyRevision((rev) => rev + 1);
-                                   void reloadDonors();
-                                   onChanged();
-                                 }} />
+                      {renderCard(donor.id)}
                     </td>
                   </tr>
                 )}
@@ -683,7 +694,7 @@ export function DonorScreen({
                 {/* Снимки — под своей же строкой, по той же причине, что
                     и затраты: блок после таблицы открывался бы у клиента
                     с 441 машиной за одиннадцать экранов вниз. */}
-                {photosOf === donor.id && (
+                {photosOf === donor.id && cardOf !== donor.id && (
                   <tr>
                     <td colSpan={4}>
                       <DonorPhotos donorId={donor.id} title={donorTitle(donor)} />
