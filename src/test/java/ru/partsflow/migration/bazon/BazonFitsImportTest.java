@@ -178,7 +178,9 @@ class BazonFitsImportTest extends PostgresTestBase {
 
         // Файл Дрома: «подходит» стоит перед текстовым блоком, без чужих строк.
         String feed = feed(schema);
-        assertThat(feed).contains("<![CDATA[\n" + FITS_A + "\n\n" + PAYMENT + "]]>");
+        String fitsAndPayment = FITS_A.substring("Фара".length()) + "\n\n" + PAYMENT + "]]>";
+        assertThat(feed).contains("<![CDATA[\nФара левая" + fitsAndPayment,
+                "<![CDATA[\nФара правая" + fitsAndPayment);
 
         // Правка блока доходит до объявлений без правки позиций.
         long blockId = jdbc.queryForObject("SELECT id FROM " + schema + ".text_block", Long.class);
