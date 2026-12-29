@@ -83,7 +83,7 @@ class SchemaSyncTest extends PostgresTestBase {
         // Ровно то, что у клиента, до которого новый changeset не доехал:
         // объекта нет, и в журнале миграций схемы его строки тоже нет.
         migrator.rollbackLast(TENANT, 1);
-        assertThat(salePeriodUsesIssueDate(TENANT)).isFalse();
+        assertThat(hasBazonPartName(TENANT)).isFalse();
 
         SchemaSync.Result before = sync.run(new SchemaSync.Plan(SchemaSync.Mode.CHECK, null));
 
@@ -92,7 +92,7 @@ class SchemaSyncTest extends PostgresTestBase {
                         + "где новый код работает на старой схеме")
                 .isEqualTo(1);
         assertThat(before.problems()).extracting(SchemaSync.Problem::schema).contains(TENANT);
-        assertThat(salePeriodUsesIssueDate(TENANT))
+        assertThat(hasBazonPartName(TENANT))
                 .as("проверка что-то изменила — она обязана только смотреть")
                 .isFalse();
 
@@ -100,7 +100,7 @@ class SchemaSyncTest extends PostgresTestBase {
 
         assertThat(after.exitCode()).isZero();
         assertThat(after.brought()).contains(TENANT);
-        assertThat(salePeriodUsesIssueDate(TENANT)).isTrue();
+        assertThat(hasBazonPartName(TENANT)).isTrue();
         assertThat(versionOf(158)).isEqualTo(migrator.expectedVersion());
         assertThat(sync.run(new SchemaSync.Plan(SchemaSync.Mode.CHECK, null)).exitCode()).isZero();
     }
@@ -130,7 +130,7 @@ class SchemaSyncTest extends PostgresTestBase {
                 new SchemaSync.Plan(SchemaSync.Mode.APPLY, total - 1));
 
         assertThat(down.exitCode()).isZero();
-        assertThat(salePeriodUsesIssueDate(TENANT))
+        assertThat(hasBazonPartName(TENANT))
                 .as("артефакт версии N-1 оставил схему на версии N: пара «код и база» "
                         + "разошлась, а выкладка об этом промолчала")
                 .isFalse();
@@ -141,7 +141,7 @@ class SchemaSyncTest extends PostgresTestBase {
                 .isEqualTo(migrator.expectedVersion());
 
         assertThat(sync.run(SchemaSync.Plan.apply()).exitCode()).isZero();
-        assertThat(salePeriodUsesIssueDate(TENANT)).isTrue();
+        assertThat(hasBazonPartName(TENANT)).isTrue();
     }
 
     @Test
@@ -201,7 +201,7 @@ class SchemaSyncTest extends PostgresTestBase {
         assertThat(migrator.inspect(AHEAD).applied())
                 .as("rollbackCount снял вместо чужих changeset'ов последние свои")
                 .isEqualTo(applied);
-        assertThat(salePeriodUsesIssueDate(AHEAD)).isTrue();
+        assertThat(hasBazonPartName(AHEAD)).isTrue();
     }
 
     @Test
@@ -212,9 +212,9 @@ class SchemaSyncTest extends PostgresTestBase {
 
         migrator.rollbackLast(TENANT, 1);
         migrator.rollbackLast(BROKEN, 1);
-        // Таблица снесена руками: журнал миграций об этом не знает, и накат
-        // последнего changeset'а упирается в отсутствующее отношение.
-        jdbc.execute("DROP TABLE %s.deal_return_item CASCADE".formatted(BROKEN));
+        // Колонку создали вручную, а журнал миграций по-прежнему на N-1.
+        // Последний changeset должен назвать этот сбой и продолжить с соседней схемой.
+        jdbc.execute("ALTER TABLE %s.part ADD COLUMN bazon_part_name text".formatted(BROKEN));
 
         SchemaSync.Result result = sync.run(SchemaSync.Plan.apply());
 
@@ -227,7 +227,7 @@ class SchemaSyncTest extends PostgresTestBase {
                 .as("проход встал на сломанном клиенте — остальные остались "
                         + "на старой схеме из-за чужой поломки")
                 .contains(TENANT);
-        assertThat(salePeriodUsesIssueDate(TENANT)).isTrue();
+        assertThat(hasBazonPartName(TENANT)).isTrue();
     }
 
     @Test
@@ -261,7 +261,7 @@ class SchemaSyncTest extends PostgresTestBase {
         assertThat(result.exitCode()).isEqualTo(1);
         assertThat(result.problems()).singleElement()
                 .satisfies(problem -> assertThat(problem.reason()).contains("неизвестна"));
-        assertThat(salePeriodUsesIssueDate(TENANT)).isTrue();
+        assertThat(hasBazonPartName(TENANT)).isTrue();
     }
 
     @Test
@@ -309,13 +309,13 @@ class SchemaSyncTest extends PostgresTestBase {
                 .isZero();
         assertThat(migrator.inspect(TENANT).applied()).isEqualTo(floor);
         assertThat(versionOf(158)).isEqualTo(migrator.rollbackFloor());
-        assertThat(salePeriodUsesIssueDate(TENANT))
-                .as("вьюхи стоят в наборе после границы — на ней их быть не должно")
+        assertThat(hasBazonPartName(TENANT))
+                .as("колонка написания из Bazon появилась после границы отката")
                 .isFalse();
 
         // Схему возвращаем на вершину: класс делит её между методами.
         assertThat(sync.run(SchemaSync.Plan.apply()).exitCode()).isZero();
-        assertThat(salePeriodUsesIssueDate(TENANT)).isTrue();
+        assertThat(hasBazonPartName(TENANT)).isTrue();
     }
 
     @Test
@@ -374,12 +374,12 @@ class SchemaSyncTest extends PostgresTestBase {
                 id, schema, "sync" + id);
     }
 
-    /** tenant/121 меняет дату периода действующего представления. Имя вьюхи при откате сохраняется. */
-    private boolean salePeriodUsesIssueDate(String schema) {
+    /** Проверяем физическое изменение последнего changeset независимо от записи в журнале. */
+    private boolean hasBazonPartName(String schema) {
         Boolean exists = jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM information_schema.views
-                                WHERE table_schema = ? AND table_name = 'v_manager_sales'
-                                  AND view_definition LIKE '%issued_at%')""",
+                SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                                WHERE table_schema = ? AND table_name = 'part'
+                                  AND column_name = 'bazon_part_name')""",
                 Boolean.class, schema);
         return Boolean.TRUE.equals(exists);
     }
