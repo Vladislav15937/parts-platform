@@ -171,7 +171,7 @@ describe('форма машины: номер донора и общая инф�
 
     await waitFor(() => expect(posted).not.toBeNull());
     expect(posted).toMatchObject({
-      statusId: 3, generationId: 101, restyling: '2 рест.',
+      statusId: 3, generationId: null, restyling: '2 рест.', restylingContext: { generationId: 101 },
       clientDescription: 'Целая левая сторона', note: 'Синий маркер',
       videoUrl: 'https://youtu.be/abc',
     });

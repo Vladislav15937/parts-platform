@@ -274,6 +274,8 @@ export interface DonorFields {
   number: number | null;
   /** Рестайлинг свободным текстом («1 рест.»): справочник его не знает. */
   restyling: string | null;
+  /** Только в запросе: какое поколение видела форма, когда ввели слово. */
+  restylingContext?: { generationId: number | null };
   /** «Описание (для клиента)» — текст для объявления. */
   clientDescription: string | null;
   videoUrl: string | null;

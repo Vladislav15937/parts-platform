@@ -158,7 +158,7 @@ public class IntakeService {
      */
     @Transactional
     public Donor registerDonor(Donor donor, Long supplyId, Long authorId) {
-        return registerDonor(donor, supplyId, null, authorId);
+        return registerDonor(donor, supplyId, null, null, authorId);
     }
 
     /**
@@ -173,12 +173,11 @@ public class IntakeService {
      */
     @Transactional
     public Donor registerDonor(Donor donor, Long supplyId, java.math.BigDecimal cost,
-                               Long authorId) {
+                               RestylingContext restylingContext, Long authorId) {
         if (donor.getStatusId() != null) {
             donorStatuses.require(donor.getStatusId());
         }
         donor.setVideoUrl(DonorEditService.videoUrl(donor.getVideoUrl()));
-        donor.setRestyling(DonorEditService.text(donor.getRestyling()));
         donor.setClientDescription(DonorEditService.text(donor.getClientDescription()));
         if (supplyId != null) {
             requireSupply(supplyId);
@@ -187,6 +186,7 @@ public class IntakeService {
         if (donor.getGenerationId() == null) {
             donor.setGenerationId(vehicles.generationFor(donor.getModelId(), donor.getYear()));
         }
+        donor.setRestyling(RestylingContext.forGeneration(donor.getRestyling(), restylingContext, donor.getGenerationId()));
         donor.setCreatedBy(authorId);
         donor.setNumber(donorNumbers.assign(donor.getNumber(), null));
         Donor saved = donors.saveAndFlush(donor);

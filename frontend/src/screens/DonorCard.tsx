@@ -162,14 +162,15 @@ export function videoBad(value: string): boolean {
  * заведения шлёт, только если человек его изменил (предложенный номер
  * — подсмотр, и две открытые формы показали бы одно число).
  */
-export function extraToFields(extra: DonorExtra): Pick<DonorFields,
-    'statusId' | 'clientDescription' | 'note' | 'videoUrl' | 'restyling'> {
+export function extraToFields(extra: DonorExtra, generationId: number | null): Pick<DonorFields,
+    'statusId' | 'clientDescription' | 'note' | 'videoUrl' | 'restyling' | 'restylingContext'> {
   return {
     statusId: extra.statusId === '' ? null : Number(extra.statusId),
     clientDescription: orNull(extra.clientDescription),
     note: orNull(extra.note),
     videoUrl: orNull(extra.videoUrl),
     restyling: orNull(extra.restyling),
+    restylingContext: { generationId },
   };
 }
 
@@ -426,7 +427,8 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
   const [vin, setVin] = useState('');
   const generations = generationsOf(catalog, modelId);
   const automaticGeneration = generationForYear(generations, Number(generationYear));
-  const { extra, setExtra, loadExtra } = useDonorExtra(generationId ?? automaticGeneration?.id ?? null);
+  const effectiveGeneration = generationId ?? automaticGeneration?.id ?? null;
+  const { extra, setExtra, loadExtra } = useDonorExtra(effectiveGeneration);
   const [spec, setSpec] = useState<DonorSpec>(EMPTY_SPEC);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -583,7 +585,7 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
         engineCode: orNull(engineCode),
         vin: orNull(vin),
         ...specToFields(spec),
-        ...extraToFields(extra),
+        ...extraToFields(extra, effectiveGeneration),
         // Пустое — «не менять»: снять номер у машины нельзя, сервер его оставит.
         number: extra.number.trim() === '' ? null : Number(extra.number.trim()),
       });

@@ -6,6 +6,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -163,6 +165,48 @@ class DonorEditTest extends PostgresTestBase {
                 "Машина: Год выпуска 2003 → 2004",
                 // Руль словом общего словаря, а не кодом RIGHT/LEFT.
                 "Машина: Расположение руля null → Левый руль");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("При сохранении подбор поколения сверяется со справочником формы, в том числе до его обновления")
+    void restylingBelongsToObservedGeneration(boolean editing) throws Exception {
+        long model = jdbc.queryForObject("""
+                SELECT id FROM catalog.model WHERE brand_id = ? AND name = 'Camry' ORDER BY id LIMIT 1
+                """, Long.class, brand);
+        var body = new ObjectMapper().createObjectNode().put("brandId", brand).put("modelId", model)
+                .put("year", 2003).put("restyling", "1 рест.");
+        // Прежний клиент передавал только строку и по-прежнему получает её обратно.
+        long donor = createDonor(body.toString());
+        var first = card(donor).path("form");
+        long oldGeneration = first.required("generationId").longValue();
+        assertThat(first.required("restyling").textValue()).isEqualTo("1 рест.");
+        body.put("year", 2015);
+        var observed = body.putObject("restylingContext").put("generationId", oldGeneration);
+        var fresh = saveForm(editing, donor, body.toString());
+        long generation = fresh.required("generationId").longValue();
+        assertThat(generation).isPositive().isNotEqualTo(oldGeneration);
+        assertThat(fresh.required("restyling").isNull()).as("слово от поколения 2003 года").isTrue();
+
+        observed.put("generationId", generation);
+        assertThat(saveForm(editing, donor, body.toString()).required("restyling").textValue())
+                .as("то же слово явно подтверждено уже для поколения 2015 года").isEqualTo("1 рест.");
+        observed.putNull("generationId");
+        assertThat(saveForm(editing, donor, body.toString()).required("restyling").isNull())
+                .as("в кэше поколения вообще не было, сервер его нашёл").isTrue();
+        body.putNull("modelId");
+        assertThat(saveForm(editing, donor, body.toString()).required("restyling").textValue())
+                .as("поколения нет и в форме, и на сервере").isEqualTo("1 рест.");
+    }
+
+    private JsonNode saveForm(boolean editing, long donor, String body) throws Exception {
+        if (editing) {
+            mvc.perform(put("/api/intake/donors/" + donor).with(csrf()).session(owner)
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isOk());
+            return card(donor).path("form");
+        }
+        return card(createDonor(body)).path("form");
     }
 
     @Test

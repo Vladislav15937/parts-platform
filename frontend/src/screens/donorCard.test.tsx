@@ -317,13 +317,21 @@ describe('карточка машины', () => {
     }));
   });
 
-  it.each(['создание', 'правка'])('обновление справочника меняет поколение и рестайлинг: %s', async (mode) => {
+  it.each([
+    ['создание', 'ожидается'], ['правка', 'ожидается'],
+    ['создание', 'получен'], ['правка', 'получен'],
+    ['создание', 'недоступен'], ['правка', 'недоступен'],
+  ])('%s при сохранении слова, когда свежий справочник %s', async (mode, refreshState) => {
     await cache(STORE_REFERENCE, {
-      ...vehicleCatalog, loadedAt: '2000-01-01',
+      ...vehicleCatalog, loadedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
       generations: [{ ...vehicleCatalog.generations[0], yearTo: null }],
     }, 'vehicles');
     let refresh!: () => void;
-    catalogGate = new Promise<void>((resolve) => { refresh = resolve; });
+    let fail!: () => void;
+    catalogGate = new Promise<void>((resolve, reject) => {
+      refresh = resolve;
+      fail = () => reject(new Error('нет связи'));
+    });
     render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
     let fields = within(document.body);
     if (mode === 'правка') {
@@ -340,14 +348,21 @@ describe('карточка машины', () => {
     fireEvent.change(fields.getByLabelText('Год'), { target: { value: '2008' } });
     const restyling = fields.getByLabelText<HTMLInputElement>('Рестайлинг');
     fireEvent.change(restyling, { target: { value: 'из старого справочника' } });
-    refresh();
-    await fields.findByRole('option', { name: 'XV40' });
-    expect(restyling.value).toBe('');
-    fireEvent.change(restyling, { target: { value: 'обновлённый' } });
+    if (refreshState === 'получен') {
+      refresh();
+      await fields.findByRole('option', { name: 'XV40' });
+      expect(restyling.value).toBe('');
+      // Тот же текст разрешено заново вписать уже для другого поколения.
+      fireEvent.change(restyling, { target: { value: 'из старого справочника' } });
+    } else if (refreshState === 'недоступен') {
+      fail();
+    }
     fireEvent.click(fields.getByRole('button', { name: mode === 'правка' ? 'Сохранить' : 'Завести машину' }));
     await waitFor(() => expect(mode === 'правка' ? put : posted).toMatchObject({
-      generationId: mode === 'правка' ? null : 101, restyling: 'обновлённый',
+      generationId: null, restyling: 'из старого справочника',
+      restylingContext: { generationId: refreshState === 'получен' ? 101 : 100 },
     }));
+    if (refreshState === 'ожидается') refresh();
   });
 
   // Задача 0383: правка года тянет за собой названия деталей машины, и экран

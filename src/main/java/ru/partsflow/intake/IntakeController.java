@@ -186,7 +186,7 @@ public class IntakeController {
         donor.setVideoUrl(request.videoUrl());
         donor.setStatusId(request.statusId());
 
-        Donor saved = intake.registerDonor(donor, request.supplyId(), request.cost(),
+        Donor saved = intake.registerDonor(donor, request.supplyId(), request.cost(), request.restylingContext(),
                 CurrentUser.memberId());
         return ResponseEntity.status(HttpStatus.CREATED).body(DonorView.of(saved));
     }
@@ -366,6 +366,7 @@ public class IntakeController {
                                   за наибольшим; вписанный — если свободен. */
                                Long number,
                                String restyling,
+                               RestylingContext restylingContext,
                                String clientDescription,
                                String videoUrl,
                                Long statusId,

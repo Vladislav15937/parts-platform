@@ -896,14 +896,15 @@ export function DonorScreen({
         body: {
           brandId: brand.id,
           modelId,
-          generationId,
+          // При автоматическом подборе окончательное поколение определяет сервер.
+          generationId: pickedGeneration === 'auto' ? null : pickedGeneration,
           year: year === '' ? null : Number(year),
           bodyCode: bodyCode.trim() === '' ? null : bodyCode.trim(),
           engineCode: engineCode.trim() === '' ? null : engineCode.trim(),
           vin: vin.trim() === '' ? null : vin.trim(),
           ...specToFields(spec),
           supplyId,
-          ...extraToFields(extra),
+          ...extraToFields(extra, generationId ?? automaticId),
           number,
           cost: canRecordCost && cost.trim() !== '' ? Number(cost) : null,
         },
