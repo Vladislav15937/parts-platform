@@ -86,7 +86,8 @@ BEGIN
         RAISE EXCEPTION 'После полного возврата потеряна разница фактических сумм';
     END IF;
     UPDATE deal_return SET amount=94.98 WHERE id=doc;
-    IF NOT EXISTS (SELECT FROM deal_return_item_resolution WHERE return_id=doc AND issue='INVALID' AND deal_item_id IS NULL)
+    IF NOT EXISTS (SELECT FROM deal_return_item_resolution WHERE return_id=doc AND issue='AMOUNT_MISMATCH'
+                    AND deal_item_id IS NULL AND document_amount=94.98 AND amount=95)
        OR EXISTS (SELECT FROM v_net_sold_item WHERE deal_item_id=line) THEN
         RAISE EXCEPTION 'Деньги в документе расходятся со строками, но выручка показана как достоверная';
     END IF;

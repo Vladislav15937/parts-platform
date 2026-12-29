@@ -49,10 +49,12 @@ WITH resolved AS (
     ) c ON true
 ), checked AS (
     SELECT r.*, CASE
+        -- При расхождении известна только общая сумма документа. Этот признак
+        -- получают все его строки, чтобы в сверке взять сумму шапки один раз.
+        WHEN r.status = 'DONE' AND r.document_amount <> r.items_amount THEN 'AMOUNT_MISMATCH'
         WHEN r.sale_line IS NULL AND r.matches > 1 THEN 'AMBIGUOUS'
         WHEN r.sale_line IS NULL THEN 'MISSING'
-        WHEN (r.status = 'DONE' AND (di.status NOT IN ('ISSUED','RETURNED')
-            OR r.document_amount <> r.items_amount))
+        WHEN (r.status = 'DONE' AND di.status NOT IN ('ISSUED','RETURNED'))
             OR r.quantity = 'NaN' OR di.quantity = 'NaN' OR r.amount = 'NaN' OR r.amount < 0
             OR r.quantity > di.quantity OR (r.status = 'DONE'
                 AND sum(r.quantity) FILTER (WHERE r.status = 'DONE') OVER (PARTITION BY r.sale_line) > di.quantity)
@@ -62,12 +64,12 @@ WITH resolved AS (
     LEFT JOIN ${tenant.schema}.deal_item di ON di.id = r.sale_line
 )
 SELECT return_item_id, return_id, deal_id, part_id, CASE WHEN issue IS NULL THEN sale_line END AS deal_item_id,
-       quantity, amount, restocked, status, issue
+       quantity, amount, restocked, status, issue, document_amount
 FROM checked
 UNION ALL
 -- Самая ранняя модель хранила позицию в шапке; выставленный миграцией DRAFT
 -- не доказывает ни завершения, ни отсутствия старого возврата.
-SELECT NULL::bigint, r.id, r.deal_id, r.part_id, NULL::bigint, r.quantity, r.amount, r.restocked, r.status, 'INVALID'
+SELECT NULL::bigint, r.id, r.deal_id, r.part_id, NULL::bigint, r.quantity, r.amount, r.restocked, r.status, 'INVALID', r.amount
 FROM ${tenant.schema}.deal_return r
 WHERE (r.part_id IS NOT NULL OR r.status = 'DONE')
   AND NOT EXISTS (SELECT FROM ${tenant.schema}.deal_return_item i WHERE i.return_id = r.id);
