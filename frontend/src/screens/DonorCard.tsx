@@ -14,6 +14,7 @@ import {
 import { plural } from '../ui/plural';
 import { useMounted } from '../ui/useMounted';
 import { supplyLabel } from './SupplyList';
+import { DonorPhotos } from './DonorPhotos';
 import { donorRows } from './PartDonorView';
 
 /** Словарь руля, КПП и привода: пока грузится, не загрузился, есть. */
@@ -364,7 +365,8 @@ function DonorSelect({ label, value, options, currentTitle, empty, search, disab
 }
 
 /** Карточка машины, её позиции и форма исправления после заведения. */
-export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onParts, onSaved }: {
+export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onParts, onSaved, canManagePhotos }: {
+  canManagePhotos: boolean;
   catalog: VehicleCatalog;
   supplies: SupplyRef[];
   donorId: number;
@@ -444,6 +446,7 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
               </div>
             ))}
           </dl>
+          <DonorPhotos canManage={canManagePhotos} donorId={donorId} title={`№${card.code}`} />
           {details.purchaseCost != null && <p className="note">Стоимость — сумма записей «Покупка»</p>}
         </>
       ) : (

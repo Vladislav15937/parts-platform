@@ -91,6 +91,8 @@ function HomeWorkspace() {
   // «N запчастей — Посмотреть» с карточки машины: номер машины едет на склад
   // тем же приёмом, что номер сделки на продажу, — состоянием оболочки.
   const [donorFilter, setDonorFilter] = useState<string | null>(null);
+  const [openDonorId, setOpenDonorId] = useState<number | null>(null);
+  const [catalogVisit, setCatalogVisit] = useState(0);
   // Оба входа в продажу подбирают одну сделку; уход со вкладки не теряет склад.
   const [basketLines, setBasketLines] = useState<BasketLine[]>([]);
   useEffect(() => setBasketLines([]), [company]);
@@ -199,7 +201,7 @@ function HomeWorkspace() {
               ].filter((c) => c !== '').join(' ')}
               title={open ? undefined : reasonOf(item, titles)}
               aria-label={open ? undefined : `${item.label} — ${reasonOf(item, titles)}`}
-              onClick={() => setTab(item.id)}
+              onClick={() => { setOpenDonorId(null); setTab(item.id); }}
             >
               {item.label}{open && count > 0 && ` · ${count}`}
             </button>
@@ -257,21 +259,31 @@ function HomeWorkspace() {
 
       {!locked && tab === 'donor' &&
         (status.kind === 'ready' ? (
-          <DonorScreen
-            reference={status.reference}
-            online={connected}
-            canExpect={rights.has('supply.expected')}
-            canRecordCost={rights.has('donor.costs')}
-            onDonorParts={(donorCode) => {
-              setDonorFilter(donorCode);
+          <>
+            {openDonorId !== null && <button type="button" onClick={() => {
+              setOpenDonorId(null);
               setTab('catalog');
-            }}
-            onChanged={() => {
-              // Справочники приёмки перечитаются сами: машина попадает
-              // в список на экране деталей, когда её ставят в разбор.
-              void refreshReference();
-            }}
-          />
+            }}>Вернуться к складу</button>}
+            <DonorScreen
+              openDonorId={openDonorId}
+              reference={status.reference}
+              online={connected}
+              canExpect={rights.has('supply.expected')}
+              canRecordCost={rights.has('donor.costs')}
+              canManagePhotos={rights.has('photos.manage')}
+              onDonorParts={(donorCode) => {
+                setOpenDonorId(null);
+                setCatalogVisit((visit) => visit + 1);
+                setDonorFilter(donorCode);
+                setTab('catalog');
+              }}
+              onChanged={() => {
+                // Справочники приёмки перечитаются сами: машина попадает
+                // в список на экране деталей, когда её ставят в разбор.
+                void refreshReference();
+              }}
+            />
+          </>
         ) : (
           <p className="note">Справочники не загружены. Откройте вкладку «Справочники».</p>
         ))}
@@ -347,11 +359,15 @@ function HomeWorkspace() {
         />
       )}
 
-      {!locked && tab === 'catalog' && (
-        <CatalogScreen rights={rights} donorFilter={donorFilter}
-                       basketLines={basketLines} onBasketChange={setBasketLines}
-                       onOpenBasket={() => setTab('sales')}
-                       onDonorFilterUsed={() => setDonorFilter(null)} />
+      {!locked && (tab === 'catalog' || (tab === 'donor' && openDonorId !== null)) && (
+        <div hidden={tab !== 'catalog'}>
+          <CatalogScreen key={catalogVisit} rights={rights} active={tab === 'catalog'}
+                         onOpenDonor={(id) => { setOpenDonorId(id); setTab('donor'); }}
+                         donorFilter={donorFilter}
+                         basketLines={basketLines} onBasketChange={setBasketLines}
+                         onOpenBasket={() => setTab('sales')}
+                         onDonorFilterUsed={() => setDonorFilter(null)} />
+        </div>
       )}
 
       {!locked && tab === 'wheels' && (

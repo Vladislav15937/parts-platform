@@ -77,11 +77,13 @@ const WHOLE_PRINT_PAGE = 200;
 
 /** Название колонки для чипа отбора: ключ ничего не говорит владельцу. */
 function columnTitle(key: string): string {
+  if (key === 'linkedDonor') return 'Номер донора';
   return COLUMNS.find((c) => c.key === key)?.title ?? key;
 }
 
-export function CatalogScreen(props: Omit<Parameters<typeof CatalogContent>[0], 'archived'>) {
+export function CatalogScreen(props: Omit<Parameters<typeof CatalogContent>[0], 'archived' | 'onArchiveParts'>) {
   const [archived, setArchived] = useState(false);
+  const [fromArchive, setFromArchive] = useState<string | null>(null);
   return <>
     <div className="tabs">
       <button type="button" className={!archived ? 'tab tab--active' : 'tab'}
@@ -89,18 +91,24 @@ export function CatalogScreen(props: Omit<Parameters<typeof CatalogContent>[0], 
       <button type="button" className={archived ? 'tab tab--active' : 'tab'}
         onClick={() => setArchived(true)}>Архив</button>
     </div>
-    <CatalogContent {...props} key={String(archived)} archived={archived} />
+    <CatalogContent {...props} key={String(archived)} archived={archived}
+      donorFilter={fromArchive ?? props.donorFilter ?? null}
+      onDonorFilterUsed={() => { setFromArchive(null); props.onDonorFilterUsed?.(); }}
+      onArchiveParts={(code) => { setFromArchive(code); setArchived(false); }} />
   </>;
 }
 
-function CatalogContent({ archived = false, rights, donorFilter = null, onDonorFilterUsed,
+function CatalogContent({ archived = false, active = true, rights, donorFilter = null, onDonorFilterUsed, onOpenDonor, onArchiveParts,
   basketLines, onBasketChange, onOpenBasket,
 }: {
   rights: Rights;
   archived?: boolean;
+  active?: boolean;
   basketLines?: BasketLine[];
   onBasketChange?: (lines: BasketLine[]) => void;
   onOpenBasket?: () => void;
+  onArchiveParts: (code: string) => void;
+  onOpenDonor?: (id: number) => void;
   /**
    * Открыт с карточки машины («N запчастей — Посмотреть», задача 0364):
    * склад с отбором по её номеру поверх запомненной настройки.
@@ -261,8 +269,8 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
   }, [mounted]);
 
   useEffect(() => {
-    if (restored) load(query);
-  }, [restored, load, query]);
+    if (restored && active) load(query);
+  }, [restored, active, load, query]);
 
   /** Помнит ровно то, что сейчас на экране: порядок, отборы, колонки. */
   function remember(nextQuery: CatalogQuery, nextVisible: string[]) {
@@ -302,13 +310,30 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
     remember(query, next);
   }
 
-  // Постоянные колонки не зависят от сохранённого выбора: настройка могла
-  // быть записана до их появления.
+  const columnFilters = { ...query.columns };
+  if (query.columns.linkedDonor !== undefined) columnFilters.donor = query.columns.linkedDonor;
+  // Постоянные колонки не зависят от сохранённого выбора.
   const columns = COLUMNS.filter((c) => c.fixed === true || visible.includes(c.key));
   const warehouses = page?.warehouses ?? [];
   const pages = page === null ? 0 : Math.ceil(page.total / SIZE);
   const canLabel = rights.has('part.cell');
   const tooManyToLabel = whole && (page?.total ?? 0) > WHOLE_PRINT_LIMIT;
+
+  function donorCell({ donorId, donorCode, linkedDonorNumber }: CatalogRow) {
+    if (donorId == null || !linkedDonorNumber || !onOpenDonor) {
+      return donorCode ?? '';
+    }
+    // Прежняя ручная подпись могла пережить привязку. Оставляем её текстом,
+    // а для перехода показываем номер, который действительно стоит у машины.
+    return <>{donorCode !== linkedDonorNumber && donorCode ? donorCode + ' · ' : ''}
+      {rights.has('intake.receive')
+        ? <button type="button" className="mark__link" onClick={(event) => {
+            event.stopPropagation();
+            onOpenDonor(donorId);
+          }}>{linkedDonorNumber}</button>
+        : <LockedAction permission="intake.receive" label={linkedDonorNumber} className="mark__link" />}
+    </>;
+  }
 
   /** Окно печати: строки отмеченного сразу, весь отбор — догрузкой. */
   function startLabels() {
@@ -608,7 +633,7 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
         <ColumnMenu
           column={menuFor}
           at={menuAt}
-          chosen={query.columns[menuFor]}
+          chosen={columnFilters[menuFor]}
           filterable={canFilter(menuFor)}
           sortable={sortOfColumn(menuFor)}
           sort={query.sort}
@@ -620,6 +645,7 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
           }}
           onPick={(value) => {
             const chosenColumns = { ...query.columns };
+            if (menuFor === 'donor') delete chosenColumns.linkedDonor;
             if (value === null) delete chosenColumns[menuFor];
             else chosenColumns[menuFor] = value;
             change({ columns: chosenColumns, page: 0 });
@@ -652,10 +678,14 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
           // и почему, на экране не написано нигде, а снять его нечем.
           onDonorParts={(donorCode) => {
             setCard(null);
-            if (!visible.includes('donor')) {
-              toggleColumn('donor');
+            if (archived) {
+              onArchiveParts(donorCode);
+              return;
             }
-            change({ columns: { ...query.columns, donor: donorCode } });
+            const next = donorView({ query, visible }, donorCode);
+            setVisible(next.visible);
+            setQuery(next.query);
+            remember(next.query, next.visible);
           }}
         />
       )}
@@ -824,7 +854,7 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
                     key={column.key}
                     className={
                       [column.numeric ? 'num' : '',
-                       query.columns[column.key] !== undefined
+                       columnFilters[column.key] !== undefined
                          || query.words[column.key] !== undefined ? 'th--filtered' : '']
                         .filter((c) => c !== '').join(' ') || undefined
                     }
@@ -877,8 +907,8 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
                       {column.sort === query.sort ? (query.desc ? '↓' : '↑') : '▾'}
                     </button>
                     )}
-                    {query.columns[column.key] !== undefined && (
-                      <div className="th__value">«{query.columns[column.key]}»</div>
+                    {columnFilters[column.key] !== undefined && (
+                      <div className="th__value">«{columnFilters[column.key]}»</div>
                     )}
                     {query.words[column.key] !== undefined && (
                       <div className="th__value">~{query.words[column.key]}</div>
@@ -957,7 +987,7 @@ function CatalogContent({ archived = false, rights, donorFilter = null, onDonorF
                               />
                             </span>
                           )
-                        : column.value(row)}
+                        : column.key === 'donor' ? donorCell(row) : column.value(row)}
                       {column.key === 'title' && conditionAside(row, visible) !== null && (
                         <span className="title-aside">{conditionAside(row, visible)}</span>
                       )}
@@ -1080,7 +1110,7 @@ function describe(cause: unknown, fallback: string): string {
  */
 export function donorView(view: CatalogView, donorCode: string): CatalogView {
   return {
-    query: { ...withoutFilters(view.query), missing: true, columns: { donor: donorCode } },
+    query: { ...withoutFilters(view.query), missing: true, columns: { linkedDonor: donorCode } },
     visible: view.visible.includes('donor') ? view.visible : [...view.visible, 'donor'],
   };
 }

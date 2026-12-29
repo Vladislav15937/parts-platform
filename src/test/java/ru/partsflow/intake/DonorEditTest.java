@@ -203,12 +203,18 @@ class DonorEditTest extends PostgresTestBase {
     void partsCountMatchesTheCatalog() throws Exception {
         long donor = createDonor("{\"brandId\":%d,\"year\":2007}");
         startDismantling(donor);
-        receive(donor, "Фара");
+        long withManualCode = receive(donor, "Фара");
         receive(donor, "Дверь");
-        receive(donor, "Капот");
+        long archived = receive(donor, "Капот");
+        String code = card(donor).path("card").path("code").asText();
         // Колесо, снятое с той же машины: у него своя вкладка, в список склада
         // оно не попадает — и в число плитки, ведущей туда, не входит.
         inTenant(() -> {
+            jdbc.update("UPDATE part SET is_archived = true WHERE id = ?", archived);
+            jdbc.update("UPDATE part SET manual_donor_code = 'Старый номер' WHERE id = ?", withManualCode);
+            jdbc.update("""
+                    INSERT INTO part (category_id, title, price, qty_on_hand, manual_donor_code)
+                    VALUES (1, 'Ручной номер', 2000, 1, ?)""", code);
             Long wheel = jdbc.queryForObject("""
                     INSERT INTO part (category_id, title, price, product_line, qty_on_hand, donor_id)
                     VALUES (1, 'Шина с машины', 3000, 'WHEEL', 1, ?) RETURNING id""",
@@ -219,18 +225,32 @@ class DonorEditTest extends PostgresTestBase {
 
         JsonNode card = card(donor).path("card");
         int count = card.path("partsCount").asInt();
-        String code = card.path("code").asText();
-        assertThat(count).isEqualTo(3);
+        assertThat(count).isEqualTo(2);
 
         // Тем же отбором, каким ведёт «Посмотреть»: колонка «Номер донора»
         // и отсутствующие тоже — снятое и проданное с машины в счёт входит.
         JsonNode page = json(mvc.perform(get("/api/parts/catalog")
-                        .param("filter", "donor:" + code).param("missing", "true")
+                        .param("filter", "linkedDonor:" + code).param("missing", "true")
                         .session(owner))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        assertThat(page.path("rows")).hasSize(2).allSatisfy(row -> {
+            assertThat(row.path("donorId").asLong()).isEqualTo(donor);
+            assertThat(row.path("linkedDonorNumber").asText()).isEqualTo(code);
+        });
+        assertThat(page.path("rows")).anySatisfy(row ->
+                assertThat(row.path("donorCode").asText()).isEqualTo("Старый номер"));
         assertThat(page.path("total").asInt())
                 .as("число на плитке разошлось с числом строк, к которым она ведёт")
                 .isEqualTo(count);
+
+        JsonNode ordinary = json(mvc.perform(get("/api/parts/catalog")
+                        .param("filter", "donor:" + code).param("missing", "true").session(owner))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        assertThat(ordinary.path("rows")).anySatisfy(row -> {
+            assertThat(row.path("title").asText()).isEqualTo("Ручной номер");
+            assertThat(row.path("donorId").isNull()).isTrue();
+            assertThat(row.path("linkedDonorNumber").isNull()).isTrue();
+        });
     }
 
     @Test
@@ -258,14 +278,15 @@ class DonorEditTest extends PostgresTestBase {
                 .andExpect(status().isOk());
     }
 
-    private void receive(long donor, String name) throws Exception {
-        mvc.perform(post("/api/intake/receipts").with(csrf()).session(owner)
+    private long receive(long donor, String name) throws Exception {
+        var result = mvc.perform(post("/api/intake/receipts").with(csrf()).session(owner)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"requestId":"edit-%d","warehouseId":%d,"donorId":%d,
                                  "items":[{"rawName":"%s","quantity":1,"price":5000}]}"""
                                 .formatted(System.nanoTime(), warehouse, donor, name)))
-                .andExpect(status().isCreated());
+                .andExpect(status().isCreated()).andReturn();
+        return json(result.getResponse().getContentAsByteArray()).path("parts").get(0).path("id").asLong();
     }
 
     private JsonNode card(long donor) throws Exception {
@@ -278,7 +299,7 @@ class DonorEditTest extends PostgresTestBase {
     private List<String> equipmentOfParts(long donor) throws Exception {
         String code = card(donor).path("card").path("code").asText();
         JsonNode page = json(mvc.perform(get("/api/parts/catalog")
-                        .param("filter", "donor:" + code).session(owner))
+                        .param("filter", "linkedDonor:" + code).session(owner))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
         List<String> found = new ArrayList<>();
         page.path("rows").forEach(row -> found.add(row.path("equipment").asText()));

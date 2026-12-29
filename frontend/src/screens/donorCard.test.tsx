@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { DonorScreen } from './DonorScreen';
+import { PartDonorView } from './PartDonorView';
 import { donorView } from './CatalogScreen';
 import { defaultQuery } from '../inventory/catalog';
 
@@ -75,6 +76,9 @@ describe('карточка машины', () => {
         if (delayPut) await new Promise<void>(resolve => { release = resolve; });
         const saved = details({ year: put.year as number });
         return json({ ...saved, form: { ...saved.form, ...put }, renamed });
+      }
+      if (url.endsWith('/api/intake/donors/7/photos')) {
+        return json([1, 2, 3].map(photoId => ({ photoId, main: photoId === 1, url: '/photo/' + photoId })));
       }
       if (url.endsWith('/api/intake/donors/7')) {
         return json(details({ year: 2003 }));
@@ -151,6 +155,23 @@ describe('карточка машины', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Посмотреть' }));
     expect(opened).toEqual(['350']);
+  });
+
+  it('показывает в открытой со склада карточке все три снимка этой машины', async () => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} openDonorId={7} canManagePhotos={false} />);
+    expect(await screen.findAllByAltText('Снимок машины')).toHaveLength(3);
+    const photos = within(screen.getByText(/Фотографии машины: №350/).parentElement!);
+    expect((photos.getByLabelText('Добавить фото машины') as HTMLInputElement).disabled).toBe(true);
+    for (const action of photos.getAllByRole('button')) expect((action as HTMLButtonElement).disabled).toBe(true);
+    expect(photos.getByText(/Нет права/)).toBeTruthy();
+    expect(screen.getByText('АКПП, U340E')).toBeTruthy();
+  });
+
+  it('с архивной позиции можно посмотреть одну оставшуюся активную деталь машины', () => {
+    const open = vi.fn();
+    render(<PartDonorView archived donor={{ ...details({ year: 2003 }).card, partsCount: 1 }} onParts={open} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Посмотреть' }));
+    expect(open).toHaveBeenCalledWith('350');
   });
 
   it('«карандаш» исправляет год, а нетронутое уезжает тем, что лежало', async () => {
@@ -313,7 +334,7 @@ describe('склад с карточки машины', () => {
       { query: { ...base, q: 'фара', missing: false, columns: { brand: 'Ford' } }, visible: ['title'] },
       '350');
 
-    expect(view.query.columns).toEqual({ donor: '350' });
+    expect(view.query.columns).toEqual({ linkedDonor: '350' });
     expect(view.query.q).toBe(base.q);
     // Плитка считает и проданное — без отсутствующих число разошлось бы со строками.
     expect(view.query.missing).toBe(true);

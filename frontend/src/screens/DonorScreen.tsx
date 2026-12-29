@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
+import { LockedAction } from '../ui/LockedAction';
 import { ApiError, request } from '../api/client';
 import {
   generationForYear,
@@ -67,6 +68,7 @@ interface Props {
   onChanged: () => void;
   /** Заводить ожидаемый товар по поставке может владелец (задача 0170). */
   canExpect?: boolean;
+  openDonorId?: number | null;
   /** «N запчастей — Посмотреть»: открыть склад с отбором по машине (задача 0364). */
   onDonorParts?: (donorCode: string) => void;
   /**
@@ -75,6 +77,7 @@ interface Props {
    * отобьёт — поле такому сотруднику не показывается вовсе.
    */
   canRecordCost?: boolean;
+  canManagePhotos?: boolean;
 }
 
 interface CreationPhoto {
@@ -85,7 +88,7 @@ interface CreationPhoto {
 }
 
 export function DonorScreen({
-  reference, online, onChanged, canExpect = false, onDonorParts, canRecordCost = false,
+  reference, online, onChanged, canExpect = false, onDonorParts, canRecordCost = false, canManagePhotos = false, openDonorId = null,
 }: Props) {
   // Затраты вносятся по уже заведённой машине: до её появления вкладывать
   // не во что, а после — покупка, эвакуатор и разбор идут отдельными
@@ -145,12 +148,12 @@ export function DonorScreen({
   // только те, с которых можно снимать (в разборе и разобранные),
   // и только что купленной машины в нём нет.
   useEffect(() => {
-    void reloadDonors();
-  }, []);
+    if (openDonorId === null) void reloadDonors();
+  }, [openDonorId]);
 
   useEffect(() => {
-    void suggestNumber();
-  }, []);
+    if (openDonorId === null) void suggestNumber();
+  }, [openDonorId]);
 
   useEffect(() => {
     void donorVocabulary()
@@ -196,6 +199,20 @@ export function DonorScreen({
     );
   }
 
+  const renderCard = (id: number) => (
+    <DonorCard canManagePhotos={canManagePhotos} donorId={id} vocabulary={vocabulary} online={online}
+               catalog={catalog} supplies={reference.supplies} onParts={onDonorParts}
+               onSaved={() => {
+                 if (!mounted.current) return;
+                 setSupplyRevision((rev) => rev + 1);
+                 if (openDonorId === null) void reloadDonors();
+                 onChanged();
+               }} />
+  );
+  if (openDonorId !== null) {
+    return <section className="card"><h2>Машина</h2>{renderCard(openDonorId)}</section>;
+  }
+
   // Ищем по тому же, что видно в строке, плюс VIN: владелец помнит машину
   // по своему номеру («261»), по марке с моделью или по заметке
   // («Синий маркер!!!») — по нашему внутреннему коду не помнит никто.
@@ -221,7 +238,7 @@ export function DonorScreen({
 
       <div>
         <p className="note">{photoDonor === null ? 'Фотографии новой машины' : `Фотографии машины №${photoDonor.number}`}</p>
-        <label className="card-view__add-photo">
+        {canManagePhotos ? <label className="card-view__add-photo">
           Добавить фотографии
           <input type="file" accept="image/*" multiple disabled={sending || photoDonor !== null}
                  onChange={(e) => {
@@ -231,7 +248,7 @@ export function DonorScreen({
                    }))]);
                    e.target.value = '';
                  }} />
-        </label>
+        </label> : <LockedAction permission="photos.manage" label="Добавить фотографии" />}
         {creationPhotos.length === 0 && <p className="note">Фотографий нет</p>}
         <ul>
           {creationPhotos.map((photo) => (
@@ -648,7 +665,10 @@ export function DonorScreen({
                     <button
                       type="button"
                       className="button--ghost"
-                      onClick={() => setPhotosOf(photosOf === donor.id ? null : donor.id)}
+                      onClick={() => {
+                        if (cardOf === donor.id) setCardOf(null);
+                        setPhotosOf(photosOf === donor.id ? null : donor.id);
+                      }}
                     >
                       {photosOf === donor.id ? 'Свернуть' : 'Фото'}
                     </button>
@@ -662,14 +682,7 @@ export function DonorScreen({
                 {cardOf === donor.id && (
                   <tr>
                     <td colSpan={4}>
-                      <DonorCard donorId={donor.id} vocabulary={vocabulary} online={online}
-                                 catalog={catalog} supplies={reference.supplies} onParts={onDonorParts}
-                                 onSaved={() => {
-                                   if (!mounted.current) return;
-                                   setSupplyRevision((rev) => rev + 1);
-                                   void reloadDonors();
-                                   onChanged();
-                                 }} />
+                      {renderCard(donor.id)}
                     </td>
                   </tr>
                 )}
@@ -683,10 +696,10 @@ export function DonorScreen({
                 {/* Снимки — под своей же строкой, по той же причине, что
                     и затраты: блок после таблицы открывался бы у клиента
                     с 441 машиной за одиннадцать экранов вниз. */}
-                {photosOf === donor.id && (
+                {photosOf === donor.id && cardOf !== donor.id && (
                   <tr>
                     <td colSpan={4}>
-                      <DonorPhotos donorId={donor.id} title={donorTitle(donor)} />
+                      <DonorPhotos canManage={canManagePhotos} donorId={donor.id} title={donorTitle(donor)} />
                     </td>
                   </tr>
                 )}

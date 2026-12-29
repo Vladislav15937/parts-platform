@@ -130,7 +130,7 @@ public class DonorDirectory {
                    b.name AS brand, m.name AS model, g.name AS generation,
                    s.kind AS supply_kind, s.number AS supply_number,
                    (SELECT count(*) FROM part sibling
-                     WHERE sibling.donor_id = d.id AND sibling.product_line = 'PART')
+                     WHERE sibling.donor_id = d.id AND sibling.product_line = 'PART' AND NOT sibling.is_archived)
                        AS parts_count
               FROM donor d
               LEFT JOIN catalog.brand b      ON b.id = d.brand_id
