@@ -4,7 +4,22 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { DonorScreen } from './DonorScreen';
 import { PartDonorView } from './PartDonorView';
 import { donorView } from './CatalogScreen';
+import { put as cache, STORE_REFERENCE } from '../storage/db';
 import { defaultQuery } from '../inventory/catalog';
+
+const vehicleCatalog = {
+  brands: [
+    { id: 1, slug: 'toyota', name: 'Toyota', nameRu: 'Тойота' },
+    { id: 2, slug: 'nissan', name: 'Nissan', nameRu: 'Ниссан' },
+  ],
+  models: [{ id: 10, brandId: 1, name: 'Camry' }, { id: 20, brandId: 2, name: 'Note' }],
+  generations: [
+    { id: 100, modelId: 10, name: 'XV30', yearFrom: 2001, yearTo: 2006 },
+    { id: 101, modelId: 10, name: 'XV40', yearFrom: 2006, yearTo: 2011 },
+    { id: 200, modelId: 20, name: 'E11', yearFrom: 2000, yearTo: 2009 },
+    { id: 201, modelId: 20, name: 'E12', yearFrom: 2010, yearTo: 2020 },
+  ],
+};
 
 /**
  * Машина целиком одной формой и правка после заведения (задача 0364).
@@ -22,8 +37,10 @@ describe('карточка машины', () => {
   let renamed: number | undefined;
 
   let release: (() => void) | undefined;
+  let catalogGate: Promise<void> | null;
   let delayPut = false;
   beforeEach(() => {
+    catalogGate = null;
     delayPut = false;
     renamed = 0;
     posted = null;
@@ -34,20 +51,8 @@ describe('карточка машины', () => {
       const url = String(input);
       const method = init?.method ?? 'GET';
       if (url.includes('/api/catalog/vehicles')) {
-        return json({
-          loadedAt: new Date().toISOString(),
-          brands: [
-            { id: 1, slug: 'toyota', name: 'Toyota', nameRu: 'Тойота' },
-            { id: 2, slug: 'nissan', name: 'Nissan', nameRu: 'Ниссан' },
-          ],
-          models: [{ id: 10, brandId: 1, name: 'Camry' }, { id: 20, brandId: 2, name: 'Note' }],
-          generations: [
-            { id: 100, modelId: 10, name: 'XV30', yearFrom: 2001, yearTo: 2006 },
-            { id: 101, modelId: 10, name: 'XV40', yearFrom: 2006, yearTo: 2011 },
-            { id: 200, modelId: 20, name: 'E11', yearFrom: 2000, yearTo: 2009 },
-            { id: 201, modelId: 20, name: 'E12', yearFrom: 2010, yearTo: 2020 },
-          ],
-        });
+        if (catalogGate) await catalogGate;
+        return json(vehicleCatalog);
       }
       if (url.endsWith('/api/intake/donor-vocabulary')) {
         if (vocabularyFails) return json({ message: 'сломалось' }, 500);
@@ -309,6 +314,39 @@ describe('карточка машины', () => {
     fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
     await waitFor(() => expect(put).toMatchObject({
       generationId: null, restyling: year === '2006' ? '2 рест.' : null,
+    }));
+  });
+
+  it.each(['создание', 'правка'])('обновление справочника меняет поколение и рестайлинг: %s', async (mode) => {
+    await cache(STORE_REFERENCE, {
+      ...vehicleCatalog, loadedAt: '2000-01-01',
+      generations: [{ ...vehicleCatalog.generations[0], yearTo: null }],
+    }, 'vehicles');
+    let refresh!: () => void;
+    catalogGate = new Promise<void>((resolve) => { refresh = resolve; });
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    let fields = within(document.body);
+    if (mode === 'правка') {
+      fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
+      fireEvent.click(await screen.findByRole('button', { name: '✎ Изменить' }));
+      fields = within(screen.getByText('Сохранить').closest('.donor-view') as HTMLElement);
+      fireEvent.click(fields.getByRole('button', { name: 'Изменить: Поколение' }));
+      fireEvent.change(fields.getByLabelText('Поколение'), { target: { value: '' } });
+    } else {
+      fireEvent.change(await fields.findByPlaceholderText('тойота, toyota'), { target: { value: 'toy' } });
+      fireEvent.click(await fields.findByRole('button', { name: /Toyota/ }));
+      fireEvent.change(fields.getByLabelText('Модель'), { target: { value: '10' } });
+    }
+    fireEvent.change(fields.getByLabelText('Год'), { target: { value: '2008' } });
+    const restyling = fields.getByLabelText<HTMLInputElement>('Рестайлинг');
+    fireEvent.change(restyling, { target: { value: 'из старого справочника' } });
+    refresh();
+    await fields.findByRole('option', { name: 'XV40' });
+    expect(restyling.value).toBe('');
+    fireEvent.change(restyling, { target: { value: 'обновлённый' } });
+    fireEvent.click(fields.getByRole('button', { name: mode === 'правка' ? 'Сохранить' : 'Завести машину' }));
+    await waitFor(() => expect(mode === 'правка' ? put : posted).toMatchObject({
+      generationId: mode === 'правка' ? null : 101, restyling: 'обновлённый',
     }));
   });
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { generationForYear, generationsOf, modelsOf, type VehicleCatalog } from '../catalog/vehicles';
 import type { SupplyRef } from '../reference/reference';
 import { ApiError } from '../api/client';
@@ -17,29 +17,22 @@ import { supplyLabel } from './SupplyList';
 import { DonorPhotos } from './DonorPhotos';
 import { donorRows } from './PartDonorView';
 
-export function DonorYearField({ year, onChange, onFinish }: {
+export function DonorYearField({ year, generationYear, onChange, onFinish }: {
   year: string;
+  generationYear: string;
   onChange: (year: string) => void;
-  onFinish: (previousYear: string, nextYear: string) => void;
+  onFinish: (year: string) => void;
 }) {
-  // При замене года с клавиатуры пустая строка и первые цифры ещё не означают
-  // потерю поколения. Сравнить нужно с годом перед началом ввода.
-  const previous = useRef<string | null>(null);
-  function finish(next: string): void {
-    if (previous.current === null) return;
-    onFinish(previous.current, next);
-    previous.current = null;
-  }
+  // При замене года с клавиатуры первые цифры ещё не означают потерю поколения.
   return <label>
     Год
     <input type="number" inputMode="numeric" value={year} placeholder="2012"
            onChange={(e) => {
              const next = e.target.value;
-             previous.current ??= year;
              onChange(next);
-             if (/^\d{4}$/.test(next)) finish(next);
+             if (/^\d{4}$/.test(next)) onFinish(next);
            }}
-           onBlur={() => finish(year)} />
+           onBlur={() => { if (year !== generationYear) onFinish(year); }} />
   </label>;
 }
 
@@ -133,6 +126,22 @@ export const EMPTY_EXTRA: DonorExtra = {
   videoUrl: '',
   restyling: '',
 };
+
+export function useDonorExtra(generationId: number | null) {
+  const [extra, setExtra] = useState<DonorExtra>(EMPTY_EXTRA);
+  const [previousGeneration, setPreviousGeneration] = useState(generationId);
+  // Справочник телефона может обновиться в открытой форме. Даже без нового
+  // ввода подбор по году тогда меняет поколение, которому принадлежит слово.
+  if (previousGeneration !== generationId) {
+    setPreviousGeneration(generationId);
+    if (extra.restyling !== '') setExtra({ ...extra, restyling: '' });
+  }
+  function loadExtra(form: DonorFields, generation: number | null): void {
+    setPreviousGeneration(generation);
+    setExtra(extraOf(form));
+  }
+  return { extra, setExtra, loadExtra };
+}
 
 /** Номер донора — целое больше нуля; иначе форма скажет до отправки. */
 export function numberBad(value: string): boolean {
@@ -411,10 +420,13 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
   const [generationId, setGenerationId] = useState<number | null>(null);
   const [supplyId, setSupplyId] = useState<number | null>(null);
   const [year, setYear] = useState('');
+  const [generationYear, setGenerationYear] = useState('');
   const [bodyCode, setBodyCode] = useState('');
   const [engineCode, setEngineCode] = useState('');
   const [vin, setVin] = useState('');
-  const [extra, setExtra] = useState<DonorExtra>(EMPTY_EXTRA);
+  const generations = generationsOf(catalog, modelId);
+  const automaticGeneration = generationForYear(generations, Number(generationYear));
+  const { extra, setExtra, loadExtra } = useDonorExtra(generationId ?? automaticGeneration?.id ?? null);
   const [spec, setSpec] = useState<DonorSpec>(EMPTY_SPEC);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -442,8 +454,6 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
     rows.splice(afterStatus >= 0 ? afterStatus + 1 : beforeBrand >= 0 ? beforeBrand : rows.length,
       0, ['Стоимость', `${details.purchaseCost.toLocaleString('ru-RU')} ₽`]);
   }
-  const generations = generationsOf(catalog, modelId);
-  const automaticGeneration = generationForYear(generations, Number(year));
   const yearBad = year.trim() !== '' && !/^\d{4}$/.test(year.trim());
 
   return (
@@ -486,28 +496,24 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
                          options={catalog.brands} onChange={(id) => {
                            setBrandId(id);
                            setModelId(null);
-                           changeGeneration(null, null);
+                           setGenerationId(null);
                          }} />
             <DonorSelect label="Модель" value={modelId} empty="— не выбрана" currentTitle={card.model}
                          options={modelsOf(catalog, brandId)} disabled={brandId === null}
                          onChange={(id) => {
                            setModelId(id);
                            // Пустое значение сохраняет подбор по году до ручного выбора.
-                           changeGeneration(null, id);
+                           setGenerationId(null);
                          }} />
             <DonorSelect label="Поколение" value={generationId} currentTitle={card.generation}
                          empty={automaticGeneration ? `По году · ${automaticGeneration.name}` : '—'}
                          options={generations} disabled={modelId === null}
-                         onChange={(id) => changeGeneration(id, modelId)} />
+                         onChange={setGenerationId} />
           </div>
           {brandId === null && <p className="note">Выберите марку машины.</p>}
           <div className="row">
-            <DonorYearField year={year} onChange={setYear} onFinish={(previous, next) => {
-              if (generationId === null) {
-                clearRestylingIfChanged(generationForYear(generations, Number(previous))?.id,
-                  generationForYear(generations, Number(next))?.id);
-              }
-            }} />
+            <DonorYearField year={year} generationYear={generationYear} onChange={setYear}
+                            onFinish={setGenerationYear} />
             <label>
               Кузов
               <input value={bodyCode} placeholder="ACV40" autoCapitalize="characters"
@@ -548,26 +554,18 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
     </div>
   );
 
-  function clearRestylingIfChanged(previous: number | undefined, next: number | undefined): void {
-    if (previous !== next) setExtra((extra) => ({ ...extra, restyling: '' }));
-  }
-
-  function changeGeneration(id: number | null, model: number | null): void {
-    const next = id ?? generationForYear(generationsOf(catalog, model), Number(year))?.id;
-    clearRestylingIfChanged(generationId ?? automaticGeneration?.id, next);
-    setGenerationId(id);
-  }
-
   function startEditing(): void {
     setBrandId(form.brandId);
     setModelId(form.modelId);
     setGenerationId(form.generationId);
     setSupplyId(form.supplyId);
-    setYear(form.year === null ? '' : String(form.year));
+    const savedYear = form.year === null ? '' : String(form.year);
+    setYear(savedYear);
+    setGenerationYear(savedYear);
     setBodyCode(form.bodyCode ?? '');
     setEngineCode(form.engineCode ?? '');
     setVin(form.vin ?? '');
-    setExtra(extraOf(form));
+    loadExtra(form, form.generationId ?? generationForYear(generationsOf(catalog, form.modelId), form.year)?.id ?? null);
     setSpec(specOf(form));
     setMessage(null);
     setEditing(true);
