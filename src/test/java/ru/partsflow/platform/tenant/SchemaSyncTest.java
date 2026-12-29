@@ -214,7 +214,7 @@ class SchemaSyncTest extends PostgresTestBase {
         migrator.rollbackLast(BROKEN, 1);
         // Таблица снесена руками: журнал миграций об этом не знает, и накат
         // последнего changeset'а упирается в отсутствующее отношение.
-        jdbc.execute("DROP TABLE %s.part_stock CASCADE".formatted(BROKEN));
+        jdbc.execute("DROP TABLE %s.deal_return_item CASCADE".formatted(BROKEN));
 
         SchemaSync.Result result = sync.run(SchemaSync.Plan.apply());
 
@@ -374,11 +374,11 @@ class SchemaSyncTest extends PostgresTestBase {
                 id, schema, "sync" + id);
     }
 
-    /** Последний changeset набора — вьюха сверки остатка; по ней и видно версию. */
+    /** tenant/120 добавляет представление чистых продаж после прежнего последнего changeset из 009. */
     private boolean viewExists(String schema) {
         Boolean exists = jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM information_schema.views
-                                WHERE table_schema = ? AND table_name = 'v_stock_discrepancy')""",
+                                WHERE table_schema = ? AND table_name = 'v_net_sold_item')""",
                 Boolean.class, schema);
         return Boolean.TRUE.equals(exists);
     }

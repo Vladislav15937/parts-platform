@@ -58,11 +58,11 @@ public class SoldItemsReportService {
      * в окупаемости и сумма этого отчёта назвали бы разные числа.
      */
     private static final String SOLD = """
-             WHERE dl.status = 'ISSUED' AND di.status = 'ISSUED'
-               AND dl.closed_at IS NOT NULL""";
+             WHERE dl.closed_at IS NOT NULL""";
 
     private static final String FROM = """
-              FROM deal_item di
+              FROM v_net_sold_item net
+              JOIN deal_item di ON di.id = net.deal_item_id
               JOIN deal dl ON dl.id = di.deal_id
               JOIN part p ON p.id = di.part_id
               LEFT JOIN warehouse w ON w.id = di.warehouse_id
@@ -84,7 +84,7 @@ public class SoldItemsReportService {
      * и со скидкой, и с наценкой.
      */
     private static final String UNIT_PRICE =
-            "round((di.price * di.quantity - di.discount) / di.quantity, 2)";
+            "round(net.revenue / NULLIF(net.quantity, 0), 2)";
 
     /**
      * Выгода на штуку: цена продажи минус себестоимость.
@@ -149,7 +149,7 @@ public class SoldItemsReportService {
                         // выражением, что у списков продажи.
                         + "       " + PartNaming.primaryOemSql("p") + ",\n"
                         + "       " + UNIT_PRICE + " AS unit_price,\n"
-                        + "       di.price AS list_price, di.quantity,\n"
+                        + "       di.price AS list_price, net.quantity, round(net.revenue,2) AS revenue,\n"
                         + "       di.cost_price_snapshot AS cost_price,\n"
                         + "       " + UNIT_PROFIT + " AS unit_profit,\n"
                         + "       w.name AS warehouse, " + MemberSignature.sql("tm") + " AS manager,\n"
@@ -172,7 +172,7 @@ public class SoldItemsReportService {
                         rs.getString(PartNaming.OEM_COLUMN),
                         rs.getBigDecimal("unit_price"),
                         rs.getBigDecimal("list_price"),
-                        rs.getBigDecimal("quantity"),
+                        rs.getBigDecimal("quantity"), rs.getBigDecimal("revenue"),
                         rs.getBigDecimal("cost_price"),
                         rs.getBigDecimal("unit_profit"),
                         rs.getString("warehouse"),
@@ -196,7 +196,48 @@ public class SoldItemsReportService {
         // на другого — выбранного в нём уже не было бы.
         List<Named> managers = after == null ? managers() : List.of();
 
-        return new Page(rows, totals(filter), next, managers);
+        return new Page(rows, totals(filter), next, managers, unresolved(filter));
+    }
+
+    /** Одна строка на проблемную позицию возврата, даже если ей подходят несколько продаж. */
+    private static String unresolvedFrom(Filter filter, List<Object> args) {
+        String sql = """
+                 FROM deal_return_item_resolution problem
+                 JOIN deal dl ON dl.id=problem.deal_id
+                 JOIN deal_return doc ON doc.id=problem.return_id
+                 LEFT JOIN part p ON p.id=problem.part_id
+                WHERE problem.issue IS NOT NULL AND (problem.status='DONE'
+                       OR (problem.return_item_id IS NULL AND problem.status <> 'CANCELLED'))
+                """;
+        // У склада нет достоверной связи с единственной строкой. EXISTS включает документ
+        // один раз, даже когда совпадающие позиции выдали с одного и того же склада.
+        var common = new Filter(filter.from(), filter.to(), null, filter.managerId(),
+                filter.donorId(), filter.supplyId());
+        sql += where(common, args);
+        if (filter.warehouseId() != null) {
+            sql += " AND EXISTS (SELECT FROM deal_item candidate WHERE candidate.deal_id=dl.id"
+                    + " AND (problem.part_id IS NULL OR candidate.part_id=problem.part_id)"
+                    + " AND candidate.warehouse_id=?)";
+            args.add(filter.warehouseId());
+        }
+        return sql;
+    }
+
+    private static String unresolvedDocuments(Filter filter, List<Object> args) {
+        return "SELECT dl.number AS deal_number, doc.number AS return_number, count(*) AS entries,"
+                + " sum(nullif(problem.quantity,'NaN')) AS quantity, CASE WHEN bool_or(problem.issue='AMOUNT_MISMATCH')"
+                + " THEN max(nullif(problem.document_amount,'NaN')) ELSE sum(nullif(problem.amount,'NaN')) END AS amount "
+                + unresolvedFrom(filter, args) + " GROUP BY dl.number, doc.number";
+    }
+
+    private Unresolved unresolved(Filter filter) {
+        List<Object> args = new ArrayList<>();
+        String docs = unresolvedDocuments(filter, args);
+        return jdbc.queryForObject("SELECT coalesce(sum(entries),0), sum(amount) FROM (" + docs + ") d",
+                (rs, i) -> new Unresolved(rs.getLong(1), rs.getBigDecimal(2)), args.toArray());
+    }
+
+    public record Unresolved(long entries, BigDecimal amount) {
     }
 
     /**
@@ -213,11 +254,10 @@ public class SoldItemsReportService {
 
         return jdbc.queryForObject("""
                 SELECT count(*) AS items,
-                       COALESCE(sum(di.quantity), 0) AS quantity,
-                       round(COALESCE(sum(di.price * di.quantity - di.discount), 0), 2) AS revenue,
-                       round(COALESCE(sum(di.cost_price_snapshot * di.quantity), 0), 2) AS cost,
-                       round(COALESCE(sum((di.price - di.cost_price_snapshot) * di.quantity
-                                          - di.discount), 0), 2) AS profit,
+                       COALESCE(sum(net.quantity), 0) AS quantity,
+                       round(COALESCE(sum(net.revenue), 0), 2) AS revenue,
+                       round(COALESCE(sum(di.cost_price_snapshot * net.quantity), 0), 2) AS cost,
+                       round(COALESCE(sum(net.revenue - di.cost_price_snapshot * net.quantity), 0), 2) AS profit,
                        count(*) FILTER (WHERE di.cost_price_snapshot IS NULL) AS without_cost
                 """ + FROM + "\n" + SOLD + where,
                 (rs, i) -> new Totals(
@@ -251,7 +291,7 @@ public class SoldItemsReportService {
                 + "       " + CatalogService.CONDITION + " AS condition_word,\n"
                 + "       " + PartNaming.primaryOemSql("p") + ",\n"
                 + "       " + UNIT_PRICE + " AS unit_price, di.price AS list_price,\n"
-                + "       di.quantity, di.cost_price_snapshot AS cost_price,\n"
+                + "       net.quantity, round(net.revenue,2) AS revenue, di.cost_price_snapshot AS cost_price,\n"
                 + "       " + UNIT_PROFIT + " AS unit_profit,\n"
                 + "       w.name AS warehouse, " + MemberSignature.sql("tm") + " AS manager,\n"
                 + "       ds.name AS source_name, s.number AS supply_number,\n"
@@ -285,8 +325,23 @@ public class SoldItemsReportService {
                     text(rs.getString("manager")),
                     text(rs.getString("source_name")),
                     text(rs.getString("supply_number")),
-                    text(rs.getString("donor_code"))));
+                    text(rs.getString("donor_code")), number(rs.getBigDecimal("revenue")), "", "", ""));
         });
+
+        List<Object> issueArgs = new ArrayList<>();
+        String issues = unresolvedDocuments(filter, issueArgs) + " ORDER BY return_number";
+        jdbc.query(connection -> {
+            var ps = connection.prepareStatement(issues);
+            ps.setFetchSize(500);
+            for (int i = 0; i < issueArgs.size(); i++) {
+                ps.setObject(i + 1, issueArgs.get(i));
+            }
+            return ps;
+        }, (org.springframework.jdbc.core.RowCallbackHandler) rs -> writer.accept(List.of(
+                "", text(rs.getString("deal_number")), "", "",
+                "", "", "", "", "", "", "", "", "", "", "", "", "",
+                "Возврат №" + rs.getLong("return_number") + " требует сверки",
+                number(rs.getBigDecimal("quantity")), number(rs.getBigDecimal("amount")))));
     }
 
     /**
@@ -302,7 +357,8 @@ public class SoldItemsReportService {
         return List.of("Дата выдачи", "Номер сделки", "Номер товара",
                 "Наименование",
                 "Состояние", "Номер производителя", "Цена продажи", "Прежняя цена", "Себестоимость", "Выгода",
-                "Количество", "Склад выдачи", "Ответственный", "Источник", "Поставка", "Номер донора");
+                "Количество", "Склад выдачи", "Ответственный", "Источник", "Поставка", "Номер донора", "Выручка",
+                "Требует сверки", "Количество на сверку", "Сумма возврата на сверку");
     }
 
     /**
@@ -455,7 +511,7 @@ public class SoldItemsReportService {
     public record Item(long itemId, Instant soldAt, long dealId, long dealNumber,
                        long partId, long number, String publicCode, String title,
                        String condition, String primaryOem,
-                       BigDecimal price, BigDecimal listPrice, BigDecimal quantity,
+                       BigDecimal price, BigDecimal listPrice, BigDecimal quantity, BigDecimal revenue,
                        BigDecimal costPrice, BigDecimal profit,
                        String warehouse, String manager, String sourceName,
                        String supplyNumber, String donorCode) {
@@ -473,7 +529,7 @@ public class SoldItemsReportService {
     }
 
     /** @param nextAfter пусто — показано всё, и «Показать ещё» предлагать нечего */
-    public record Page(List<Item> rows, Totals totals, String nextAfter, List<Named> managers) {
+    public record Page(List<Item> rows, Totals totals, String nextAfter, List<Named> managers, Unresolved unresolved) {
     }
 
     public record Named(long id, String name) {

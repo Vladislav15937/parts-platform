@@ -63,6 +63,12 @@ public class DealReturn {
 
     private String reason;
 
+    @Column(name = "request_id")
+    private java.util.UUID requestId;
+
+    @Column(name = "request_fingerprint")
+    private String requestFingerprint;
+
     /**
      * Колонки {@code part_id}, {@code quantity} и {@code restocked} остались
      * в таблице от прежней модели, где возврат был одной строкой. Позиции
@@ -94,19 +100,28 @@ public class DealReturn {
     protected DealReturn() {
     }
 
-    public DealReturn(Long dealId, Long customerId, Long warehouseId) {
+    DealReturn(Long dealId, Long customerId, Long warehouseId, java.util.UUID requestId,
+               String requestFingerprint) {
+        this.requestId = requestId;
+        this.requestFingerprint = requestFingerprint;
         this.dealId = dealId;
         this.customerId = customerId;
         this.warehouseId = warehouseId;
     }
 
+    void verifyRepeat(String fingerprint) {
+        if (!java.util.Objects.equals(requestFingerprint, fingerprint)) {
+            throw new IllegalArgumentException("Этот возврат уже оформлен с другими параметрами");
+        }
+    }
+
     // ---------- поведение ----------
 
-    public DealReturnItem addItem(Long partId, BigDecimal quantity, BigDecimal amount,
+    public DealReturnItem addItem(DealItem dealItem, BigDecimal quantity, BigDecimal amount,
                                   boolean restocked) {
         requireDraft("добавить позицию");
 
-        DealReturnItem item = new DealReturnItem(partId, quantity, amount, restocked);
+        DealReturnItem item = new DealReturnItem(dealId, dealItem, quantity, amount, restocked);
         items.add(item);
         recalculate();
         return item;

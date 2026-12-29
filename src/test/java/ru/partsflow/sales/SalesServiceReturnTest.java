@@ -45,6 +45,9 @@ class SalesServiceReturnTest extends PostgresTestBase {
     private JdbcTemplate jdbc;
 
     @Autowired
+    private ru.partsflow.reports.SoldItemsReportService report;
+
+    @Autowired
     private TransactionTemplate transactionTemplate;
 
     private Long customerId;
@@ -244,6 +247,153 @@ class SalesServiceReturnTest extends PostgresTestBase {
         assertThat(inTenant(() -> jdbc.queryForObject(
                 "SELECT count(*) FROM document_event WHERE document_type = 'RETURN' AND document_id = ?",
                 Integer.class, dealReturn.getId()))).isEqualTo(1);
+    }
+
+    @Test
+    void threePartialReturnsPreserveQuantityAndDiscountToTheKopeck() {
+        BigDecimal price = new BigDecimal("10");
+        Long part = partWithStock("Комплект колёс", 3, price);
+        Deal deal = inTenant(() -> {
+            Deal reserved = salesService.createReserved(customerId, managerId,
+                    Instant.now().plus(2, ChronoUnit.DAYS), null,
+                    List.of(new SalesService.ItemRequest(part, new BigDecimal("3"), price,
+                            issueWarehouseId)), List.of());
+            return salesService.issue(reserved.getId(), managerId);
+        });
+        Long item = deal.getItems().getFirst().getId();
+        inTenant(() -> jdbc.update("UPDATE deal_item SET discount = 1 WHERE id = ?", item));
+
+        var one = new SalesService.ReturnRequest(item, BigDecimal.ONE, null, false);
+        for (String amount : List.of("9.67", "9.66", "9.67")) {
+            assertThat(itemStatus(item)).isEqualTo("ISSUED");
+            DealReturn returned = inTenant(() -> salesService.registerReturn(deal.getId(),
+                    returnWarehouseId, List.of(one), null, true, null, managerId));
+            assertThat(returned.getAmount()).isEqualByComparingTo(amount);
+        }
+        assertThat(itemStatus(item)).isEqualTo("RETURNED");
+        assertThat(dealStatus(deal.getId())).isEqualTo("RETURNED");
+        assertThat(balance()).isEqualByComparingTo("29");
+        assertThat(qty(part, returnWarehouseId)).isZero();
+        assertThatThrownBy(() -> inTenant(() -> salesService.registerReturn(deal.getId(),
+                returnWarehouseId, List.of(one), null, true, null, managerId)))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void concurrentRepeatsRefundOnceAndDifferentContentIsRejected() throws Exception {
+        Long part = partWithStock("Комплект", 3, BigDecimal.TEN);
+        Deal deal = inTenant(() -> {
+            Deal reserved = salesService.createReserved(customerId, managerId, Instant.now().plusSeconds(120),
+                    null, List.of(new SalesService.ItemRequest(part, new BigDecimal("3"), BigDecimal.TEN,
+                            issueWarehouseId)), List.of());
+            return salesService.issue(reserved.getId(), managerId);
+        });
+        Long item = deal.getItems().getFirst().getId();
+        var key = java.util.UUID.randomUUID();
+        var one = new SalesService.ReturnRequest(item, BigDecimal.ONE, new BigDecimal("4.25"), true);
+        var ready = new java.util.concurrent.CyclicBarrier(2);
+        java.util.concurrent.Callable<Long> submit = () -> {
+            ready.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            return inTenant(() -> salesService.registerReturn(deal.getId(), returnWarehouseId,
+                    List.of(one), "Не подошло", false, null, managerId, key)).getId();
+        };
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(submit);
+            var second = executor.submit(submit);
+            assertThat(first.get(15, java.util.concurrent.TimeUnit.SECONDS))
+                    .isEqualTo(second.get(15, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertThat(qty(part, returnWarehouseId)).isEqualByComparingTo("1");
+        assertThat(inTenant(() -> jdbc.queryForObject("SELECT sum(amount) FROM payment WHERE deal_id=?"
+                + " AND direction='OUT'", BigDecimal.class, deal.getId()))).isEqualByComparingTo("4.25");
+        assertThatThrownBy(() -> inTenant(() -> salesService.registerReturn(deal.getId(), returnWarehouseId,
+                List.of(one), "Изменено", false, null, managerId, key))).hasMessageContaining("другими параметрами");
+        var filter = new ru.partsflow.reports.SoldItemsReportService.Filter(null, null, issueWarehouseId,
+                null, null, null);
+        var page = inTenant(() -> report.page(filter, null, null));
+        assertThat(page.rows()).singleElement().satisfies(row -> {
+            assertThat(row.quantity()).isEqualByComparingTo("2");
+            assertThat(row.revenue()).isEqualByComparingTo("25.75");
+        });
+        assertThat(page.totals().revenue()).isEqualByComparingTo("25.75");
+        assertThat(page.totals().cost()).isEqualByComparingTo("8");
+        assertThat(page.totals().profit()).isEqualByComparingTo("17.75");
+        var csv = new java.util.ArrayList<List<String>>();
+        inTenant(() -> { report.export(filter, csv::add); return null; });
+        var header = ru.partsflow.reports.SoldItemsReportService.exportHeader();
+        assertThat(csv).singleElement().satisfies(row -> {
+            assertThat(new BigDecimal(row.get(header.indexOf("Количество")))).isEqualByComparingTo("2");
+            assertThat(new BigDecimal(row.get(header.indexOf("Выручка")))).isEqualByComparingTo("25.75");
+        });
+        var extra = new SalesService.ReturnRequest(item, new BigDecimal("3"), null, false);
+        assertThatThrownBy(() -> inTenant(() -> salesService.registerReturn(deal.getId(), returnWarehouseId,
+                List.of(extra), null, true, null, managerId))).hasMessageContaining("Доступно к возврату: 2");
+        var lastTwo = new SalesService.ReturnRequest(item, new BigDecimal("2"), null, false);
+        var together = new java.util.concurrent.CyclicBarrier(2);
+        java.util.concurrent.Callable<Boolean> finish = () -> {
+            together.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            try {
+                var returned = inTenant(() -> salesService.registerReturn(deal.getId(), returnWarehouseId,
+                        List.of(lastTwo), null, true, null, managerId, java.util.UUID.randomUUID()));
+                assertThat(returned.getAmount()).isEqualByComparingTo("20");
+                return true;
+            } catch (IllegalStateException unavailable) {
+                assertThat(unavailable).hasMessageContaining("остатка");
+                return false;
+            }
+        };
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(finish);
+            var second = executor.submit(finish);
+            assertThat(List.of(first.get(15, java.util.concurrent.TimeUnit.SECONDS),
+                    second.get(15, java.util.concurrent.TimeUnit.SECONDS))).containsExactlyInAnyOrder(true, false);
+        }
+        assertThat(balance()).isEqualByComparingTo("20");
+        assertThat(dealStatus(deal.getId())).isEqualTo("RETURNED");
+    }
+
+    @Test
+    void ambiguousLegacyReturnAppearsOnceOutsideRevenueInReportAndExport() {
+        Long part = partWithStock("Две строки одного товара", 2, BigDecimal.TEN);
+        Deal deal = inTenant(() -> {
+            var line = new SalesService.ItemRequest(part, BigDecimal.ONE, BigDecimal.TEN, issueWarehouseId);
+            Deal reserved = salesService.createReserved(customerId, managerId, Instant.now().plusSeconds(120),
+                    null, List.of(line, line), List.of());
+            return salesService.issue(reserved.getId(), managerId);
+        });
+        long doc = inTenant(() -> {
+            long id = jdbc.queryForObject("INSERT INTO deal_return (deal_id, amount, status)"
+                    + " VALUES (?, 8, 'DONE') RETURNING id", Long.class, deal.getId());
+            jdbc.update("INSERT INTO deal_return_item (return_id,part_id,quantity,amount) VALUES (?,?,1,8)",
+                    id, part);
+            return id;
+        });
+        var filter = new ru.partsflow.reports.SoldItemsReportService.Filter(null, null, issueWarehouseId,
+                null, null, null);
+        var page = inTenant(() -> report.page(filter, null, null));
+        assertThat(page.rows()).isEmpty();
+        assertThat(page.unresolved().entries()).isOne();
+        assertThat(page.unresolved().amount()).isEqualByComparingTo("8");
+        assertThatThrownBy(() -> inTenant(() -> salesService.registerReturn(deal.getId(), returnWarehouseId,
+                List.of(whole(deal.getItems().getFirst().getId())), null, true, null, managerId)))
+                .hasMessageContaining("подтверждённого остатка");
+        var csv = new java.util.ArrayList<List<String>>();
+        inTenant(() -> { report.export(filter, csv::add); return null; });
+        assertThat(csv).singleElement().satisfies(row -> {
+            assertThat(row).anyMatch(cell -> cell.contains("требует сверки"));
+            assertThat(new BigDecimal(row.getLast())).isEqualByComparingTo("8");
+        });
+        inTenant(() -> jdbc.update("UPDATE deal_return SET amount=9 WHERE id=?", doc));
+        assertThat(inTenant(() -> report.page(filter, null, null)).unresolved().amount())
+                .isEqualByComparingTo("9");
+        inTenant(() -> jdbc.update("UPDATE deal_return SET status='CANCELLED' WHERE id=?", doc));
+        assertThat(inTenant(() -> report.page(filter, null, null)).totals().quantity()).isEqualByComparingTo("2");
+        Long first = deal.getItems().getFirst().getId();
+        Long second = deal.getItems().getLast().getId();
+        inTenant(() -> salesService.registerReturn(deal.getId(), returnWarehouseId, List.of(whole(first)),
+                null, true, null, managerId));
+        assertThat(inTenant(() -> report.page(filter, null, null)).rows())
+                .singleElement().satisfies(row -> assertThat(row.itemId()).isEqualTo(second));
     }
 
     // ---------- фикстуры ----------

@@ -42,6 +42,7 @@ import {
   payDealFromAccount,
   registerReturn,
   returnable,
+  returnRequestId,
   returnWarehouseDefault,
   returnsOf,
   roomFor,
@@ -653,6 +654,7 @@ export function SellerScreen({
 
       {deal !== null && (
         <DealCard
+          canReturn={rights.has('deal.return')}
           deal={deal}
           canSell={canSell}
           company={company}
@@ -1502,6 +1504,7 @@ function entryName(type: string): string {
 /** Оформленная сделка: что с ней можно сделать дальше. */
 function DealCard({
   deal,
+  canReturn,
   canSell,
   company,
   memberId,
@@ -1510,6 +1513,7 @@ function DealCard({
   onError,
 }: {
   deal: Deal;
+  canReturn: boolean;
   canSell: boolean;
   company: string;
   memberId: number;
@@ -1528,6 +1532,7 @@ function DealCard({
   const [notice, setNotice] = useState<string | null>(null);
   const moves = useMovesEnabled();
   const returnsEnabled = useReturnsEnabled();
+  const returnAttempt = useRef<{ signature: string; key: string } | null>(null);
   const [docs, setDocs] = useState<ReturnDoc[]>([]);
   // Открыт ли подбор нового контрагента. Сделка заводится на «Частном лице»,
   // а имя покупателя выясняется по ходу разговора — это обычный шаг,
@@ -2003,13 +2008,20 @@ function DealCard({
           key={deal.id}
           chosen={chosen}
           defaultWarehouseId={returnWarehouseDefault(deal)}
-          canSell={canSell}
+          canSell={canReturn}
           paymentSourceList={activePaymentSources}
           defaultPaymentSourceId={paymentSourceId}
           onReturn={(warehouseId, lines, reason, refundToAccount, returnSourceId) =>
             void act(async () => {
+              // Пока обновлённая сделка не получена, повтор должен вернуть тот же документ.
+              const availableBefore = chosen.map((item) => item.returnableQuantity ?? item.quantity);
+              const signature = JSON.stringify([deal.id, availableBefore, warehouseId, lines, reason,
+                refundToAccount, returnSourceId]);
+              if (returnAttempt.current?.signature !== signature) {
+                returnAttempt.current = { signature, key: returnRequestId() };
+              }
               const doc = await registerReturn(deal.id, warehouseId, lines, reason,
-                refundToAccount, returnSourceId);
+                refundToAccount, returnSourceId, returnAttempt.current.key);
               if (!refundToAccount && returnSourceId !== null) {
                 rememberPaymentSource(company, memberId, returnSourceId);
               }
@@ -2267,6 +2279,8 @@ function ReturnPanel({
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [warehouseId, setWarehouseId] = useState<number | null>(defaultWarehouseId);
   const [reason, setReason] = useState('');
+  const [quantities, setQuantities] = useState<Record<number, string>>({});
+  const [amounts, setAmounts] = useState<Record<number, string>>({});
   const [toAccount, setToAccount] = useState(false);
   const [broken, setBroken] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -2296,7 +2310,14 @@ function ReturnPanel({
       });
   }, [mounted]);
 
-  const ready = canSell && chosen.length > 0 && warehouseId !== null;
+  const available = (item: DealItem) => Number(item.returnableQuantity ?? item.quantity);
+  const selectedQuantity = (item: DealItem) => quantities[item.id] ?? String(available(item));
+  const ready = canSell && chosen.length > 0 && warehouseId !== null && chosen.every((item) => {
+    const value = selectedQuantity(item);
+    const amount = amounts[item.id] ?? '';
+    return /^\d+(?:\.\d{1,3})?$/.test(value) && Number(value) > 0 && Number(value) <= available(item)
+      && (amount === '' || /^\d+(?:\.\d{1,2})?$/.test(amount));
+  });
 
   return (
     <>
@@ -2307,6 +2328,26 @@ function ReturnPanel({
         отменить выданную сделку уже нельзя — деталь была у клиента.
       </p>
 
+      {chosen.map((item) => (
+        <div key={item.id}>
+          <label>
+            {item.title ?? 'Позиция'} · количество к возврату из {available(item)}
+            <input type="number" min="0.001" step="0.001" max={available(item)}
+              value={selectedQuantity(item)} onChange={(e) => {
+                setQuantities({ ...quantities, [item.id]: e.target.value });
+                setConfirming(false);
+              }} />
+          </label>
+          <label>
+            Сумма возврата за выбранное количество, ₽
+            <input type="number" step="0.01" min="0" placeholder="По цене продажи со скидкой"
+              value={amounts[item.id] ?? ''} onChange={(e) => {
+                setAmounts({ ...amounts, [item.id]: e.target.value });
+                setConfirming(false);
+              }} />
+          </label>
+        </div>
+      ))}
       <label>
         Склад возврата
         <select
@@ -2427,7 +2468,8 @@ function ReturnPanel({
     setConfirming(false);
     onReturn(
       warehouseId,
-      chosen.map((item) => ({ dealItemId: item.id, restocked: !broken })),
+      chosen.map((item) => ({ dealItemId: item.id, restocked: !broken, quantity: selectedQuantity(item),
+        ...(amounts[item.id] ? { amount: amounts[item.id] } : {}) })),
       reason.trim(),
       toAccount,
       toAccount ? null : paymentSourceId,

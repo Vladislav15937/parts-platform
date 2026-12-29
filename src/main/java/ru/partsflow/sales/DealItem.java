@@ -126,12 +126,11 @@ public class DealItem {
         this.status = DealItemStatus.RESERVED;
     }
 
-    void markReturned() {
-        if (status != DealItemStatus.ISSUED) {
-            throw new IllegalStateException(
-                    "Вернуть можно только выданное, а позиция в состоянии " + status);
+    void updateReturnStatus(BigDecimal remaining) {
+        if (status != DealItemStatus.ISSUED && status != DealItemStatus.RETURNED) {
+            throw new IllegalStateException("Вернуть можно только выданное");
         }
-        status = DealItemStatus.RETURNED;
+        status = remaining.signum() > 0 ? DealItemStatus.ISSUED : DealItemStatus.RETURNED;
     }
 
     /**

@@ -119,12 +119,30 @@ describe('источник платежа в возврате денег из к
 
     await waitFor(() => expect(sent.returnDoc).toEqual({
       warehouseId: 2,
-      items: [{ dealItemId: 1, restocked: true }],
+      items: [{ dealItemId: 1, restocked: true, quantity: '1' }],
+      requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       reason: 'не подошла',
       refundToAccount: false,
       paymentSourceId: 1,
     }));
     expect(localStorage.getItem('partsflow.lastPaymentSource.t_1.7')).toBe('1');
+  });
+
+  it('показывает остаток после прошлого возврата и передаёт выбранное количество', async () => {
+    sent = stubApi({ status: 'ISSUED', returnable: 2 });
+    render(<SellerScreen canSell rights={rightsAs('SELLER')} company="t_1" memberId={7} />);
+    await openIssuedDeal();
+    const quantity = document.querySelector('input[max="2"]') as HTMLInputElement;
+    expect(quantity.value).toBe('2');
+    fireEvent.change(quantity, { target: { value: '3' } });
+    expect(findButtonBy((t) => t.startsWith('Оформить возврат'))!.disabled).toBe(true);
+    fireEvent.change(quantity, { target: { value: '1' } });
+    const amount = document.querySelector('[placeholder="По цене продажи со скидкой"]') as HTMLInputElement;
+    fireEvent.change(amount, { target: { value: '80' } });
+    await submitReturn();
+    await waitFor(() => expect(sent.returnDoc).toMatchObject({
+      items: [{ dealItemId: 1, quantity: '1', amount: '80', restocked: true }],
+    }));
   });
 
   it('деньги на лицевой счёт — источника нет вовсе', async () => {
@@ -335,7 +353,7 @@ interface Sent {
   withdraw: unknown;
 }
 
-function stubApi({ status, balance = 0 }: { status: string; balance?: number }): Sent {
+function stubApi({ status, balance = 0, returnable }: { status: string; balance?: number; returnable?: number }): Sent {
   const sent: Sent = { payment: null, returnDoc: null, topUp: null, withdraw: null };
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -373,7 +391,7 @@ function stubApi({ status, balance = 0 }: { status: string; balance?: number }):
         email: null, customerType: 'PERSON' }]);
     }
     if (url.includes('/api/deals?customerId')) {
-      return json([deal(status)]);
+      return json([deal(status, returnable)]);
     }
     if (url.includes('/api/deals/19/payments') && method === 'POST') {
       sent.payment = body();
@@ -385,7 +403,7 @@ function stubApi({ status, balance = 0 }: { status: string; balance?: number }):
         amount: '3500', reason: 'не подошла', createdAt: '2026-09-05T10:00:00Z' });
     }
     if (url.includes('/api/deals/19')) {
-      return json(deal(status));
+      return json(deal(status, returnable));
     }
     return json([]);
   }));
@@ -393,7 +411,7 @@ function stubApi({ status, balance = 0 }: { status: string; balance?: number }):
   return sent;
 }
 
-function deal(status: string) {
+function deal(status: string, returnable?: number) {
   const issued = status === 'ISSUED';
   return {
     id: 19, number: 19, customerId: 1, managerId: null, status,
@@ -406,7 +424,8 @@ function deal(status: string) {
     warehouseId: null,
     marketplace: null, externalOrderNo: null, replyDeadline: null,
     orderAcceptedAt: null, deliveryNote: null,
-    items: [{ id: 1, partId: 1, title: 'Фара', quantity: '1', price: '3500',
+    items: [{ id: 1, partId: 1, title: 'Фара', quantity: returnable === undefined ? '1' : '3',
+              returnableQuantity: returnable, price: '3500',
               discount: null, warehouseId: 2, status: issued ? 'ISSUED' : 'RESERVED' }],
     services: [],
   };

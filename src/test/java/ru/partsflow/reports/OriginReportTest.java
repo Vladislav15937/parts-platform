@@ -398,10 +398,15 @@ class OriginReportTest extends PostgresTestBase {
         mvc.perform(post("/api/deals/" + defective + "/issue").with(csrf()).session(seller))
                 .andExpect(status().isOk());
         refund(defective, false);
-        assertThat(tab(summaryUrl).get("goods").get("sold").decimalValue()).isEqualByComparingTo("1");
+        JsonNode afterDefect = tab(summaryUrl).get("goods");
+        assertThat(afterDefect.get("sold").decimalValue()).isZero();
+        assertThat(afterDefect.get("writtenOff").decimalValue()).isEqualByComparingTo("1");
+        assertThat(afterDefect.get("remaining").decimalValue()).isEqualByComparingTo("1");
+        assertThat(afterDefect.get("total").decimalValue()).isEqualByComparingTo("2");
         for (String url : List.of(donorUrl, supplyUrl)) {
             JsonNode sold = tab(url);
-            assertThat(quantity(sold)).isEqualByComparingTo("1");
+            assertThat(quantity(sold)).isZero();
+            assertThat(quantity(tab(url.replace("tab=sold", "tab=written-off")))).isEqualByComparingTo("1");
             assertThat(amount(sold)).isZero();
         }
     }

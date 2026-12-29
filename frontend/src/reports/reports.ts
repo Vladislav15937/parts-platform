@@ -483,7 +483,8 @@ export interface SoldItem {
    */
   primaryOem?: string | null;
   /** Цена продажи за штуку. */
-  price: number;
+  price: number | null;
+  revenue?: number;
   /** Цена до скидки. Равна `price` — скидки не было, и зачёркивать нечего. */
   listPrice: number;
   quantity: number;
@@ -509,6 +510,7 @@ export interface SoldItemsTotals {
 }
 
 export interface SoldItemsPage {
+  unresolved?: { entries: number; amount: number | null };
   rows: SoldItem[];
   /** По всему отбору, а не по показанной странице. */
   totals: SoldItemsTotals;

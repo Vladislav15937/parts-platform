@@ -439,29 +439,21 @@ public class Deal {
      * ни одной выданной позиции. Частичный возврат — обычное дело: взяли четыре
      * детали, одна не подошла, — и такая сделка остаётся выданной.
      */
-    public List<DealItem> registerReturn(List<Long> itemIds, Instant when) {
-        if (status != DealStatus.ISSUED) {
-            throw new IllegalStateException(
-                    "Возврат оформляют по выданной сделке, а эта в состоянии " + status);
+    void registerReturn(java.util.Map<Long, BigDecimal> remaining) {
+        if (status != DealStatus.ISSUED && status != DealStatus.RETURNED) {
+            throw new IllegalStateException("Возврат оформляют по выданной сделке");
         }
-
-        List<DealItem> returned = items.stream()
-                .filter(i -> i.getId() != null && itemIds.contains(i.getId()))
-                .toList();
-
-        if (returned.size() != itemIds.size()) {
-            throw new IllegalArgumentException(
-                    "Не все позиции найдены в сделке %s: запрошено %d, найдено %d"
-                            .formatted(number, itemIds.size(), returned.size()));
+        for (DealItem item : items) {
+            BigDecimal quantity = remaining.get(item.getId());
+            if (quantity != null) {
+                item.updateReturnStatus(quantity);
+            }
         }
-
-        returned.forEach(DealItem::markReturned);
-
         if (items.stream().noneMatch(i -> i.getStatus() == DealItemStatus.ISSUED)) {
             this.status = DealStatus.RETURNED;
-            this.closedAt = when;
+        } else {
+            this.status = DealStatus.ISSUED;
         }
-        return returned;
     }
 
     public void cancel(Instant when) {
