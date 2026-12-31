@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { DonorScreen } from './DonorScreen';
 
@@ -29,7 +29,7 @@ describe('поиск по списку машин', () => {
       if (url.includes('/api/intake/donors')) {
         return json([
           { id: 1, code: '261', brand: 'Toyota', model: 'RAV4', year: 2019,
-            vin: null, status: 'DISMANTLED', note: 'Синий маркер' },
+            vin: 'JT2BG22K1V0123456', status: 'DISMANTLED', note: 'Синий маркер' },
           { id: 2, code: '418', brand: 'Toyota', model: 'Vanguard', year: 2011,
             vin: null, status: 'DISMANTLED', note: null },
           { id: 3, code: '77', brand: 'Honda', model: 'Fit', year: 2004,
@@ -67,6 +67,27 @@ describe('поиск по списку машин', () => {
         expect(document.querySelectorAll('tbody tr').length,
           `по запросу «${needle}» найдено не то`).toBe(expected));
     }
+  });
+
+  it('показывает полный VIN каждой машины и в результате поиска по окончанию', async () => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    const table = within(await screen.findByRole('table'));
+    const vinColumn = table.getAllByRole('columnheader').indexOf(table.getByRole('columnheader', { name: 'VIN' }));
+    function vinFor(model: string) {
+      const row = table.getByRole('row', { name: new RegExp(model) });
+      return within(row).getAllByRole('cell')[vinColumn]?.textContent;
+    }
+
+    expect(vinFor('RAV4')).toBe('JT2BG22K1V0123456');
+    expect(vinFor('Vanguard')).toBe('—');
+    expect(vinFor('Fit')).toBe('JHMGD18604S000777');
+
+    fireEvent.change(search(), { target: { value: '000777' } });
+    expect(table.getAllByRole('row')).toHaveLength(2);
+    expect(vinFor('Fit')).toBe('JHMGD18604S000777');
+
+    fireEvent.change(search(), { target: { value: '' } });
+    expect(table.getAllByRole('row')).toHaveLength(4);
   });
 
   it('пустая выдача объясняет себя, а не выглядит пустым складом', async () => {

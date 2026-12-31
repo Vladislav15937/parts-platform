@@ -587,6 +587,7 @@ export function DonorScreen({
             <thead>
               <tr>
                 <th>Машина</th>
+                <th>VIN</th>
                 <th>Состояние</th>
                 <th>Где стоит</th>
                 <th />
@@ -597,6 +598,7 @@ export function DonorScreen({
                 <Fragment key={donor.id}>
                 <tr>
                   <td>{donorTitle(donor)}</td>
+                  <td>{donor.vin || '—'}</td>
                   <td>{statusTitle(donor.status)}</td>
                   {/* Где стоит машина. Поле заполнялось только запросом к API
                       и не показывалось нигде — на площадке в полсотни машин
@@ -683,14 +685,14 @@ export function DonorScreen({
                     и не видел ничего, кроме сменившейся надписи на кнопке. */}
                 {cardOf === donor.id && (
                   <tr>
-                    <td colSpan={4}>
+                    <td colSpan={5}>
                       {renderCard(donor.id)}
                     </td>
                   </tr>
                 )}
                 {costsOf === donor.id && (
                   <tr>
-                    <td colSpan={4}>
+                    <td colSpan={5}>
                       <DonorCosts donorId={donor.id} title={donorTitle(donor)} />
                     </td>
                   </tr>
@@ -700,7 +702,7 @@ export function DonorScreen({
                     с 441 машиной за одиннадцать экранов вниз. */}
                 {photosOf === donor.id && cardOf !== donor.id && (
                   <tr>
-                    <td colSpan={4}>
+                    <td colSpan={5}>
                       <DonorPhotos canManage={canManagePhotos} donorId={donor.id} title={donorTitle(donor)} />
                     </td>
                   </tr>
