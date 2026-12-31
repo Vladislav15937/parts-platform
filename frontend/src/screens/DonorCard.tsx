@@ -13,7 +13,7 @@ import {
 } from '../intake/donors';
 import { plural } from '../ui/plural';
 import { useMounted } from '../ui/useMounted';
-import { supplyLabel } from './SupplyList';
+import { supplyOptionName } from './SupplyList';
 import { DonorPhotos } from './DonorPhotos';
 import { donorRows } from './PartDonorView';
 
@@ -348,10 +348,11 @@ function Choice({ label, value, options, pick, onChange }: {
   );
 }
 
-function DonorSelect({ label, value, options, currentTitle, empty, search, disabled, onChange }: {
+export function DonorSelect({ label, value, options, currentTitle, empty, search, disabled, onChange, children }: {
   label: string;
   value: number | null;
   options: { id: number; name: string; nameRu?: string | null }[];
+  children?: React.ReactNode;
   currentTitle: string | null;
   empty: string;
   search?: string;
@@ -394,6 +395,7 @@ function DonorSelect({ label, value, options, currentTitle, empty, search, disab
             </select>
           </label>
           {term !== '' && matches.length === 0 && <p className="note">Совпадений нет.</p>}
+          {children}
         </>
       )}
     </div>
@@ -491,7 +493,7 @@ export function DonorCard({ donorId, vocabulary, catalog, supplies, online, onPa
         <>
           <DonorInfoFields extra={extra} onChange={setExtra} vocabulary={vocabulary} />
           <DonorSelect label="Поставка" value={supplyId} empty="- не указана -" search="Поиск поставки" currentTitle={card.supply}
-                       options={supplies.map((s) => ({ id: s.id, name: `${supplyLabel(s)} · ${s.supplierName ?? 'без поставщика'}` }))}
+                       options={supplies.map((s) => ({ id: s.id, name: supplyOptionName(s) }))}
                        onChange={setSupplyId} />
           <div className="row">
             <DonorSelect label="Марка" value={brandId} empty="— не выбрана" search="Поиск марки" currentTitle={card.brand}

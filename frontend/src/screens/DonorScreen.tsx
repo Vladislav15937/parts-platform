@@ -39,14 +39,14 @@ import {
   moveDonor,
   listDonors,
   nextDonorNumber,
-  registerSupply,
   startDismantling,
   statusTitle,
   type DonorEntry,
 } from '../intake/donors';
 import { ScanOverlay } from '../scan/ScanOverlay';
 import { shown } from '../ui/plural';
-import { SupplyList, supplyLabel } from './SupplyList';
+import { SupplyList } from './SupplyList';
+import { DonorSupplyPicker } from './DonorSupplyPicker';
 import { useMounted } from '../ui/useMounted';
 
 /**
@@ -109,9 +109,6 @@ export function DonorScreen({
   const [place, setPlace] = useState('');
   const [donors, setDonors] = useState<DonorEntry[]>([]);
   const [query, setQuery] = useState('');
-  const [supplyNumber, setSupplyNumber] = useState('');
-  const [supplyKind, setSupplyKind] = useState('CONTAINER');
-  const [supplier, setSupplier] = useState('');
   const [busy, setBusy] = useState(false);
   const [catalog, setCatalog] = useState<VehicleCatalog | null>(null);
   const [loading, setLoading] = useState(true);
@@ -426,70 +423,8 @@ export function DonorScreen({
 
       <DonorVideoField extra={extra} onChange={setExtra} />
 
-      <label>
-        Поставка
-        <select
-          value={supplyId ?? ''}
-          onChange={(e) => setSupplyId(e.target.value === '' ? null : Number(e.target.value))}
-        >
-          <option value="">не указана</option>
-          {reference.supplies.map((s) => (
-            <option key={s.id} value={s.id}>
-              {supplyLabel(s)} · {s.supplierName ?? 'без поставщика'}
-            </option>
-          ))}
-        </select>
-      </label>
-
-      {/*
-        * Поставка заводится здесь же, где выбирается.
-        *
-        * `POST /api/intake/supplies` был написан с самого начала, и звать
-        * его было некому: список поставок приезжал справочником, а новую
-        * завести было нельзя ниоткуда. У переехавшего клиента их
-        * восемнадцать — все из переноса, — и следующий пришедший контейнер
-        * записать было бы не на что: приёмщик выбрал бы «не указана»,
-        * и связь детали с партией потерялась бы навсегда.
-        *
-        * Рядом с выбором, а не отдельным разделом: контейнер и машины
-        * приходят вместе, и заводит их один человек за один заход.
-        */}
-      <details>
-        <summary>Завести поставку</summary>
-        <div className="row">
-          <label className="field">
-            Номер
-            <input
-              value={supplyNumber}
-              placeholder="18"
-              onChange={(e) => setSupplyNumber(e.target.value)}
-            />
-          </label>
-          <label className="field">
-            Вид
-            <select value={supplyKind} onChange={(e) => setSupplyKind(e.target.value)}>
-              <option value="CONTAINER">Контейнер</option>
-              <option value="PURCHASE">Закупка</option>
-              <option value="OTHER">Поставка</option>
-            </select>
-          </label>
-          <label className="field">
-            Поставщик
-            <input
-              value={supplier}
-              placeholder="необязательно"
-              onChange={(e) => setSupplier(e.target.value)}
-            />
-          </label>
-        </div>
-        <button
-          type="button"
-          disabled={sending || !online || supplyNumber.trim() === ''}
-          onClick={() => void createSupply()}
-        >
-          Завести поставку
-        </button>
-      </details>
+      <DonorSupplyPicker supplies={reference.supplies} value={supplyId} onChange={setSupplyId}
+                       online={online} disabled={sending || photoDonor !== null} onAdded={onChanged} />
 
       {message !== null && <p className="note">{message}</p>}
 
@@ -511,6 +446,7 @@ export function DonorScreen({
       <button type="button" className="button--ghost" aria-label="Отменить создание"
               disabled={sending || photoDonor !== null} onClick={() => {
                 setCreationPhotos([]);
+                setSupplyId(null);
                 setBrand(null);
                 setBrandInput('');
                 setModelId(null);
@@ -776,29 +712,6 @@ export function DonorScreen({
     } catch {
       // Номер не подсказан — поле пустое, сервер выдаст следующий сам.
       if (mounted.current) setSuggested(null);
-    }
-  }
-
-  async function createSupply(): Promise<void> {
-    setSending(true);
-    setMessage(null);
-    try {
-      const created = await registerSupply(
-        supplyNumber.trim(), supplyKind, supplier.trim() === '' ? null : supplier.trim());
-      if (mounted.current) {
-        setSupplyNumber('');
-        setSupplier('');
-        // Справочник приёмки перечитывается: без этого заведённая поставка
-        // не появится в списке ни здесь, ни у приёмщика на телефоне.
-        onChanged();
-        setMessage(`Поставка «${created.number}» заведена — её уже можно выбрать.`);
-      }
-    } catch (cause) {
-      if (mounted.current) {
-        setMessage(cause instanceof ApiError ? cause.message : 'Поставку завести не удалось');
-      }
-    } finally {
-      if (mounted.current) setSending(false);
     }
   }
 

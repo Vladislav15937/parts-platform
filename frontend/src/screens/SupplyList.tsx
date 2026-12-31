@@ -57,9 +57,13 @@ const KINDS: Record<string, string> = {
   OTHER: 'Поставка',
 };
 
-export function supplyLabel(supply: SupplyRef): string {
+export function supplyLabel(supply: Pick<SupplyRef, 'kind' | 'number'>): string {
   const kind = KINDS[supply.kind] ?? supply.kind;
   return supply.number?.trim() ? `${kind} №${supply.number}` : kind;
+}
+
+export function supplyOptionName(supply: SupplyRef): string {
+  return `${supplyLabel(supply)} · ${supply.supplierName ?? 'без поставщика'}`;
 }
 
 const STATUSES: Record<string, string> = {

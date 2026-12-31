@@ -265,7 +265,8 @@ describe('карточка машины', () => {
 
   it('у одноимённых поставок вид различается, пустой номер не выводится', async () => {
     render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
-    const creation = await screen.findByLabelText('Поставка');
+    fireEvent.click(await screen.findByRole('button', { name: 'Изменить: Поставка' }));
+    const creation = screen.getByLabelText('Поставка');
     expect(within(creation).getByRole('option', { name: 'Поставка · без поставщика' })).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Карточка' }));
     fireEvent.click(await screen.findByRole('button', { name: '✎ Изменить' }));
