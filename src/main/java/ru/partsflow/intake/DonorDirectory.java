@@ -1,5 +1,6 @@
 package ru.partsflow.intake;
 
+import ru.partsflow.inventory.PhotoStorage;
 import ru.partsflow.shared.SupplyKinds;
 import ru.partsflow.shared.ValueWords;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -25,8 +26,11 @@ public class DonorDirectory {
 
     private final JdbcTemplate jdbc;
 
-    public DonorDirectory(JdbcTemplate jdbc) {
+    private final PhotoStorage storage;
+
+    public DonorDirectory(JdbcTemplate jdbc, PhotoStorage storage) {
         this.jdbc = jdbc;
+        this.storage = storage;
     }
 
     /**
@@ -35,7 +39,7 @@ public class DonorDirectory {
      */
     @Transactional(readOnly = true)
     public List<Entry> all() {
-        return jdbc.query(LIST + " ORDER BY d.id DESC", ROW);
+        return jdbc.query(LIST + " ORDER BY d.id DESC", this::entry);
     }
 
     /**
@@ -51,32 +55,38 @@ public class DonorDirectory {
      */
     @Transactional(readOnly = true)
     public List<Entry> ofSupply(long supplyId) {
-        return jdbc.query(LIST + " WHERE d.supply_id = ? ORDER BY d.id DESC", ROW, supplyId);
+        return jdbc.query(LIST + " WHERE d.supply_id = ? ORDER BY d.id DESC", this::entry, supplyId);
     }
 
     private static final String LIST = """
             SELECT d.id, d.number, d.vin, d.year, d.status, d.note,
                    d.location, ds.name AS status_name,
-                   b.name AS brand, m.name AS model
+                   b.name AS brand, m.name AS model,
+                   (SELECT p.s3_key FROM donor_photo p
+                     WHERE p.donor_id = d.id AND p.status = 'PROCESSED'
+                     ORDER BY p.is_main DESC, p.sort_order, p.id LIMIT 1) AS photo_key
               FROM donor d
               LEFT JOIN catalog.brand b ON b.id = d.brand_id
               LEFT JOIN catalog.model m ON m.id = d.model_id
               LEFT JOIN donor_status ds ON ds.id = d.status_id""";
 
-    private static final RowMapper<Entry> ROW = (rs, i) -> new Entry(
-            rs.getLong("id"),
-            // Номер донора (tenant/108): у перенесённой — её номер из Bazon,
-            // у заведённой у нас — порядковый. Внутренний public_code
-            // наружу не уходит (задача 0364, п. 6).
-            rs.getString("number"),
-            rs.getString("brand"),
-            rs.getString("model"),
-            rs.getObject("year") == null ? null : rs.getInt("year"),
-            rs.getString("vin"),
-            rs.getString("status"),
-            rs.getString("note"),
-            rs.getString("location"),
-            rs.getString("status_name"));
+    private Entry entry(java.sql.ResultSet rs, int index) throws java.sql.SQLException {
+        String key = rs.getString("photo_key");
+        return new Entry(
+                rs.getLong("id"),
+                // Номер донора (tenant/108): у перенесённой — её номер из Bazon,
+                // у заведённой у нас — порядковый. Внутренний public_code
+                // наружу не уходит (задача 0364, п. 6).
+                rs.getString("number"),
+                rs.getString("brand"),
+                rs.getString("model"),
+                rs.getObject("year") == null ? null : rs.getInt("year"),
+                rs.getString("vin"),
+                rs.getString("status"),
+                rs.getString("note"),
+                rs.getString("location"),
+                rs.getString("status_name"), key == null ? null : storage.presignView(key));
+    }
 
     /**
      * Машина, с которой снята позиция, — для её карточки.
@@ -229,7 +239,7 @@ public class DonorDirectory {
      */
     public record Entry(long id, String code, String brand, String model,
                         Integer year, String vin, String status, String note,
-                        String location, String statusName) {
+                        String location, String statusName, String previewUrl) {
     }
 
     /**

@@ -29,7 +29,7 @@ describe('поиск по списку машин', () => {
       if (url.includes('/api/intake/donors')) {
         return json([
           { id: 1, code: '261', brand: 'Toyota', model: 'RAV4', year: 2019,
-            vin: 'JT2BG22K1V0123456', status: 'DISMANTLED', note: 'Синий маркер' },
+            previewUrl: '/pictures/rav4.jpg', vin: 'JT2BG22K1V0123456', status: 'DISMANTLED', note: 'Синий маркер' },
           { id: 2, code: '418', brand: 'Toyota', model: 'Vanguard', year: 2011,
             vin: null, status: 'DISMANTLED', note: null },
           { id: 3, code: '77', brand: 'Honda', model: 'Fit', year: 2004,
@@ -43,6 +43,16 @@ describe('поиск по списку машин', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it('показывает снимок своей машины из списка, без загрузки каждой галереи', async () => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    const table = within(await screen.findByRole('table'));
+    const column = table.getAllByRole('columnheader').indexOf(table.getByRole('columnheader', { name: 'Превью' }));
+    const preview = (model: string) => within(table.getByRole('row', { name: new RegExp(model) })).getAllByRole('cell')[column]!;
+    expect(within(preview('RAV4')).getByRole('img').getAttribute('src')).toBe('/pictures/rav4.jpg');
+    expect(preview('Fit').textContent).toBe('—');
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/photos'))).toBe(false);
   });
 
   it('сужает список по номеру клиента и говорит, сколько показано', async () => {

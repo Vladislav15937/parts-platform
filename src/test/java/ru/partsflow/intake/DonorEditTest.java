@@ -307,6 +307,28 @@ class DonorEditTest extends PostgresTestBase {
         assertThat(words.path("drive").toString()).contains("\"AWD\"", "Полный");
     }
 
+    @Test
+    void listShowsFirstConfirmedPhotoOfEachDonor() throws Exception {
+        long withMain = createDonor("{\"brandId\":%d}");
+        long withFallback = createDonor("{\"brandId\":%d}");
+        long withoutPhoto = createDonor("{\"brandId\":%d}");
+        inTenant(() -> jdbc.update("""
+                INSERT INTO donor_photo (donor_id, s3_key, status, is_main, sort_order) VALUES
+                (?, 'other.jpg', 'PROCESSED', false, 0), (?, 'main.jpg', 'PROCESSED', true, 1),
+                (?, 'pending.jpg', 'UPLOADED', true, 0), (?, 'later.jpg', 'PROCESSED', false, 3),
+                (?, 'first.jpg', 'PROCESSED', false, 1), (?, 'tied.jpg', 'PROCESSED', false, 1),
+                (?, 'failed.jpg', 'FAILED', true, 0)
+                """, withMain, withMain, withFallback, withFallback, withFallback, withFallback, withoutPhoto));
+
+        JsonNode rows = json(mvc.perform(get("/api/intake/donors").session(owner))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        var previews = new java.util.HashMap<Long, JsonNode>();
+        rows.forEach(row -> previews.put(row.path("id").asLong(), row.path("previewUrl")));
+        assertThat(java.net.URI.create(previews.get(withMain).asText()).getPath()).endsWith("/main.jpg");
+        assertThat(java.net.URI.create(previews.get(withFallback).asText()).getPath()).endsWith("/first.jpg");
+        assertThat(previews.get(withoutPhoto).isNull()).isTrue();
+    }
+
     // ---------------------------------------------------------------- фикстуры
 
     private long createDonor(String body) throws Exception {

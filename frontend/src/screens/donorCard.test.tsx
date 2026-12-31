@@ -47,6 +47,7 @@ describe('карточка машины', () => {
     put = null;
     puts = 0;
     vocabularyFails = false;
+    let photoIds = [1, 2, 3];
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? 'GET';
@@ -83,8 +84,16 @@ describe('карточка машины', () => {
         const saved = details({ year: put.year as number });
         return json({ ...saved, form: { ...saved.form, ...put }, renamed });
       }
+      if (url.endsWith('/api/intake/donors/7/photos/2/main') && method === 'POST') {
+        photoIds = [2, 1, 3];
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/api/intake/donors/7/photos/2') && method === 'DELETE') {
+        photoIds = [1, 3];
+        return new Response(null, { status: 204 });
+      }
       if (url.endsWith('/api/intake/donors/7/photos')) {
-        return json([1, 2, 3].map(photoId => ({ photoId, main: photoId === 1, url: '/photo/' + photoId })));
+        return json(photoIds.map(photoId => ({ photoId, main: photoId === photoIds[0], url: '/photo/' + photoId })));
       }
       if (url.endsWith('/api/intake/donors/7')) {
         return json(details({ year: 2003 }));
@@ -96,7 +105,7 @@ describe('карточка машины', () => {
       if (url.endsWith('/api/intake/donors')) {
         return json([{
           id: 7, code: '350', brand: 'Toyota', model: 'Camry', year: 2003,
-          vin: null, status: 'DISMANTLING', note: null, location: null,
+          previewUrl: '/photo/1', vin: null, status: 'DISMANTLING', note: null, location: null,
         }]);
       }
       return json([]);
@@ -161,6 +170,17 @@ describe('карточка машины', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Посмотреть' }));
     expect(opened).toEqual(['350']);
+  });
+
+  it.each(['Карточка', 'Фото'])('обновляет превью после смены главного и удаления через «%s»', async (action) => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} canManagePhotos />);
+    const row = within(await screen.findByRole('row', { name: /350.*Camry/ }));
+    fireEvent.click(row.getByRole('button', { name: action }));
+    const gallery = within((await screen.findByText(/Фотографии машины:/)).parentElement!);
+    fireEvent.click((await gallery.findAllByRole('button', { name: 'Сделать главным' }))[0]!);
+    await waitFor(() => expect(row.getByRole('img').getAttribute('src')).toBe('/photo/2'));
+    fireEvent.click(gallery.getAllByRole('button', { name: 'Удалить' })[0]!);
+    await waitFor(() => expect(row.getByRole('img').getAttribute('src')).toBe('/photo/1'));
   });
 
   it('показывает в открытой со склада карточке все три снимка этой машины', async () => {

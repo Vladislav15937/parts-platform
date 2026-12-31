@@ -203,9 +203,14 @@ export function DonorScreen({
     );
   }
 
+  function updatePreview(donorId: number, previewUrl: string | null): void {
+    setDonors((rows) => rows.map((row) => row.id === donorId ? { ...row, previewUrl } : row));
+  }
+
   const renderCard = (id: number) => (
     <DonorCard canManagePhotos={canManagePhotos} donorId={id} vocabulary={vocabulary} online={online}
                catalog={catalog} supplies={reference.supplies} onParts={onDonorParts}
+               onPreview={(url) => updatePreview(id, url)}
                onSaved={() => {
                  if (!mounted.current) return;
                  setSupplyRevision((rev) => rev + 1);
@@ -523,6 +528,7 @@ export function DonorScreen({
             <thead>
               <tr>
                 <th>Машина</th>
+                <th>Превью</th>
                 <th>VIN</th>
                 <th>Состояние</th>
                 <th>Где стоит</th>
@@ -534,6 +540,9 @@ export function DonorScreen({
                 <Fragment key={donor.id}>
                 <tr>
                   <td>{donorTitle(donor)}</td>
+                  <td>{donor.previewUrl
+                    ? <img className="thumb" src={donor.previewUrl} alt="Снимок машины" loading="lazy" />
+                    : '—'}</td>
                   <td>{donor.vin || '—'}</td>
                   <td>{statusTitle(donor.status)}</td>
                   {/* Где стоит машина. Поле заполнялось только запросом к API
@@ -621,14 +630,14 @@ export function DonorScreen({
                     и не видел ничего, кроме сменившейся надписи на кнопке. */}
                 {cardOf === donor.id && (
                   <tr>
-                    <td colSpan={5}>
+                    <td colSpan={6}>
                       {renderCard(donor.id)}
                     </td>
                   </tr>
                 )}
                 {costsOf === donor.id && (
                   <tr>
-                    <td colSpan={5}>
+                    <td colSpan={6}>
                       <DonorCosts donorId={donor.id} title={donorTitle(donor)} />
                     </td>
                   </tr>
@@ -638,8 +647,13 @@ export function DonorScreen({
                     с 441 машиной за одиннадцать экранов вниз. */}
                 {photosOf === donor.id && cardOf !== donor.id && (
                   <tr>
-                    <td colSpan={5}>
-                      <DonorPhotos canManage={canManagePhotos} donorId={donor.id} title={donorTitle(donor)} />
+                    <td colSpan={6}>
+                      <DonorPhotos
+                        canManage={canManagePhotos}
+                        donorId={donor.id}
+                        title={donorTitle(donor)}
+                        onPreview={(url) => updatePreview(donor.id, url)}
+                      />
                     </td>
                   </tr>
                 )}

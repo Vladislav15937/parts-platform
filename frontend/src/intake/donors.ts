@@ -19,6 +19,7 @@ export interface DonorEntry {
   model: string | null;
   year: number | null;
   vin: string | null;
+  previewUrl?: string | null;
   status: DonorStatus;
   note: string | null;
   /** Где машина стоит: ряд, площадка, бокс. Свободный текст владельца. */

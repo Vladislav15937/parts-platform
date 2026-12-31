@@ -29,9 +29,10 @@ interface Props {
   donorId: number;
   title: string;
   canManage: boolean;
+  onPreview?: (url: string | null) => void;
 }
 
-export function DonorPhotos({ donorId, title, canManage }: Props) {
+export function DonorPhotos({ donorId, title, canManage, onPreview }: Props) {
   const titles = useCatalogTitles();
   const [photos, setPhotos] = useState<DonorPhoto[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -116,6 +117,7 @@ export function DonorPhotos({ donorId, title, canManage }: Props) {
       const found = await loadDonorPhotos(donorId);
       if (mounted.current) {
         setPhotos(found);
+        onPreview?.(found[0]?.url ?? null);
         setMessage(null);
       }
     } catch (cause) {
