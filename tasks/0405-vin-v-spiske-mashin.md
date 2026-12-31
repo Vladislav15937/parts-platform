@@ -1,8 +1,8 @@
 ---
 id: 0405
 title: Сверить VIN донора прямо в списке машин
-status: новая
-assignee: —
+status: в работе
+assignee: coder (ветка feature/donor-list-vin-1231)
 source: разведка 31.12.2026, справочник автомобилей-доноров Bazon и локальный стенд
 pr: —
 ---
