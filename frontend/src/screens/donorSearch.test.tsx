@@ -45,6 +45,17 @@ describe('поиск по списку машин', () => {
     vi.unstubAllGlobals();
   });
 
+  it('показывает машины по убыванию номера донора и сохраняет порядок при поиске', async () => {
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
+    const table = within(await screen.findByRole('table'));
+    const numbers = () => table.getAllByRole('row').slice(1).map((row) =>
+      within(row).getByRole('cell', { name: /^\d+ ·/ }).textContent?.split(' · ')[0]);
+
+    expect(numbers()).toEqual(['418', '261', '77']);
+    fireEvent.change(search(), { target: { value: 'Toyota' } });
+    expect(numbers()).toEqual(['418', '261']);
+  });
+
   it('сужает список по номеру клиента и говорит, сколько показано', async () => {
     render(<DonorScreen online reference={reference()} onChanged={() => {}} />);
     await waitFor(() => expect(document.querySelectorAll('tbody tr').length).toBe(3));
