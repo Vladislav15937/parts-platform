@@ -81,6 +81,9 @@ interface Props {
   canManagePhotos?: boolean;
 }
 
+// Номер приходит строкой: числовое сравнение сохраняет порядок и у длинных номеров.
+const donorNumbers = new Intl.Collator('ru', { numeric: true });
+
 interface CreationPhoto {
   file: File;
   requestId: string;
@@ -736,7 +739,9 @@ export function DonorScreen({
     const request = ++donorsRequest.current;
     try {
       const found = await listDonors();
-      if (mounted.current && request === donorsRequest.current) setDonors(found);
+      if (mounted.current && request === donorsRequest.current) {
+        setDonors(found.sort((a, b) => donorNumbers.compare(b.code, a.code)));
+      }
     } catch {
       // Машины не догрузились — форма заведения от этого не ломается.
     }
