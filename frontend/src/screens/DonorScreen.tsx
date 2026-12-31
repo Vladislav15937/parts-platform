@@ -107,6 +107,7 @@ export function DonorScreen({
   // в одной клетке, иначе владелец ищет, куда делась строка после нажатия.
   const [movingId, setMovingId] = useState<number | null>(null);
   const [place, setPlace] = useState('');
+  const donorsRequest = useRef(0);
   const [donors, setDonors] = useState<DonorEntry[]>([]);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
@@ -203,14 +204,14 @@ export function DonorScreen({
     );
   }
 
-  function updatePreview(donorId: number, previewUrl: string | null): void {
-    setDonors((rows) => rows.map((row) => row.id === donorId ? { ...row, previewUrl } : row));
+  function photosChanged(): void {
+    if (mounted.current && openDonorId === null) void reloadDonors();
   }
 
   const renderCard = (id: number) => (
     <DonorCard canManagePhotos={canManagePhotos} donorId={id} vocabulary={vocabulary} online={online}
                catalog={catalog} supplies={reference.supplies} onParts={onDonorParts}
-               onPreview={(url) => updatePreview(id, url)}
+               onPhotosChanged={photosChanged}
                onSaved={() => {
                  if (!mounted.current) return;
                  setSupplyRevision((rev) => rev + 1);
@@ -652,7 +653,7 @@ export function DonorScreen({
                         canManage={canManagePhotos}
                         donorId={donor.id}
                         title={donorTitle(donor)}
-                        onPreview={(url) => updatePreview(donor.id, url)}
+                        onPhotosChanged={photosChanged}
                       />
                     </td>
                   </tr>
@@ -732,9 +733,10 @@ export function DonorScreen({
   }
 
   async function reloadDonors(): Promise<void> {
+    const request = ++donorsRequest.current;
     try {
       const found = await listDonors();
-      if (mounted.current) setDonors(found);
+      if (mounted.current && request === donorsRequest.current) setDonors(found);
     } catch {
       // Машины не догрузились — форма заведения от этого не ломается.
     }

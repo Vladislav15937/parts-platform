@@ -29,10 +29,10 @@ interface Props {
   donorId: number;
   title: string;
   canManage: boolean;
-  onPreview?: (url: string | null) => void;
+  onPhotosChanged?: () => void;
 }
 
-export function DonorPhotos({ donorId, title, canManage, onPreview }: Props) {
+export function DonorPhotos({ donorId, title, canManage, onPhotosChanged }: Props) {
   const titles = useCatalogTitles();
   const [photos, setPhotos] = useState<DonorPhoto[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -117,7 +117,6 @@ export function DonorPhotos({ donorId, title, canManage, onPreview }: Props) {
       const found = await loadDonorPhotos(donorId);
       if (mounted.current) {
         setPhotos(found);
-        onPreview?.(found[0]?.url ?? null);
         setMessage(null);
       }
     } catch (cause) {
@@ -140,14 +139,17 @@ export function DonorPhotos({ donorId, title, canManage, onPreview }: Props) {
     }
     setBusy(true);
     setMessage(null);
+    let uploaded = false;
     try {
       for (const file of Array.from(files)) {
         await uploadDonorPhoto(donorId, file);
+        uploaded = true;
       }
       await reload();
     } catch (cause) {
       if (mounted.current) setMessage(describe(cause, 'Снимок не загрузился'));
     } finally {
+      if (uploaded) onPhotosChanged?.();
       if (mounted.current) setBusy(false);
     }
   }
@@ -156,6 +158,7 @@ export function DonorPhotos({ donorId, title, canManage, onPreview }: Props) {
     setBusy(true);
     try {
       await makeMainDonorPhoto(donorId, photoId);
+      onPhotosChanged?.();
       await reload();
     } catch (cause) {
       if (mounted.current) setMessage(describe(cause, 'Главный снимок не сменился'));
@@ -168,6 +171,7 @@ export function DonorPhotos({ donorId, title, canManage, onPreview }: Props) {
     setBusy(true);
     try {
       await deleteDonorPhoto(donorId, photoId);
+      onPhotosChanged?.();
       await reload();
     } catch (cause) {
       if (mounted.current) setMessage(describe(cause, 'Снимок не удалён'));

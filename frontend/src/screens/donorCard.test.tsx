@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { DonorScreen } from './DonorScreen';
 import { PartDonorView } from './PartDonorView';
@@ -105,7 +105,7 @@ describe('карточка машины', () => {
       if (url.endsWith('/api/intake/donors')) {
         return json([{
           id: 7, code: '350', brand: 'Toyota', model: 'Camry', year: 2003,
-          previewUrl: '/photo/1', vin: null, status: 'DISMANTLING', note: null, location: null,
+          previewUrl: '/photo/' + photoIds[0], vin: null, status: 'DISMANTLING', note: null, location: null,
         }]);
       }
       return json([]);
@@ -181,6 +181,63 @@ describe('карточка машины', () => {
     await waitFor(() => expect(row.getByRole('img').getAttribute('src')).toBe('/photo/2'));
     fireEvent.click(gallery.getAllByRole('button', { name: 'Удалить' })[0]!);
     await waitFor(() => expect(row.getByRole('img').getAttribute('src')).toBe('/photo/1'));
+  });
+
+  it.each(['Карточка', 'Фото'])('сворачивание во время смены главного через %s', async (action) => {
+    const original = fetch;
+    let resume!: () => void;
+    const pending = new Promise<void>(r => { resume = r; });
+    let accepted = false;
+    let refreshed = false;
+    vi.stubGlobal('fetch', vi.fn(async (...args: Parameters<typeof fetch>) => {
+      const result = await original(...args);
+      const url = String(args[0]);
+      if (url.endsWith('/main')) {
+        accepted = result.status === 204;
+        await pending;
+      } else if (accepted && url.endsWith('/photos')) {
+        refreshed = (await result.clone().json())[0].url === '/photo/2';
+      }
+      return result;
+    }));
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} canManagePhotos />);
+    const row = within(await screen.findByRole('row', {name: /350.*Camry/}));
+    fireEvent.click(row.getByRole('button', {name: action}));
+    fireEvent.click((await screen.findAllByRole('button', {name: 'Сделать главным'}))[0]!);
+    await waitFor(() => expect(accepted).toBe(true));
+    fireEvent.click(row.getByRole('button', {name: 'Свернуть'}));
+    resume();
+    await waitFor(() => expect(refreshed).toBe(true));
+    await waitFor(() => expect(row.getByRole('img').getAttribute('src')).toBe('/photo/2'));
+  });
+
+  it('поздний ответ списка после смены главного не возвращает удалённый снимок', async () => {
+    const original = fetch;
+    let resume!: () => void;
+    const pending = new Promise<void>(resolve => { resume = resolve; });
+    let changing = false;
+    let delayed = false;
+    vi.stubGlobal('fetch', vi.fn(async (...args: Parameters<typeof fetch>) => {
+      const result = await original(...args);
+      const url = String(args[0]);
+      if (url.endsWith('/main')) changing = true;
+      if (changing && !delayed && url.endsWith('/api/intake/donors')) {
+        delayed = true;
+        await pending;
+      }
+      return result;
+    }));
+    render(<DonorScreen online reference={reference()} onChanged={() => {}} canManagePhotos />);
+    const row = within(await screen.findByRole('row', { name: /350.*Camry/ }));
+    fireEvent.click(row.getByRole('button', { name: 'Фото' }));
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Сделать главным' }))[0]!);
+    await waitFor(() => expect(delayed).toBe(true));
+    const gallery = within(screen.getByText(/Фотографии машины:/).parentElement!);
+    await waitFor(() => expect(gallery.getAllByRole('img')[0]?.getAttribute('src')).toBe('/photo/2'));
+    fireEvent.click(gallery.getAllByRole('button', { name: 'Удалить' })[0]!);
+    await waitFor(() => expect(gallery.getAllByRole('img')[0]?.getAttribute('src')).toBe('/photo/1'));
+    await act(async () => { resume(); await pending; });
+    expect(row.getByRole('img').getAttribute('src')).toBe('/photo/1');
   });
 
   it('показывает в открытой со склада карточке все три снимка этой машины', async () => {
