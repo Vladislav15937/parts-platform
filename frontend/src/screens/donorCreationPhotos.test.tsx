@@ -34,6 +34,14 @@ beforeEach(() => {
       creates += 1;
       return json({ id: 9, number: 512 }, 201);
     }
+    if (url.endsWith('/donors')) {
+      return json(creates ? [{ id: 9, code: '512', brand: 'Toyota', model: null, year: null, vin: null,
+        location: null, note: null, status: 'PURCHASED',
+        previewUrl: confirmed.size ? '/photo/1' : null }] : []);
+    }
+    if (url.endsWith('/donors/9/photos')) {
+      return json([...confirmed].map(id => ({ photoId: id, main: id === 1, url: '/photo/' + id })));
+    }
     if (url.endsWith('/photos/upload-url')) {
       const body = JSON.parse(String(init?.body)) as { requestId: string };
       const photo = keys.get(body.requestId) ?? keys.size + 1;
@@ -75,12 +83,29 @@ it('три снимка одной формой: отказ виден, повт
   await screen.findByText(/два.jpg — не загружена/);
   expect(screen.getByText(/Машина №512 уже заведена/)).toBeTruthy();
   expect(screen.getByText('Сервер не отвечает')).toBeTruthy();
+  await expectPreview();
   expect(requests.map((request) => request.photo)).toEqual([1, 2, 3]);
   fireEvent.click(screen.getByRole('button', { name: 'Повторить: два.jpg' }));
   await screen.findByText('Машина заведена: №512. Фотографии загружены: 3');
   expect(requests.at(-1)).toEqual(requests[1]);
   expect(confirmed.size).toBe(3);
   expect(creates).toBe(1);
+});
+
+async function expectPreview(): Promise<void> {
+  const row = (await screen.findByRole('cell', { name: '512 · Toyota' })).closest('tr')!;
+  await waitFor(() => expect(row.querySelector('img')?.getAttribute('src')).toBe('/photo/1'));
+}
+
+it('показывает первое подтверждённое фото при заведении', async () => {
+  render(<DonorScreen canManagePhotos online reference={reference} onChanged={() => {}} />);
+  await choose();
+  fireEvent.change(screen.getByLabelText('Добавить фотографии'), { target: { files:
+    [new File(['image'], 'один.jpg', {type: 'image/jpeg'})] } });
+  fireEvent.click(screen.getByRole('button', {name:'Завести машину'}));
+  await screen.findByText('Машина заведена: №512. Фотографии загружены: 1');
+  await waitFor(() => expect(document.querySelector('figure img')?.getAttribute('src')).toBe('/photo/1'));
+  await expectPreview();
 });
 
 it('отмена формы убирает снимки и ничего не отправляет', async () => {

@@ -783,6 +783,7 @@ export function DonorScreen({
     setUploadingPhotos(true);
     const completed = new Set(creationPhotos.filter((photo) => photo.state === 'done')
       .map((photo) => photo.requestId));
+    const previouslyCompleted = completed.size;
     const update = (key: string, patch: Partial<CreationPhoto>) => {
       if (mounted.current) setCreationPhotos((was) => was.map((photo) =>
         photo.requestId === key ? { ...photo, ...patch } : photo));
@@ -800,6 +801,7 @@ export function DonorScreen({
         }
       }
       if (!mounted.current) return;
+      if (completed.size > previouslyCompleted) void reloadDonors();
       if (creationPhotos.every((photo) => completed.has(photo.requestId))) {
         setMessage(`Машина заведена: №${donor.number}. Фотографии загружены: ${completed.size}`);
         setCreationPhotos([]);
